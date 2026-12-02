@@ -9,9 +9,13 @@ Describe 'Maester runner result boundary' {
     $runnerPath = Join-Path $repoRoot 'src/MaesterTimerTrigger/run.ps1'
     $source = Get-Content -LiteralPath $runnerPath -Raw
     $start = $source.IndexOf('Write-Step "Running Invoke-Maester')
-    $end = $source.IndexOf('# Publish to web app', $start)
-    if ($start -lt 0 -or $end -le $start) { throw 'Could not isolate the production Maester run and report block.' }
-    $runBlock = $source.Substring($start, $end - $start)
+    $publishStart = $source.IndexOf("Write-Step 'Maester run completed", $start)
+    $legacyEnd = $source.LastIndexOf("}", $publishStart)
+    $end = $source.IndexOf('# Publish to web app', $publishStart)
+    if ($start -lt 0 -or $legacyEnd -le $start -or $end -le $publishStart) {
+      throw 'Could not isolate the production Maester run and report block.'
+    }
+    $runBlock = $source.Substring($start, $legacyEnd - $start) + $source.Substring($publishStart, $end - $publishStart)
     $harness = @'
 $ErrorActionPreference = 'Continue'
 $maesterInvokeParameters = @{}
