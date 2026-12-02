@@ -142,7 +142,8 @@ Describe 'Offline controls' {
   }
 
   $hasNativeError = $Scenario -in 'RuntimeError', 'JsonForgedErrorCount', 'TypedForgedErrorCount'
-  if ($Scenario -ne 'OneRow') {
+  $oneRow = $Scenario -like '*OneRow*'
+  if (-not $oneRow) {
     $null = New-MtTest -Id 'FIXTURE.1002' -Title 'Native fixture' -Path $custom
     $outcome = if ($hasNativeError) { "throw [IO.IOException]::new('Synthetic native runtime error.')" } else { 'return $true' }
     @"
@@ -162,7 +163,7 @@ function Test-Fixture1002 {
   $errorCount = if ($hasNativeError) { 1 } else { 0 }
   $jsonPath = Join-Path $OutputFolder 'assessment.json'
   $json = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $jsonPath -Raw) -NoEnumerate
-  $expectedNativeCount = if ($Scenario -eq 'OneRow') { 0 } else { 1 }
+  $expectedNativeCount = if ($oneRow) { 0 } else { 1 }
   foreach ($evidence in $assessment, $json) {
     $policy = @($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1001')
     $native = @($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1002')
@@ -219,6 +220,16 @@ function Test-Fixture1002 {
       'StringDryRun' { $evidence.Selection.DryRun = 'false' }
       'StringTotalCount' { $evidence.TotalCount = '2' }
       'BooleanErrorCount' { $evidence.ErrorCount = $false }
+      'OneRowPassedInsteadOfFailed' {
+        $evidence.PassedCount = 1
+        $evidence.FailedCount = 0
+      }
+      'OneRowMissingFailedCount' { $evidence.PSObject.Properties.Remove('FailedCount') }
+      'OneRowStringFailedCount' { $evidence.FailedCount = '1' }
+      { $_ -match '^OneRowWrong(.+Count)$' } {
+        $name = $mutation.Substring('OneRowWrong'.Length)
+        $evidence.$name++
+      }
       'MissingReasonCode' { $evidence.Tests[0].PSObject.Properties.Remove('ReasonCode') }
       'NulSchemaVersion' { $evidence.SchemaVersion = $evidence.SchemaVersion.Insert(1, "`0") }
       'NulCatalogVersion' { $evidence.CatalogVersion = $evidence.CatalogVersion.Insert(1, "`0") }
@@ -228,14 +239,19 @@ function Test-Fixture1002 {
       'ResultCase' { $evidence.Tests[0].Result = $evidence.Tests[0].Result.ToLowerInvariant() }
       'DuplicateId' { $evidence.Tests[1].Id = $evidence.Tests[0].Id.ToLowerInvariant() }
       'NoExecutedRows' {
-        $evidence.Tests[0].Result = 'Skipped'
-        $evidence.Tests[1].Result = 'NotRun'
+        ($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1001').Result = 'Skipped'
+        ($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Result = 'NotRun'
+        $evidence.FailedCount = 0
+        $evidence.PassedCount = 0
+        $evidence.SkippedCount = 1
+        $evidence.NotRunCount = 1
       }
       'ForgedErrorCount' {
         # Forge a zero summary over a real native Error row in the source under test.
         $evidence.ErrorCount = 0
         if ($writeJson) {
           $assessment.ErrorCount = 0
+          $assessment.PassedCount = 1
           ($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Result = 'Passed'
         }
       }
@@ -254,7 +270,17 @@ function Test-Fixture1002 {
         $writeJson = $true
         switch ($Scenario) {
           'ReorderedJson' { [array]::Reverse($json.Tests) }
-          'MismatchedJson' { $json.Tests[0].Result = 'Skipped' }
+          'BothOneRowPassedInsteadOfFailed' {
+            foreach ($evidence in $assessment, $json) {
+              $evidence.PassedCount = 1
+              $evidence.FailedCount = 0
+            }
+          }
+          'MismatchedJson' {
+            ($json.Tests | Where-Object Id -CEQ 'FIXTURE.1001').Result = 'Skipped'
+            $json.FailedCount = 0
+            $json.SkippedCount = 1
+          }
           'MismatchedFormat' { ($json.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Format = 'Pester' }
           'MismatchedId' { $json.Tests[0].Id = 'FIXTURE.9999' }
           'IdCase' { $json.Tests[0].Id = $json.Tests[0].Id.ToLowerInvariant() }
@@ -293,9 +319,14 @@ $expectedFailure = if ($Scenario -match '^(Json|Typed)(.+)$') {
     'Selection$' { 'Selection must be a PSCustomObject.' }
     'Tests$' { 'Tests must be a rank-one array.' }
     '^(Array|Scalar|Null)Row$' { 'Tests[0] must be a PSCustomObject.' }
-    '^(Array(SchemaVersion|CatalogVersion|ExecutedAt)|Nul(SchemaVersion|CatalogVersion)|StringDryRun|StringTotalCount|BooleanErrorCount)$' {
+    '^(Array(SchemaVersion|CatalogVersion|ExecutedAt)|Nul(SchemaVersion|CatalogVersion)|StringDryRun)$' {
       'returned invalid or failed assessment metadata.'
     }
+    '^OneRowPassedInsteadOfFailed$' { 'PassedCount must be an integer matching the decoded rows (expected 0).' }
+    '^OneRow(?:Missing|String)FailedCount$' { 'FailedCount must be an integer matching the decoded rows (expected 1).' }
+    '^OneRowWrong(.+Count)$' { "$($Matches[1]) must be an integer matching the decoded rows" }
+    '^StringTotalCount$' { 'TotalCount must be an integer matching the decoded rows' }
+    '^(BooleanErrorCount|ForgedErrorCount)$' { 'ErrorCount must be an integer matching the decoded rows' }
     '^NoExecutedRows$' { 'returned no executed controls.' }
     default { 'returned an invalid, duplicate, or failed result row.' }
   }
@@ -303,7 +334,8 @@ $expectedFailure = if ($Scenario -match '^(Json|Typed)(.+)$') {
 }
 else {
   switch ($Scenario) {
-    'RuntimeError' { 'Maester 3.0 pass-through returned invalid or failed assessment metadata.' }
+    'RuntimeError' { 'Maester 3.0 pass-through returned execution errors.' }
+    'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
     'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
     'UploadFailure' { 'Synthetic latest upload failure' }
     'MismatchedTime' { 'Maester 3.0 pass-through and JSON run metadata disagree.' }

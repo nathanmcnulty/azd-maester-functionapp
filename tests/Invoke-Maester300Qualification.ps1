@@ -31,7 +31,7 @@ try {
     }
 
     $scenarios = if ($candidate) {
-      'Finding', 'OneRow', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
+      'Finding', 'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
       'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
       'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'
       foreach ($source in 'Json', 'Typed') {
@@ -40,8 +40,12 @@ try {
             'BooleanResult', 'ArrayFormat', 'ArrayReasonCode', 'ArraySchemaVersion', 'ArrayCatalogVersion',
             'ArrayExecutedAt', 'StringDryRun', 'StringTotalCount', 'BooleanErrorCount', 'MissingReasonCode',
             'NulSchemaVersion', 'NulCatalogVersion', 'NulFormat', 'NulResult', 'FormatCase', 'ResultCase',
-            'DuplicateId', 'NoExecutedRows', 'ForgedErrorCount') {
+            'DuplicateId', 'NoExecutedRows', 'ForgedErrorCount', 'OneRowPassedInsteadOfFailed',
+            'OneRowMissingFailedCount', 'OneRowStringFailedCount') {
           "$source$mutation"
+        }
+        foreach ($count in 'FailedCount', 'InvestigateCount', 'SkippedCount', 'NotRunCount', 'ErrorCount', 'TotalCount') {
+          "${source}OneRowWrong$count"
         }
       }
     }

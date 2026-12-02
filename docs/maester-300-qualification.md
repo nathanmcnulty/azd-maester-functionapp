@@ -50,13 +50,47 @@ with a genuine single-row report, and reordering JSON rows preserves agreement.
 The fixture mutates each evidence source independently to exercise malformed
 object and array shapes, scalar types, protocol strings, missing reason codes,
 duplicate IDs, and assessments without executed rows. It also checks row and
-metadata disagreements between the two sources. A native exception recorded
+metadata disagreements between the two sources. Astra found that a genuine
+`Failed` row could publish with `PassedCount = 1` and `FailedCount = 0` at
+`7ead49cc433d117c1b1e1ab4b86476711b59cb0f`. The candidate decoder now tallies
+`Passed`, `Failed`, `Investigate`, `Skipped`, `NotRun`, and `Error`
+independently for JSON and pass-through, following the pinned package's
+recount of all emitted tests. It checks the pass-through `Int32` and decoded
+JSON `Int64` counter values against each outcome tally and the full row
+count. The fixture forges the one-row summary
+in JSON, in pass-through, and in both together. It also checks missing,
+wrong-type, and inconsistent counters in each source. A native exception recorded
 as `Error` in schema 2.1 appears as skipped in JUnit. The fixture verifies
 rejection even when the summary reports zero execution errors. Each rejected
 assessment produces a correlated failed validation receipt with zero report
 uploads. The fixture compares decompressed archive, latest Blob, and Web App
 report bytes with generated HTML, and checks that a failed latest upload
 prevents Web App publication and a success receipt.
+
+### Counter reconciliation verification
+
+With the original adapter from `7ead49c` substituted into the staged
+candidate, all three one-row summary forgeries reached archive, latest Blob,
+and Web App uploads. The repaired adapter rejected all three before any
+report upload and emitted a failed receipt matching the validation and
+invocation IDs.
+
+The packaged command above passed all 96 B1 scenarios on Linux PowerShell
+7.4.17 and .NET 8.0.28. Each of the 91 evidence and HTML rejections produced
+a correlated failed receipt and zero report uploads. The successful
+publication cases, injected latest-upload failure, and default 2.2.0
+rollback also passed. Tested ZIP SHA-256 digests were
+`62BB37E8FBD9D56F3413BA6694A44A2809A0074C444A6811D071730CF7B6580D`
+for 3.0.0 and
+`4A909C4DBA6A090A2808FE122FBF55ED14924C2A0C5CC2D11ED010EFD270DDAE`
+for 2.2.0.
+
+Repository checks used Pester 5.7.1 with `Invoke-Pester -Path ./tests -CI`
+(67 passed), PowerShell parsing of all 34 tracked scripts, and
+PSScriptAnalyzer 1.25.0 on the three changed scripts (zero diagnostics).
+`bicep build infra/main.bicep --outfile <scratch>/main.json`,
+`bicep lint infra/main.bicep`, and `git diff --check` passed with Bicep
+0.46.1 for the infrastructure checks.
 
 ## Rollback
 

@@ -17,9 +17,6 @@ function ConvertFrom-Maester300Evidence {
   if ($Evidence.SchemaVersion -isnot [string] -or -not $ordinal.Equals($Evidence.SchemaVersion, '2.1') -or
       $Evidence.CatalogVersion -isnot [string] -or -not $ordinal.Equals($Evidence.CatalogVersion, '3.0.0') -or
       $selection.DryRun -isnot [bool] -or $selection.DryRun -or
-      ($Evidence.TotalCount -isnot [int] -and $Evidence.TotalCount -isnot [long]) -or
-      $Evidence.TotalCount -le 0 -or $Evidence.TotalCount -ne $tests.Length -or
-      ($Evidence.ErrorCount -isnot [int] -and $Evidence.ErrorCount -isnot [long]) -or $Evidence.ErrorCount -ne 0 -or
       $Evidence.ExecutedAt -isnot [datetime]) {
     throw "Maester 3.0 $Source returned invalid or failed assessment metadata."
   }
@@ -27,7 +24,17 @@ function ConvertFrom-Maester300Evidence {
   $formats = [Collections.Generic.HashSet[string]]::new([string[]]@('Native', 'Pester'), $ordinal)
   $executedResults = [Collections.Generic.HashSet[string]]::new([string[]]@('Passed', 'Failed', 'Investigate'), $ordinal)
   $results = [Collections.Generic.HashSet[string]]::new($executedResults, $ordinal)
-  $results.UnionWith([string[]]@('Skipped', 'NotRun'))
+  $results.UnionWith([string[]]@('Skipped', 'NotRun', 'Error'))
+  # Maester 3.0 recounts every emitted row, including skipped and unrun controls.
+  $counts = [ordered]@{
+    PassedCount = 0
+    FailedCount = 0
+    InvestigateCount = 0
+    SkippedCount = 0
+    NotRunCount = 0
+    ErrorCount = 0
+    TotalCount = $tests.Length
+  }
   $rows = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
   $hasExecutedRow = $false
   for ($index = $tests.GetLowerBound(0); $index -le $tests.GetUpperBound(0); $index++) {
@@ -43,7 +50,19 @@ function ConvertFrom-Maester300Evidence {
         -not $rows.TryAdd($row.Id, $row)) {
       throw "Maester 3.0 $Source returned an invalid, duplicate, or failed result row."
     }
+    $counts["$($row.Result)Count"]++
     $hasExecutedRow = $hasExecutedRow -or $executedResults.Contains($row.Result)
+  }
+  foreach ($name in $counts.Keys) {
+    $property = $Evidence.PSObject.Properties[$name]
+    $count = $null
+    if ($null -ne $property) { $count = $property.Value }
+    if (($count -isnot [int] -and $count -isnot [long]) -or $count -ne $counts[$name]) {
+      throw "Maester 3.0 $Source $name must be an integer matching the decoded rows (expected $($counts[$name]))."
+    }
+  }
+  if ($counts.ErrorCount -ne 0) {
+    throw "Maester 3.0 $Source returned execution errors."
   }
   if (-not $hasExecutedRow) {
     throw "Maester 3.0 $Source returned no executed controls."
