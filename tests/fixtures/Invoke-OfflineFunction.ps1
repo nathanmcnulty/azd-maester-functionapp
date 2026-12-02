@@ -1,7 +1,12 @@
 param(
   [Parameter(Mandatory)][string]$App,
   [Parameter(Mandatory)][string]$Workspace,
-  [Parameter(Mandatory)][ValidateSet('Finding', 'RuntimeError', 'MismatchedJson', 'UploadFailure', 'Rollback')][string]$Scenario
+  [Parameter(Mandatory)]
+  [ValidateSet('Finding', 'RuntimeError', 'MismatchedJson', 'UploadFailure', 'Rollback',
+    'JsonBooleanResult', 'JsonArrayFormat', 'TypedBooleanResult', 'TypedArrayFormat',
+    'JsonArrayReasonCode', 'JsonArraySchemaVersion', 'JsonArrayCatalogVersion',
+    'JsonArraySelection', 'JsonArrayExecutedAt', 'JsonScalarTests')]
+  [string]$Scenario
 )
 
 $ErrorActionPreference = 'Stop'
@@ -176,17 +181,41 @@ function Test-Fixture1002 {
   if ((Get-Item -LiteralPath "$OutputFolder/assessment.md").Length -le 0) {
     throw 'The assessment Markdown report is empty.'
   }
-  if ($Scenario -eq 'MismatchedJson') {
-    $json.Tests[0].Result = 'Skipped'
+  switch ($Scenario) {
+    'MismatchedJson' { $json.Tests[0].Result = 'Skipped' }
+    'JsonBooleanResult' { $native[0].Result = $true }
+    'JsonArrayFormat' { $native[0].Format = @('Native') }
+    'TypedBooleanResult' { ($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Result = $true }
+    'TypedArrayFormat' { ($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Format = @('Native') }
+    'JsonArrayReasonCode' { $native[0].ReasonCode = @($native[0].ReasonCode) }
+    'JsonArraySchemaVersion' { $json.SchemaVersion = @('2.1') }
+    'JsonArrayCatalogVersion' { $json.CatalogVersion = @('3.0.0') }
+    'JsonArraySelection' { $json.Selection = @($json.Selection) }
+    'JsonArrayExecutedAt' { $json.ExecutedAt = @($json.ExecutedAt) }
+    'JsonScalarTests' {
+      $json.Tests = $native[0]
+      $json.TotalCount = 1
+      $assessment.Tests = @($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002')
+      $assessment.TotalCount = 1
+    }
+  }
+  if ($Scenario -eq 'MismatchedJson' -or $Scenario -like 'Json*') {
     $json | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath "$OutputFolder/assessment.json"
   }
   $assessment
 }
 Set-Alias Invoke-Maester Invoke-FixtureAssessment
 
-$expectedFailure = switch ($Scenario) {
-  'RuntimeError' { 'invalid or failed assessment evidence' }
+$expectedFailure = switch -Wildcard ($Scenario) {
+  { $_ -in 'RuntimeError', 'JsonArraySchemaVersion', 'JsonArrayCatalogVersion', 'JsonArraySelection', 'JsonScalarTests' } {
+    'invalid or failed assessment evidence'
+  }
   'MismatchedJson' { 'JSON disagrees with pass-through' }
+  'Typed*' { 'invalid, duplicate, or failed typed result row' }
+  'JsonArrayExecutedAt' { 'run metadata disagree' }
+  { $_ -in 'JsonBooleanResult', 'JsonArrayFormat', 'JsonArrayReasonCode' } {
+    'JSON contains an invalid result row'
+  }
   'UploadFailure' { 'Synthetic latest upload failure' }
 }
 try {
@@ -200,11 +229,11 @@ catch {
 }
 
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
-$expectedPaths = @(switch ($Scenario) {
-  { $_ -in 'RuntimeError', 'MismatchedJson' } { "/validation/$validationId.json" }
-  'UploadFailure' { '/archive/*', '/latest/latest.html', "/validation/$validationId.json" }
-  default { '/archive/*', '/latest/latest.html', '/api/vfs/site/wwwroot/index.html', "/validation/$validationId.json" }
-})
+$expectedPaths = @(
+  if (-not $expectedFailure -or $Scenario -eq 'UploadFailure') { '/archive/*', '/latest/latest.html' }
+  if (-not $expectedFailure) { '/api/vfs/site/wwwroot/index.html' }
+  "/validation/$validationId.json"
+)
 if ($transport.Count -ne $expectedPaths.Count) { throw "Unexpected publication calls: $($transport.Path -join ', ')." }
 for ($index = 0; $index -lt $expectedPaths.Count; $index++) {
   if ($transport[$index].Path -cnotlike $expectedPaths[$index]) { throw "Unexpected publication path: $($transport[$index].Path)." }

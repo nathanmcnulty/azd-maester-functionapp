@@ -30,7 +30,13 @@ try {
       throw 'Unexpected deployment ZIP layout or dependency configuration.'
     }
 
-    $scenarios = if ($candidate) { 'Finding', 'RuntimeError', 'MismatchedJson', 'UploadFailure' } else { 'Rollback' }
+    $scenarios = if ($candidate) {
+      'Finding', 'RuntimeError', 'MismatchedJson', 'UploadFailure',
+      'JsonBooleanResult', 'JsonArrayFormat', 'TypedBooleanResult', 'TypedArrayFormat',
+      'JsonArrayReasonCode', 'JsonArraySchemaVersion', 'JsonArrayCatalogVersion',
+      'JsonArraySelection', 'JsonArrayExecutedAt', 'JsonScalarTests'
+    }
+    else { 'Rollback' }
     foreach ($scenario in $scenarios) {
       $workspace = Join-Path $work $scenario
       $null = New-Item -ItemType Directory -Path $workspace
