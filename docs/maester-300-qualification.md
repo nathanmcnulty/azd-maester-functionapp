@@ -45,12 +45,18 @@ The 3.0 adapter starts with built-ins and explicitly skips packs, ambient
 configuration, interactive Graph connection, version checks, telemetry, and
 mail. The fixture inventories the shipped Zero Trust pack and discovers native
 controls `MT.1068` and `MT.1069` offline. It swaps in small custom tests to
-exercise the real engine and check report handling. A policy finding publishes,
-while a native runtime error and a pass-through/JSON mismatch each prevent
-publication and produce a failed validation receipt. The native exception is
-`Error` in schema 2.1 and skipped in JUnit. The fixture compares decompressed
-archive, latest Blob, and Web App report bytes with generated HTML, and checks
-that a failed latest upload prevents Web App publication and a success receipt.
+exercise the real engine and check report handling. A policy finding publishes
+with a genuine single-row report, and reordering JSON rows preserves agreement.
+The fixture mutates each evidence source independently to exercise malformed
+object and array shapes, scalar types, protocol strings, missing reason codes,
+duplicate IDs, and assessments without executed rows. It also checks row and
+metadata disagreements between the two sources. A native exception recorded
+as `Error` in schema 2.1 appears as skipped in JUnit. The fixture verifies
+rejection even when the summary reports zero execution errors. Each rejected
+assessment produces a correlated failed validation receipt with zero report
+uploads. The fixture compares decompressed archive, latest Blob, and Web App
+report bytes with generated HTML, and checks that a failed latest upload
+prevents Web App publication and a success receipt.
 
 ## Rollback
 

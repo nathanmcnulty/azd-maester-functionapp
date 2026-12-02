@@ -31,10 +31,19 @@ try {
     }
 
     $scenarios = if ($candidate) {
-      'Finding', 'RuntimeError', 'MismatchedJson', 'UploadFailure',
-      'JsonBooleanResult', 'JsonArrayFormat', 'TypedBooleanResult', 'TypedArrayFormat',
-      'JsonArrayReasonCode', 'JsonArraySchemaVersion', 'JsonArrayCatalogVersion',
-      'JsonArraySelection', 'JsonArrayExecutedAt', 'JsonScalarTests'
+      'Finding', 'OneRow', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
+      'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
+      'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'
+      foreach ($source in 'Json', 'Typed') {
+        foreach ($mutation in 'ArrayRoot', 'ScalarRoot', 'NullRoot', 'ArraySelection', 'ScalarSelection',
+            'NullSelection', 'ScalarTests', 'NullTests', 'ArrayRow', 'ScalarRow', 'NullRow',
+            'BooleanResult', 'ArrayFormat', 'ArrayReasonCode', 'ArraySchemaVersion', 'ArrayCatalogVersion',
+            'ArrayExecutedAt', 'StringDryRun', 'StringTotalCount', 'BooleanErrorCount', 'MissingReasonCode',
+            'NulSchemaVersion', 'NulCatalogVersion', 'NulFormat', 'NulResult', 'FormatCase', 'ResultCase',
+            'DuplicateId', 'NoExecutedRows', 'ForgedErrorCount') {
+          "$source$mutation"
+        }
+      }
     }
     else { 'Rollback' }
     foreach ($scenario in $scenarios) {

@@ -1,3 +1,57 @@
+function ConvertFrom-Maester300Evidence {
+  param($Evidence, [string]$Source)
+
+  if ($null -eq $Evidence -or $Evidence.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+    throw "Maester 3.0 $Source evidence root must be a PSCustomObject."
+  }
+  $selection = $Evidence.Selection
+  if ($null -eq $selection -or $selection.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+    throw "Maester 3.0 $Source Selection must be a PSCustomObject."
+  }
+  $tests = $Evidence.Tests
+  if ($tests -isnot [array] -or $tests.Rank -ne 1) {
+    throw "Maester 3.0 $Source Tests must be a rank-one array."
+  }
+
+  $ordinal = [StringComparer]::Ordinal
+  if ($Evidence.SchemaVersion -isnot [string] -or -not $ordinal.Equals($Evidence.SchemaVersion, '2.1') -or
+      $Evidence.CatalogVersion -isnot [string] -or -not $ordinal.Equals($Evidence.CatalogVersion, '3.0.0') -or
+      $selection.DryRun -isnot [bool] -or $selection.DryRun -or
+      ($Evidence.TotalCount -isnot [int] -and $Evidence.TotalCount -isnot [long]) -or
+      $Evidence.TotalCount -le 0 -or $Evidence.TotalCount -ne $tests.Length -or
+      ($Evidence.ErrorCount -isnot [int] -and $Evidence.ErrorCount -isnot [long]) -or $Evidence.ErrorCount -ne 0 -or
+      $Evidence.ExecutedAt -isnot [datetime]) {
+    throw "Maester 3.0 $Source returned invalid or failed assessment metadata."
+  }
+
+  $formats = [Collections.Generic.HashSet[string]]::new([string[]]@('Native', 'Pester'), $ordinal)
+  $executedResults = [Collections.Generic.HashSet[string]]::new([string[]]@('Passed', 'Failed', 'Investigate'), $ordinal)
+  $results = [Collections.Generic.HashSet[string]]::new($executedResults, $ordinal)
+  $results.UnionWith([string[]]@('Skipped', 'NotRun'))
+  $rows = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+  $hasExecutedRow = $false
+  for ($index = $tests.GetLowerBound(0); $index -le $tests.GetUpperBound(0); $index++) {
+    $row = $tests.GetValue($index)
+    if ($null -eq $row -or $row.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+      throw "Maester 3.0 $Source Tests[$index] must be a PSCustomObject."
+    }
+    if ($row.Id -isnot [string] -or [string]::IsNullOrWhiteSpace($row.Id) -or
+        $row.Format -isnot [string] -or -not $formats.Contains($row.Format) -or
+        $row.Result -isnot [string] -or -not $results.Contains($row.Result) -or
+        $null -eq $row.PSObject.Properties['ReasonCode'] -or
+        ($null -ne $row.ReasonCode -and $row.ReasonCode -isnot [string]) -or
+        -not $rows.TryAdd($row.Id, $row)) {
+      throw "Maester 3.0 $Source returned an invalid, duplicate, or failed result row."
+    }
+    $hasExecutedRow = $hasExecutedRow -or $executedResults.Contains($row.Result)
+  }
+  if (-not $hasExecutedRow) {
+    throw "Maester 3.0 $Source returned no executed controls."
+  }
+
+  [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows }
+}
+
 function Invoke-Maester300Assessment {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$OutputDirectory)
@@ -23,54 +77,25 @@ function Invoke-Maester300Assessment {
   if ($output.Count -ne 1 -or $output[0] -is [Management.Automation.ErrorRecord]) {
     throw 'Maester 3.0 returned unexpected output or a PowerShell error.'
   }
-  $jsonPath = Join-Path $OutputDirectory 'assessment.json'
-  $json = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
-  $result = $output[0]
   # JUnit can represent native runtime errors as skips. Validate both typed sources.
-  foreach ($evidence in $result, $json) {
-    if ($evidence.SchemaVersion -isnot [string] -or $evidence.SchemaVersion -cne '2.1' -or
-        $evidence.CatalogVersion -isnot [string] -or $evidence.CatalogVersion -cne '3.0.0' -or
-        $evidence.Selection -isnot [pscustomobject] -or
-        $evidence.Selection.DryRun -isnot [bool] -or $evidence.Selection.DryRun -or
-        $evidence.Tests -isnot [array] -or
-        ($evidence.TotalCount -isnot [int] -and $evidence.TotalCount -isnot [long]) -or
-        $evidence.TotalCount -le 0 -or $evidence.TotalCount -ne $evidence.Tests.Count -or
-        ($evidence.ErrorCount -isnot [int] -and $evidence.ErrorCount -isnot [long]) -or $evidence.ErrorCount -ne 0) {
-      throw 'Maester 3.0 returned invalid or failed assessment evidence.'
-    }
-  }
-  $rows = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
-  foreach ($test in $result.Tests) {
-    if ($test.Id -isnot [string] -or [string]::IsNullOrWhiteSpace($test.Id) -or
-        $test.Format -isnot [string] -or $test.Format -cnotin 'Native', 'Pester' -or
-        $test.Result -isnot [string] -or $test.Result -cnotin 'Passed', 'Failed', 'Skipped', 'NotRun', 'Investigate' -or
-        ($null -ne $test.ReasonCode -and $test.ReasonCode -isnot [string]) -or
-        -not $rows.TryAdd($test.Id, $test)) {
-      throw 'Maester 3.0 returned an invalid, duplicate, or failed typed result row.'
-    }
-  }
-  if ($result.TotalCount -ne $json.TotalCount -or
-      $result.ExecutedAt -isnot [datetime] -or $json.ExecutedAt -isnot [datetime] -or
-      $result.ExecutedAt -ne $json.ExecutedAt) {
+  $result = ConvertFrom-Maester300Evidence -Evidence $output[0] -Source 'pass-through'
+  $jsonPath = Join-Path $OutputDirectory 'assessment.json'
+  $jsonEvidence = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $jsonPath -Raw) -NoEnumerate
+  $json = ConvertFrom-Maester300Evidence -Evidence $jsonEvidence -Source 'JSON'
+  if ($result.Rows.Count -ne $json.Rows.Count -or $result.ExecutedAt -ne $json.ExecutedAt) {
     throw 'Maester 3.0 pass-through and JSON run metadata disagree.'
   }
-  foreach ($test in $json.Tests) {
-    if ($test.Id -isnot [string] -or [string]::IsNullOrWhiteSpace($test.Id) -or -not $rows.ContainsKey($test.Id)) {
-      throw 'Maester 3.0 JSON contains an unexpected or duplicate row.'
+  $ordinal = [StringComparer]::Ordinal
+  foreach ($row in $json.Rows.Values) {
+    $expected = $null
+    if (-not $result.Rows.TryGetValue($row.Id, [ref]$expected) -or
+        -not $ordinal.Equals($row.Id, $expected.Id) -or
+        -not $ordinal.Equals($row.Format, $expected.Format) -or
+        -not $ordinal.Equals($row.Result, $expected.Result) -or
+        (($null -eq $row.ReasonCode) -xor ($null -eq $expected.ReasonCode)) -or
+        ($null -ne $row.ReasonCode -and -not $ordinal.Equals($row.ReasonCode, $expected.ReasonCode))) {
+      throw "Maester 3.0 JSON disagrees with pass-through for '$($row.Id)'."
     }
-    $expected = $rows[$test.Id]
-    if ($test.Format -isnot [string] -or $test.Result -isnot [string] -or
-        ($null -ne $test.ReasonCode -and $test.ReasonCode -isnot [string])) {
-      throw "Maester 3.0 JSON contains an invalid result row for '$($test.Id)'."
-    }
-    if ($test.Id -cne $expected.Id -or $test.Format -cne $expected.Format -or $test.Result -cne $expected.Result -or
-        $test.ReasonCode -cne $expected.ReasonCode) {
-      throw "Maester 3.0 JSON disagrees with pass-through for '$($test.Id)'."
-    }
-    $null = $rows.Remove($test.Id)
-  }
-  if (-not ($result.Tests | Where-Object { $_.Result -cin 'Passed', 'Failed', 'Investigate' } | Select-Object -First 1)) {
-    throw 'Maester 3.0 returned no executed controls.'
   }
 
   $report = Get-Item -LiteralPath (Join-Path $OutputDirectory 'assessment.html') -ErrorAction Stop

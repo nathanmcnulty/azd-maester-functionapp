@@ -1,12 +1,7 @@
 param(
   [Parameter(Mandatory)][string]$App,
   [Parameter(Mandatory)][string]$Workspace,
-  [Parameter(Mandatory)]
-  [ValidateSet('Finding', 'RuntimeError', 'MismatchedJson', 'UploadFailure', 'Rollback',
-    'JsonBooleanResult', 'JsonArrayFormat', 'TypedBooleanResult', 'TypedArrayFormat',
-    'JsonArrayReasonCode', 'JsonArraySchemaVersion', 'JsonArrayCatalogVersion',
-    'JsonArraySelection', 'JsonArrayExecutedAt', 'JsonScalarTests')]
-  [string]$Scenario
+  [Parameter(Mandatory)][string]$Scenario
 )
 
 $ErrorActionPreference = 'Stop'
@@ -146,9 +141,11 @@ Describe 'Offline controls' {
     Remove-Item -LiteralPath "$OutputFolder/assessment.html", "$OutputFolder/assessment.json"
   }
 
-  $null = New-MtTest -Id 'FIXTURE.1002' -Title 'Native fixture' -Path $custom
-  $outcome = if ($Scenario -eq 'RuntimeError') { "throw [IO.IOException]::new('Synthetic native runtime error.')" } else { 'return $true' }
-  @"
+  $hasNativeError = $Scenario -in 'RuntimeError', 'JsonForgedErrorCount', 'TypedForgedErrorCount'
+  if ($Scenario -ne 'OneRow') {
+    $null = New-MtTest -Id 'FIXTURE.1002' -Title 'Native fixture' -Path $custom
+    $outcome = if ($hasNativeError) { "throw [IO.IOException]::new('Synthetic native runtime error.')" } else { 'return $true' }
+    @"
 function Test-Fixture1002 {
     [MaesterTest(Id = 'FIXTURE.1002', Title = 'Native fixture', Service = 'None')]
     [CmdletBinding()]
@@ -156,23 +153,28 @@ function Test-Fixture1002 {
     $outcome
 }
 "@ | Set-Content -LiteralPath "$custom/Test.FIXTURE.1002.ps1"
+  }
   $junitPath = Join-Path $Workspace 'junit.xml'
   $PSBoundParameters.Path = $custom
   $PSBoundParameters.PesterConfiguration = @{ TestResult = @{ Enabled = $true; OutputFormat = 'JUnitXml'; OutputPath = $junitPath } }
   $assessment = Maester\Invoke-Maester @PSBoundParameters -SkipBuiltIn
-  $typed = if ($Scenario -eq 'RuntimeError') { 'Error' } else { 'Passed' }
-  $errorCount = if ($Scenario -eq 'RuntimeError') { 1 } else { 0 }
-  $json = Get-Content -LiteralPath "$OutputFolder/assessment.json" -Raw | ConvertFrom-Json
+  $typed = if ($hasNativeError) { 'Error' } else { 'Passed' }
+  $errorCount = if ($hasNativeError) { 1 } else { 0 }
+  $jsonPath = Join-Path $OutputFolder 'assessment.json'
+  $json = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $jsonPath -Raw) -NoEnumerate
+  $expectedNativeCount = if ($Scenario -eq 'OneRow') { 0 } else { 1 }
   foreach ($evidence in $assessment, $json) {
     $policy = @($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1001')
     $native = @($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1002')
-    if ($evidence.SchemaVersion -cne '2.1' -or $evidence.TotalCount -ne 2 -or $evidence.ErrorCount -ne $errorCount -or
+    if ($evidence.SchemaVersion -cne '2.1' -or $evidence.TotalCount -ne (1 + $expectedNativeCount) -or
+        $evidence.Tests -isnot [array] -or $evidence.ErrorCount -ne $errorCount -or
         $policy.Count -ne 1 -or $policy[0].Format -cne 'Pester' -or $policy[0].Result -cne 'Failed' -or
-        $native.Count -ne 1 -or $native[0].Format -cne 'Native' -or $native[0].Result -cne $typed) {
+        $native.Count -ne $expectedNativeCount -or
+        ($expectedNativeCount -and ($native[0].Format -cne 'Native' -or $native[0].Result -cne $typed))) {
       throw "Unexpected typed outputs: $($evidence.Tests | Select-Object Id, Format, Result, ReasonCode, ReasonDetail, Diagnostics | ConvertTo-Json -Compress)."
     }
   }
-  if ($Scenario -eq 'RuntimeError') {
+  if ($hasNativeError) {
     $junit = [xml](Get-Content -LiteralPath $junitPath -Raw)
     if (-not $junit.SelectSingleNode("//testcase[contains(@name,'FIXTURE.1002:')]/skipped")) {
       throw 'The native runtime error did not reproduce the JUnit skip.'
@@ -181,43 +183,136 @@ function Test-Fixture1002 {
   if ((Get-Item -LiteralPath "$OutputFolder/assessment.md").Length -le 0) {
     throw 'The assessment Markdown report is empty.'
   }
-  switch ($Scenario) {
-    'MismatchedJson' { $json.Tests[0].Result = 'Skipped' }
-    'JsonBooleanResult' { $native[0].Result = $true }
-    'JsonArrayFormat' { $native[0].Format = @('Native') }
-    'TypedBooleanResult' { ($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Result = $true }
-    'TypedArrayFormat' { ($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Format = @('Native') }
-    'JsonArrayReasonCode' { $native[0].ReasonCode = @($native[0].ReasonCode) }
-    'JsonArraySchemaVersion' { $json.SchemaVersion = @('2.1') }
-    'JsonArrayCatalogVersion' { $json.CatalogVersion = @('3.0.0') }
-    'JsonArraySelection' { $json.Selection = @($json.Selection) }
-    'JsonArrayExecutedAt' { $json.ExecutedAt = @($json.ExecutedAt) }
-    'JsonScalarTests' {
-      $json.Tests = $native[0]
-      $json.TotalCount = 1
-      $assessment.Tests = @($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002')
-      $assessment.TotalCount = 1
+  $writeJson = $false
+  if ($Scenario -match '^(Json|Typed)(.+)$') {
+    $mutation = $Matches[2]
+    $writeJson = $Matches[1] -eq 'Json'
+    $evidence = $assessment
+    if ($writeJson) { $evidence = $json }
+    switch ($mutation) {
+      'ArrayRoot' { $evidence = ,$evidence }
+      'ScalarRoot' { $evidence = 'report' }
+      'NullRoot' { $evidence = $null }
+      'ArraySelection' { $evidence.Selection = ,$evidence.Selection }
+      'ScalarSelection' { $evidence.Selection = $false }
+      'NullSelection' { $evidence.Selection = $null }
+      'ScalarTests' {
+        $evidence.Tests = $evidence.Tests[0]
+        $evidence.TotalCount = 1
+      }
+      'NullTests' { $evidence.Tests = $null }
+      'RankTwoTests' {
+        $rankTwo = [object[,]]::new(1, 2)
+        $rankTwo[0, 0] = $evidence.Tests[0]
+        $rankTwo[0, 1] = $evidence.Tests[1]
+        $evidence.Tests = $rankTwo
+      }
+      'ArrayRow' { $evidence.Tests[0] = ,$evidence.Tests[0] }
+      'ScalarRow' { $evidence.Tests[0] = 42 }
+      'NullRow' { $evidence.Tests[0] = $null }
+      'BooleanResult' { $evidence.Tests[0].Result = $true }
+      'ArrayFormat' { $evidence.Tests[0].Format = ,$evidence.Tests[0].Format }
+      'ArrayReasonCode' { $evidence.Tests[0].ReasonCode = ,$evidence.Tests[0].ReasonCode }
+      'ArraySchemaVersion' { $evidence.SchemaVersion = ,$evidence.SchemaVersion }
+      'ArrayCatalogVersion' { $evidence.CatalogVersion = ,$evidence.CatalogVersion }
+      'ArrayExecutedAt' { $evidence.ExecutedAt = ,$evidence.ExecutedAt }
+      'StringDryRun' { $evidence.Selection.DryRun = 'false' }
+      'StringTotalCount' { $evidence.TotalCount = '2' }
+      'BooleanErrorCount' { $evidence.ErrorCount = $false }
+      'MissingReasonCode' { $evidence.Tests[0].PSObject.Properties.Remove('ReasonCode') }
+      'NulSchemaVersion' { $evidence.SchemaVersion = $evidence.SchemaVersion.Insert(1, "`0") }
+      'NulCatalogVersion' { $evidence.CatalogVersion = $evidence.CatalogVersion.Insert(1, "`0") }
+      'NulFormat' { $evidence.Tests[0].Format = $evidence.Tests[0].Format.Insert(1, "`0") }
+      'NulResult' { $evidence.Tests[0].Result = $evidence.Tests[0].Result.Insert(1, "`0") }
+      'FormatCase' { $evidence.Tests[0].Format = $evidence.Tests[0].Format.ToLowerInvariant() }
+      'ResultCase' { $evidence.Tests[0].Result = $evidence.Tests[0].Result.ToLowerInvariant() }
+      'DuplicateId' { $evidence.Tests[1].Id = $evidence.Tests[0].Id.ToLowerInvariant() }
+      'NoExecutedRows' {
+        $evidence.Tests[0].Result = 'Skipped'
+        $evidence.Tests[1].Result = 'NotRun'
+      }
+      'ForgedErrorCount' {
+        # Forge a zero summary over a real native Error row in the source under test.
+        $evidence.ErrorCount = 0
+        if ($writeJson) {
+          $assessment.ErrorCount = 0
+          ($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Result = 'Passed'
+        }
+      }
+      default { throw "Unknown evidence mutation '$mutation'." }
+    }
+    if ($writeJson) { $json = $evidence } else { $assessment = $evidence }
+  }
+  else {
+    switch ($Scenario) {
+      'Finding' {}
+      'OneRow' {}
+      'RuntimeError' {}
+      'UploadFailure' {}
+      'EmptyHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '') }
+      default {
+        $writeJson = $true
+        switch ($Scenario) {
+          'ReorderedJson' { [array]::Reverse($json.Tests) }
+          'MismatchedJson' { $json.Tests[0].Result = 'Skipped' }
+          'MismatchedFormat' { ($json.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Format = 'Pester' }
+          'MismatchedId' { $json.Tests[0].Id = 'FIXTURE.9999' }
+          'IdCase' { $json.Tests[0].Id = $json.Tests[0].Id.ToLowerInvariant() }
+          'IdNul' { $json.Tests[0].Id = $json.Tests[0].Id.Insert(1, "`0") }
+          'ReasonCase' {
+            $assessment.Tests[0].ReasonCode = 'FixtureReason'
+            $json.Tests[0].ReasonCode = 'fixturereason'
+          }
+          'ReasonNul' {
+            $assessment.Tests[0].ReasonCode = 'FixtureReason'
+            $json.Tests[0].ReasonCode = "Fixture`0Reason"
+          }
+          'NullVsEmptyReason' {
+            $assessment.Tests[0].ReasonCode = $null
+            $json.Tests[0].ReasonCode = ''
+          }
+          'MismatchedTime' { $json.ExecutedAt = $json.ExecutedAt.AddSeconds(1) }
+          default { throw "Unknown cross-source scenario '$Scenario'." }
+        }
+      }
     }
   }
-  if ($Scenario -eq 'MismatchedJson' -or $Scenario -like 'Json*') {
-    $json | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath "$OutputFolder/assessment.json"
+  if ($writeJson) {
+    ConvertTo-Json -InputObject $json -Depth 30 | Set-Content -LiteralPath $jsonPath
   }
-  $assessment
+  # Emit exactly one pipeline item even for an array or null root.
+  return ,$assessment
 }
 Set-Alias Invoke-Maester Invoke-FixtureAssessment
 
-$expectedFailure = switch -Wildcard ($Scenario) {
-  { $_ -in 'RuntimeError', 'JsonArraySchemaVersion', 'JsonArrayCatalogVersion', 'JsonArraySelection', 'JsonScalarTests' } {
-    'invalid or failed assessment evidence'
+$expectedFailure = if ($Scenario -match '^(Json|Typed)(.+)$') {
+  $mutation = $Matches[2]
+  $source = if ($Matches[1] -eq 'Json') { 'JSON' } else { 'pass-through' }
+  $detail = switch -Regex ($mutation) {
+    'Root$' { 'evidence root must be a PSCustomObject.' }
+    'Selection$' { 'Selection must be a PSCustomObject.' }
+    'Tests$' { 'Tests must be a rank-one array.' }
+    '^(Array|Scalar|Null)Row$' { 'Tests[0] must be a PSCustomObject.' }
+    '^(Array(SchemaVersion|CatalogVersion|ExecutedAt)|Nul(SchemaVersion|CatalogVersion)|StringDryRun|StringTotalCount|BooleanErrorCount)$' {
+      'returned invalid or failed assessment metadata.'
+    }
+    '^NoExecutedRows$' { 'returned no executed controls.' }
+    default { 'returned an invalid, duplicate, or failed result row.' }
   }
-  'MismatchedJson' { 'JSON disagrees with pass-through' }
-  'Typed*' { 'invalid, duplicate, or failed typed result row' }
-  'JsonArrayExecutedAt' { 'run metadata disagree' }
-  { $_ -in 'JsonBooleanResult', 'JsonArrayFormat', 'JsonArrayReasonCode' } {
-    'JSON contains an invalid result row'
-  }
-  'UploadFailure' { 'Synthetic latest upload failure' }
+  "Maester 3.0 $source $detail"
 }
+else {
+  switch ($Scenario) {
+    'RuntimeError' { 'Maester 3.0 pass-through returned invalid or failed assessment metadata.' }
+    'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
+    'UploadFailure' { 'Synthetic latest upload failure' }
+    'MismatchedTime' { 'Maester 3.0 pass-through and JSON run metadata disagree.' }
+    { $_ -in 'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul', 'ReasonCase', 'ReasonNul', 'NullVsEmptyReason' } {
+      'Maester 3.0 JSON disagrees with pass-through'
+    }
+  }
+}
+
 try {
   & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
     sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocationId }
@@ -225,7 +320,9 @@ try {
   if ($expectedFailure) { throw 'Expected the Function invocation to fail.' }
 }
 catch {
-  if (-not $expectedFailure -or $_.Exception.Message -notlike "*$expectedFailure*") { throw }
+  # The source and shape in the decoder error prove that malformed wrappers
+  # survived serialization or pipeline output and reached the intended check.
+  if (-not $expectedFailure -or -not $_.Exception.Message.Contains($expectedFailure, [StringComparison]::Ordinal)) { throw }
 }
 
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
