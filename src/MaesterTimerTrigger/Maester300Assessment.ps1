@@ -119,5 +119,8 @@ function Invoke-Maester300Assessment {
 
   $report = Get-Item -LiteralPath (Join-Path $OutputDirectory 'assessment.html') -ErrorAction Stop
   if ($report.PSIsContainer -or $report.Length -le 0) { throw 'Maester 3.0 generated no nonempty HTML report.' }
-  return $report.FullName
+  return [pscustomobject]@{
+    ReportPath = $report.FullName
+    Result     = $output[0]
+  }
 }

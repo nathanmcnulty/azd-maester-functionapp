@@ -5,7 +5,7 @@ param(
   [switch]$IncludeExchange,
   [switch]$IncludeTeams,
   [string]$PackageDirectory,
-  [switch]$Maester300Candidate
+  [switch]$Maester220Baseline
 )
 
 Set-StrictMode -Version Latest
@@ -14,13 +14,14 @@ $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1',
+    'MaesterTimerTrigger/Maester300Assessment.ps1',
     'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
     throw "Required Function source file is missing: $file"
   }
 }
-if ($Maester300Candidate -and -not $PackageDirectory) {
-  throw 'The Maester 3.0.0 qualification build requires local package archives.'
+if ($Maester220Baseline -and -not $PackageDirectory) {
+  throw 'The Maester 2.2.0 rollback baseline build requires local package archives.'
 }
 $zipFullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ZipPath)
 if (Test-Path -LiteralPath $zipFullPath) { throw "ZIP destination already exists: $zipFullPath" }
@@ -36,14 +37,14 @@ try {
   Set-Content -LiteralPath (Join-Path $stagingPath 'requirements.psd1') -Value '@{}' -Encoding utf8
 
   $lockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
-  if ($Maester300Candidate) {
+  if ($Maester220Baseline) {
     $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
     $maester = $lock.packages | Where-Object name -CEQ 'Maester'
-    $maester.version = '3.0.0'
-    $maester.sha256 = '56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10'
+    $maester.version = '2.2.0'
+    $maester.sha256 = '8C8A9757771177BD89785262E6B38385CF5E5C19BB799E4399E77F6439AD699C'
     $lockPath = "$stagingPath.lock.json"
     $lock | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $lockPath
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Maester300Assessment.ps1') -Destination (Join-Path $stagingPath 'MaesterTimerTrigger')
+    Remove-Item -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Maester300Assessment.ps1') -Force
   }
 
   $moduleNames = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Maester', 'Pester', 'DnsClient-PS')

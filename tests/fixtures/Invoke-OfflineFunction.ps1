@@ -17,9 +17,11 @@ $env:WEB_APP_RESOURCE_GROUP_NAME = 'offline'
 $env:INCLUDE_EXCHANGE = 'true'
 $env:INCLUDE_TEAMS = 'true'
 $env:INCLUDE_AZURE = 'false'
-$env:MAIL_RECIPIENT = ''
+$mailScenario = $Scenario -in 'MailNotification', 'MailSuppressedOnError', 'MailSuppressedOnUploadFailure'
+$env:MAIL_RECIPIENT = if ($mailScenario) { 'secops@contoso.example' } else { '' }
 $transport = [Collections.Generic.List[object]]::new()
 $blockedTransport = [Collections.Generic.List[string]]::new()
+$mailCalls = [Collections.Generic.List[object]]::new()
 $version = if ($Scenario -eq 'Rollback') { '2.2.0' } else { '3.0.0' }
 $validationId = [guid]::NewGuid().ToString('D')
 $invocationId = [guid]::NewGuid().ToString('D')
@@ -62,7 +64,22 @@ function Invoke-FixturePut {
     }
   }
   $transport.Add(@{ Path = $target.AbsolutePath; ContentType = $ContentType; Content = $content; Source = $InFile })
-  if ($Scenario -eq 'UploadFailure' -and $target.AbsolutePath -eq '/latest/latest.html') { throw 'Synthetic latest upload failure.' }
+  if ($Scenario -in 'UploadFailure', 'MailSuppressedOnUploadFailure' -and $target.AbsolutePath -eq '/latest/latest.html') { throw 'Synthetic latest upload failure.' }
+}
+
+function Invoke-FixtureSendMail {
+  [CmdletBinding()]
+  param($MaesterResults, $Recipient, $UserId)
+  if (-not $mailScenario) {
+    $blockedTransport.Add('Send-MtMail')
+    throw 'Unplanned mail transport attempted.'
+  }
+  $mailCalls.Add([pscustomobject]@{
+    Recipient      = @($Recipient)
+    UserId         = $UserId
+    SchemaVersion  = $MaesterResults.SchemaVersion
+    CatalogVersion = $MaesterResults.CatalogVersion
+  })
 }
 
 Set-Alias -Name Get-AzContext -Value Get-FixtureContext
@@ -73,6 +90,7 @@ foreach ($command in 'Connect-MgGraph', 'Disable-AzContextAutosave', 'Connect-Ex
 Set-Alias -Name Connect-AzAccount -Value Invoke-UnexpectedTransport
 Set-Alias -Name Invoke-WebRequest -Value Invoke-UnexpectedTransport
 Set-Alias -Name Invoke-RestMethod -Value Invoke-FixturePut
+Set-Alias -Name Send-MtMail -Value Invoke-FixtureSendMail
 
 function Invoke-FixtureAssessment {
   param($Path, $Config, $OutputFolder, $OutputFolderFileName, [switch]$SkipPack,
@@ -141,7 +159,7 @@ Describe 'Offline controls' {
     Remove-Item -LiteralPath "$OutputFolder/assessment.html", "$OutputFolder/assessment.json"
   }
 
-  $hasNativeError = $Scenario -in 'RuntimeError', 'JsonForgedErrorCount', 'TypedForgedErrorCount'
+  $hasNativeError = $Scenario -in 'RuntimeError', 'MailSuppressedOnError', 'JsonForgedErrorCount', 'TypedForgedErrorCount'
   $oneRow = $Scenario -like '*OneRow*'
   if (-not $oneRow) {
     $null = New-MtTest -Id 'FIXTURE.1002' -Title 'Native fixture' -Path $custom
@@ -262,6 +280,9 @@ function Test-Fixture1002 {
   else {
     switch ($Scenario) {
       'Finding' {}
+      'MailNotification' {}
+      'MailSuppressedOnError' {}
+      'MailSuppressedOnUploadFailure' {}
       'OneRow' {}
       'RuntimeError' {}
       'UploadFailure' {}
@@ -335,9 +356,11 @@ $expectedFailure = if ($Scenario -match '^(Json|Typed)(.+)$') {
 else {
   switch ($Scenario) {
     'RuntimeError' { 'Maester 3.0 pass-through returned execution errors.' }
+    'MailSuppressedOnError' { 'Maester 3.0 pass-through returned execution errors.' }
     'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
     'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
     'UploadFailure' { 'Synthetic latest upload failure' }
+    'MailSuppressedOnUploadFailure' { 'Synthetic latest upload failure' }
     'MismatchedTime' { 'Maester 3.0 pass-through and JSON run metadata disagree.' }
     { $_ -in 'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul', 'ReasonCase', 'ReasonNul', 'NullVsEmptyReason' } {
       'Maester 3.0 JSON disagrees with pass-through'
@@ -358,8 +381,20 @@ catch {
 }
 
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
+$expectedMailCount = if ($Scenario -eq 'MailNotification') { 1 } else { 0 }
+if ($mailCalls.Count -ne $expectedMailCount) {
+  throw "Unexpected Send-MtMail call count: expected $expectedMailCount, got $($mailCalls.Count)."
+}
+if ($Scenario -eq 'MailNotification') {
+  $mail = $mailCalls[0]
+  if (@($mail.Recipient).Count -ne 1 -or $mail.Recipient[0] -cne 'secops@contoso.example' -or
+      $mail.UserId -cne 'secops@contoso.example' -or $mail.SchemaVersion -cne '2.1' -or
+      $mail.CatalogVersion -cne '3.0.0') {
+    throw 'Unexpected Send-MtMail payload.'
+  }
+}
 $expectedPaths = @(
-  if (-not $expectedFailure -or $Scenario -eq 'UploadFailure') { '/archive/*', '/latest/latest.html' }
+  if (-not $expectedFailure -or $Scenario -in 'UploadFailure', 'MailSuppressedOnUploadFailure') { '/archive/*', '/latest/latest.html' }
   if (-not $expectedFailure) { '/api/vfs/site/wwwroot/index.html' }
   "/validation/$validationId.json"
 )

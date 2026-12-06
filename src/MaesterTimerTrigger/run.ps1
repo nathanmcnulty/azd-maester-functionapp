@@ -196,10 +196,9 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-$candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
-$isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
-if ($isMaester300Candidate) {
-  if ($MailRecipient) { throw 'Mail must be disabled for the Maester 3.0 qualification build.' }
+$maester300Adapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
+$useMaester300 = Test-Path -LiteralPath $maester300Adapter -PathType Leaf
+if ($useMaester300) {
   Import-LockedModule -Name 'Maester' -Version '3.0.0'
 }
 else {
@@ -378,9 +377,12 @@ $tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date
 New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
 Write-Step "Temp output folder: $tempRoot"
 
-if ($isMaester300Candidate) {
-  . $candidateAdapter
-  $outputHtmlPath = Invoke-Maester300Assessment -OutputDirectory $tempRoot
+$maester300Result = $null
+if ($useMaester300) {
+  . $maester300Adapter
+  $assessment = Invoke-Maester300Assessment -OutputDirectory $tempRoot
+  $outputHtmlPath = $assessment.ReportPath
+  $maester300Result = $assessment.Result
 }
 else {
 $maesterModule = Get-Module -Name Maester -ListAvailable |
@@ -505,6 +507,12 @@ if (-not [string]::IsNullOrWhiteSpace($WebAppName) -and -not [string]::IsNullOrW
 }
 elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
   Write-Warning "WEB_APP_NAME is set to '$WebAppName' but WEB_APP_RESOURCE_GROUP_NAME is missing. Skipping Web App content publish."
+}
+
+if ($useMaester300 -and -not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+  Write-Step "Sending email notification to $MailRecipient"
+  Send-MtMail -MaesterResults $maester300Result -Recipient $MailRecipient -UserId $MailRecipient -ErrorAction Stop | Out-Null
+  Write-Step 'Email notification sent'
 }
 
 Write-Step "Function trigger completed successfully"
