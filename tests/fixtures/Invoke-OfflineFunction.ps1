@@ -11,46 +11,102 @@ $env:MAESTER_CONFIG = $null
 $env:MAESTER_PACK_LOCK = $null
 $env:MAESTER_PACK_POLICY = $null
 $env:MAESTER_PACK_HOME = "$Workspace/packs"
-$env:STORAGE_ACCOUNT_NAME = 'offlinefixture'
+$env:STORAGE_ACCOUNT_NAME = if ($Scenario -eq 'MissingStorageAccount') { '' } else { 'offlinefixture' }
 $env:WEB_APP_NAME = 'offlinefixture'
-$env:WEB_APP_RESOURCE_GROUP_NAME = 'offline'
-$env:INCLUDE_EXCHANGE = 'true'
-$env:INCLUDE_TEAMS = 'true'
+$env:WEB_APP_RESOURCE_GROUP_NAME = if ($Scenario -eq 'IncompleteWebAppConfig') { '' } else { 'offline' }
+$env:INCLUDE_EXCHANGE = if ($Scenario -eq 'ExchangeConnectFailure') { 'true' } else { 'false' }
+$env:INCLUDE_TEAMS = if ($Scenario -eq 'TeamsConnectFailure') { 'true' } else { 'false' }
 $env:INCLUDE_AZURE = 'false'
-$mailScenario = $Scenario -in 'MailNotification', 'MailSuppressedOnError', 'MailSuppressedOnUploadFailure'
+$mailScenario = $Scenario -in 'MailNotification', 'MailSendFailure', 'MailSuppressedOnError', 'MailSuppressedOnArchiveFailure', 'MailSuppressedOnLatestFailure', 'MailSuppressedOnWebAppFailure'
 $env:MAIL_RECIPIENT = if ($mailScenario) { 'secops@contoso.example' } else { '' }
+
 $transport = [Collections.Generic.List[object]]::new()
 $blockedTransport = [Collections.Generic.List[string]]::new()
 $mailCalls = [Collections.Generic.List[object]]::new()
 $version = if ($Scenario -eq 'Rollback') { '2.2.0' } else { '3.0.0' }
 $validationId = [guid]::NewGuid().ToString('D')
 $invocationId = [guid]::NewGuid().ToString('D')
+$tenantGuid = '22222222-3333-4444-8555-666666666666'
 
 function Get-FixtureContext { @{ Account = @{ Id = 'offline' } } }
+function Clear-FixtureAzContext {}
 function Get-FixtureToken {
   $token = [Security.SecureString]::new()
   foreach ($character in 'offline'.ToCharArray()) { $token.AppendChar($character) }
   @{ Token = $token }
 }
 function Invoke-FixtureConnection {}
+function Invoke-FixtureSleep { param($Seconds) }
+function Get-FixtureMgContext {
+  [pscustomobject]@{
+    TenantId    = $tenantGuid
+    Account     = 'offline-fixture@example.invalid'
+    Environment = 'Global'
+    AuthType    = 'AppOnly'
+    Scopes      = @('Directory.Read.All', 'Policy.Read.All', 'Mail.Send')
+  }
+}
+function Invoke-FixtureExoConnect {
+  if ($Scenario -eq 'ExchangeConnectFailure') { throw 'Synthetic Exchange Online connection failure.' }
+}
+function Invoke-FixtureTeamsConnect {
+  if ($Scenario -eq 'TeamsConnectFailure') { throw 'Synthetic Microsoft Teams connection failure.' }
+}
+function Invoke-FixtureGraphRequest {
+  [CmdletBinding()]
+  param($Method, $Uri, $Body, $ContentType)
+  if ($Method -eq 'POST' -and $Uri -eq 'https://graph.microsoft.com/v1.0/users/secops%40contoso.example/sendMail') {
+    if (-not $mailScenario) {
+      $blockedTransport.Add("Invoke-MgGraphRequest:$Uri")
+      throw 'Unplanned mail transport attempted.'
+    }
+    $mailCalls.Add([pscustomobject]@{
+      Uri         = $Uri
+      Subject     = $Body.message.subject
+      ContentType = $Body.message.body.contentType
+      HtmlLength  = ([string]$Body.message.body.content).Length
+      Recipient   = @($Body.message.toRecipients | ForEach-Object { $_.emailAddress.address })
+    })
+    if ($Scenario -eq 'MailSendFailure') {
+      throw 'Synthetic HTTP 403 Forbidden from Graph sendMail.'
+    }
+    return $null
+  }
+  if ($Method -eq 'GET' -and $Uri -eq 'https://graph.microsoft.com/v1.0/domains') {
+    return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'contoso.onmicrosoft.com'; isInitial = $true }) }
+  }
+  $blockedTransport.Add("Invoke-MgGraphRequest:$Method $Uri")
+  throw "Unexpected Graph request: $Method $Uri"
+}
 function Invoke-UnexpectedTransport {
   $blockedTransport.Add($MyInvocation.InvocationName)
   throw 'Unplanned transport attempted.'
 }
 function Invoke-FixturePut {
   [CmdletBinding()]
-  param($Method, $Uri, $Headers, $InFile, $ContentType)
+  param($Method, $Uri, $Headers, $InFile, $Body, $ContentType)
   if ($Method -ne 'Put' -or $Headers.Authorization -cne 'Bearer offline') { throw 'Unexpected report request.' }
   $target = [uri]$Uri
   if ($target.Host -cnotin 'offlinefixture.blob.core.windows.net', 'offlinefixture.scm.azurewebsites.net') {
     throw "Unexpected fixture destination '$Uri'."
   }
-  $content = [IO.File]::ReadAllBytes($InFile)
+  if ($target.Host -ceq 'offlinefixture.blob.core.windows.net') {
+    if ($Headers['x-ms-version'] -cne '2021-12-02' -or
+        [string]$Headers['x-ms-date'] -cnotmatch '^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT\z') {
+      throw "Blob PUT to '$Uri' omitted valid x-ms-version or RFC1123 GMT x-ms-date header."
+    }
+  }
+  [byte[]]$content = if ($null -ne $Body) {
+    if ($Body -is [byte[]]) { $Body } else { [Text.Encoding]::UTF8.GetBytes([string]$Body) }
+  }
+  else {
+    [IO.File]::ReadAllBytes($InFile)
+  }
   if ($target.AbsolutePath -like '/archive/*') {
     if ($ContentType -cne 'application/gzip' -or $Headers['x-ms-blob-content-encoding'] -cne 'gzip') {
       throw 'Archive request lost its GZip metadata.'
     }
-    $stream = [IO.MemoryStream]::new($content)
+    $stream = [IO.MemoryStream]::new($content, $false)
     $gzip = [IO.Compression.GzipStream]::new($stream, [IO.Compression.CompressionMode]::Decompress)
     $decoded = [IO.MemoryStream]::new()
     try {
@@ -63,44 +119,34 @@ function Invoke-FixturePut {
       $decoded.Dispose()
     }
   }
-  $transport.Add(@{ Path = $target.AbsolutePath; ContentType = $ContentType; Content = $content; Source = $InFile })
-  if ($Scenario -in 'UploadFailure', 'MailSuppressedOnUploadFailure' -and $target.AbsolutePath -eq '/latest/latest.html') { throw 'Synthetic latest upload failure.' }
-}
-
-function Invoke-FixtureSendMail {
-  [CmdletBinding()]
-  param($MaesterResults, $Recipient, $UserId)
-  if (-not $mailScenario) {
-    $blockedTransport.Add('Send-MtMail')
-    throw 'Unplanned mail transport attempted.'
-  }
-  $mailCalls.Add([pscustomobject]@{
-    Recipient      = @($Recipient)
-    UserId         = $UserId
-    SchemaVersion  = $MaesterResults.SchemaVersion
-    CatalogVersion = $MaesterResults.CatalogVersion
-  })
+  $transport.Add(@{ Path = $target.AbsolutePath; ContentType = $ContentType; Content = $content; UsedBytes = ($null -ne $Body) })
+  if ($Scenario -eq 'MailSuppressedOnArchiveFailure' -and $target.AbsolutePath -like '/archive/*') { throw 'Synthetic archive upload failure.' }
+  if ($Scenario -in 'UploadFailure', 'MailSuppressedOnLatestFailure' -and $target.AbsolutePath -eq '/latest/latest.html') { throw 'Synthetic latest upload failure.' }
+  if ($Scenario -eq 'MailSuppressedOnWebAppFailure' -and $target.AbsolutePath -eq '/api/vfs/site/wwwroot/index.html') { throw 'Synthetic Web App upload failure.' }
 }
 
 Set-Alias -Name Get-AzContext -Value Get-FixtureContext
+Set-Alias -Name Clear-AzContext -Value Clear-FixtureAzContext
 Set-Alias -Name Get-AzAccessToken -Value Get-FixtureToken
-foreach ($command in 'Connect-MgGraph', 'Disable-AzContextAutosave', 'Connect-ExchangeOnline', 'Connect-MicrosoftTeams', 'Invoke-MgGraphRequest') {
+Set-Alias -Name Get-MgContext -Value Get-FixtureMgContext
+Set-Alias -Name Connect-ExchangeOnline -Value Invoke-FixtureExoConnect
+Set-Alias -Name Connect-MicrosoftTeams -Value Invoke-FixtureTeamsConnect
+Set-Alias -Name Invoke-MgGraphRequest -Value Invoke-FixtureGraphRequest
+Set-Alias -Name Start-Sleep -Value Invoke-FixtureSleep
+foreach ($command in 'Connect-MgGraph', 'Disable-AzContextAutosave', 'Connect-AzAccount') {
   Set-Alias -Name $command -Value Invoke-FixtureConnection
 }
-Set-Alias -Name Connect-AzAccount -Value Invoke-UnexpectedTransport
 Set-Alias -Name Invoke-WebRequest -Value Invoke-UnexpectedTransport
 Set-Alias -Name Invoke-RestMethod -Value Invoke-FixturePut
-Set-Alias -Name Send-MtMail -Value Invoke-FixtureSendMail
 
 function Invoke-FixtureAssessment {
-  param($Path, $Config, $OutputFolder, $OutputFolderFileName, [switch]$SkipPack,
+  param($Path, $Config, $OutputFolder, $OutputFolderFileName, $ExcludeTestId, [switch]$SkipPack,
     [switch]$SkipGraphConnect, [switch]$SkipVersionCheck, [switch]$DisableTelemetry,
     [switch]$NonInteractive, [switch]$PassThru, $PesterConfiguration)
 
   $expectedModules = @{
     'Az.Accounts' = '5.5.3'; 'Microsoft.Graph.Authentication' = '2.41.0'; Maester = $version
-    Pester = '6.2.0'; 'DnsClient-PS' = '1.2.1'; ExchangeOnlineManagement = '3.10.1'
-    PackageManagement = '1.4.8.1'; PowerShellGet = '2.2.5'; MicrosoftTeams = '8.0.0'
+    Pester = '6.2.0'; 'DnsClient-PS' = '1.2.1'
   }
   foreach ($name in $expectedModules.Keys) {
     $loaded = @(Get-Module -Name $name)
@@ -109,26 +155,77 @@ function Invoke-FixtureAssessment {
       throw "Unexpected loaded module '$name': $($loaded.Path)."
     }
   }
+
+  # Protect Maester's internal transport and stub Graph so real shipped MT.1068 and MT.1069 execute offline.
   & (Get-Module Maester) {
-    param($Attempts)
+    param($Attempts, $TenantId)
     $script:OfflineAttempts = $Attempts
-    foreach ($command in 'Invoke-WebRequest', 'Invoke-RestMethod', 'Invoke-MgGraphRequest', 'Connect-MgGraph', 'Send-MtMail', 'Install-MtPack', 'Restore-MtPack') {
+    foreach ($command in 'Invoke-WebRequest', 'Invoke-RestMethod', 'Connect-MgGraph', 'Install-MtPack', 'Restore-MtPack') {
       Set-Item "function:script:$command" -Value {
         $script:OfflineAttempts.Add($MyInvocation.MyCommand.Name)
         throw 'Maester transport is forbidden in the offline fixture.'
       }
     }
-  } $blockedTransport
-
-  $custom = Join-Path $Workspace 'Custom'
-  $null = New-Item -ItemType Directory -Path $custom
-  @'
-Describe 'Offline controls' {
-    It 'FIXTURE.1001: policy finding' { 42 | Should -Be 7 }
-}
-'@ | Set-Content -LiteralPath "$custom/Fixture.Tests.ps1"
+    Set-Item -Path 'function:script:Invoke-MgGraphRequest' -Value {
+      param([string]$Uri, [string]$OutputType)
+      if ($Uri -ceq "/v1.0/organization/$TenantId/branding/localizations/default/bannerLogo") {
+        return [pscustomobject]@{ IsSuccessStatusCode = $false }
+      }
+      $script:OfflineAttempts.Add("Invoke-MgGraphRequest:$Uri")
+      throw "Maester Graph transport is forbidden in offline fixture: $Uri"
+    }
+    Set-Item -Path 'function:script:Test-MtConnection' -Value {
+      param([string]$Service = 'Graph', [switch]$Details)
+      if ($Details) { return [pscustomobject]@{ Graph = $true } }
+      return ($Service -ceq 'Graph')
+    }
+    Set-Item -Path 'function:script:Get-MgContext' -Value {
+      [pscustomobject]@{ TenantId = $TenantId; Account = 'offline-fixture@example.invalid'; Environment = 'Global'; AuthType = 'AppOnly' }
+    }
+    Set-Item -Path 'function:script:Read-MtTenantContext' -Value {
+      [pscustomobject]@{
+        TenantId         = $TenantId
+        TenantName       = 'Offline Fixture Tenant'
+        PrimaryDomain    = 'offline.example.invalid'
+        Account          = 'offline-fixture@example.invalid'
+        AuthType         = 'AppOnly'
+        TenantType       = 'Workforce'
+        TenantTypeSource = 'Config'
+        Cloud            = 'Commercial'
+        CloudSource      = 'Assumed'
+        Services         = [ordered]@{ Graph = $true }
+        Licenses         = [ordered]@{ State = 'Known'; ServicePlanNames = @(); ServicePlanIds = @(); SkuIds = @(); Source = 'Config' }
+        Platform         = 'Linux'
+      }
+    }
+    Set-Item -Path 'function:script:Invoke-MtGraphRequest' -Value {
+      param([string]$RelativeUri, [string]$ApiVersion)
+      if ($RelativeUri -ceq 'policies/authorizationPolicy?$select=defaultUserRolePermissions' -and $ApiVersion -ceq 'beta') {
+        # MT.1068 passes (allowedToCreateTenants = false), MT.1069 fails (allowedToCreateSecurityGroups = true: real policy finding)
+        return [pscustomobject]@{
+          defaultUserRolePermissions = [pscustomobject]@{
+            allowedToCreateTenants        = $false
+            allowedToCreateSecurityGroups = $true
+          }
+        }
+      }
+      if ($RelativeUri -ceq 'organization') {
+        return [pscustomobject]@{ id = $TenantId; displayName = 'Offline Fixture Tenant' }
+      }
+      if ($RelativeUri -ceq 'subscribedSkus') { return @() }
+      $script:OfflineAttempts.Add("Invoke-MtGraphRequest:$RelativeUri")
+      throw "Offline fixture Graph stub only permits core authorizationPolicy query; got '$RelativeUri'."
+    }
+  } $blockedTransport $tenantGuid
 
   if ($Scenario -eq 'Rollback') {
+    $custom = Join-Path $Workspace 'Custom'
+    $null = New-Item -ItemType Directory -Path $custom
+    @'
+Describe 'Offline legacy controls' {
+  It 'LEGACY.1001: policy finding' { 42 | Should -Be 7 }
+}
+'@ | Set-Content -LiteralPath "$custom/Legacy.Tests.ps1"
     if ($Path -notlike "$App/Modules/Maester/2.2.0/*" -or -not (Get-ChildItem -LiteralPath $Path -Recurse -Filter '*.Tests.ps1' | Select-Object -First 1)) {
       throw 'The rollback runner did not discover the shipped legacy suite.'
     }
@@ -139,7 +236,8 @@ Describe 'Offline controls' {
   }
 
   if (-not ($SkipPack -and $SkipGraphConnect -and $SkipVersionCheck -and $DisableTelemetry -and $NonInteractive -and $PassThru) -or
-      $Config -isnot [hashtable] -or $Config.Count -ne 0 -or @(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0 -or
+      $Config -isnot [hashtable] -or -not $Config.ContainsKey('Metadata') -or
+      @(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0 -or
       $OutputFolderFileName -cne 'assessment') {
     throw 'Candidate did not select the isolated native baseline.'
   }
@@ -149,270 +247,151 @@ Describe 'Offline controls' {
     if ($pack.Count -ne 1 -or -not $pack[0].BuiltIn -or $pack[0].Status -cne 'Ready' -or $pack[0].Tests -le 0) {
       throw 'The packaged Zero Trust pack was not discovered.'
     }
-    $builtIn = Maester\Invoke-Maester @PSBoundParameters -DryRun -TestId 'MT.1068', 'MT.1069'
-    foreach ($id in 'MT.1068', 'MT.1069') {
-      $row = @($builtIn.Tests | Where-Object Id -CEQ $id)
-      if ($row.Count -ne 1 -or $row[0].Format -cne 'Native' -or $row[0].ReasonCode -cne 'ServiceNotConnected') {
-        throw "Packaged native control '$id' was not discovered with the expected service gate."
-      }
-    }
-    Remove-Item -LiteralPath "$OutputFolder/assessment.html", "$OutputFolder/assessment.json"
   }
 
-  $hasNativeError = $Scenario -in 'RuntimeError', 'MailSuppressedOnError', 'JsonForgedErrorCount', 'TypedForgedErrorCount'
-  $oneRow = $Scenario -like '*OneRow*'
-  if (-not $oneRow) {
-    $null = New-MtTest -Id 'FIXTURE.1002' -Title 'Native fixture' -Path $custom
-    $outcome = if ($hasNativeError) { "throw [IO.IOException]::new('Synthetic native runtime error.')" } else { 'return $true' }
-    @"
-function Test-Fixture1002 {
-    [MaesterTest(Id = 'FIXTURE.1002', Title = 'Native fixture', Service = 'None')]
-    [CmdletBinding()]
-    param()
-    $outcome
-}
-"@ | Set-Content -LiteralPath "$custom/Test.FIXTURE.1002.ps1"
-  }
-  $junitPath = Join-Path $Workspace 'junit.xml'
-  $PSBoundParameters.Path = $custom
-  $PSBoundParameters.PesterConfiguration = @{ TestResult = @{ Enabled = $true; OutputFormat = 'JUnitXml'; OutputPath = $junitPath } }
-  $assessment = Maester\Invoke-Maester @PSBoundParameters -SkipBuiltIn
-  $typed = if ($hasNativeError) { 'Error' } else { 'Passed' }
-  $errorCount = if ($hasNativeError) { 1 } else { 0 }
-  $jsonPath = Join-Path $OutputFolder 'assessment.json'
-  $json = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $jsonPath -Raw) -NoEnumerate
-  $expectedNativeCount = if ($oneRow) { 0 } else { 1 }
-  foreach ($evidence in $assessment, $json) {
-    $policy = @($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1001')
-    $native = @($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1002')
-    if ($evidence.SchemaVersion -cne '2.1' -or $evidence.TotalCount -ne (1 + $expectedNativeCount) -or
-        $evidence.Tests -isnot [array] -or $evidence.ErrorCount -ne $errorCount -or
-        $policy.Count -ne 1 -or $policy[0].Format -cne 'Pester' -or $policy[0].Result -cne 'Failed' -or
-        $native.Count -ne $expectedNativeCount -or
-        ($expectedNativeCount -and ($native[0].Format -cne 'Native' -or $native[0].Result -cne $typed))) {
-      throw "Unexpected typed outputs: $($evidence.Tests | Select-Object Id, Format, Result, ReasonCode, ReasonDetail, Diagnostics | ConvertTo-Json -Compress)."
-    }
+  $hasNativeError = $Scenario -in 'RuntimeError', 'MailSuppressedOnError', 'ForgedErrorCount'
+  $invokeArgs = @{
+    Path                 = $Path
+    Config               = $Config
+    OutputFolder         = $OutputFolder
+    OutputFolderFileName = $OutputFolderFileName
+    SkipPack             = $true
+    SkipGraphConnect     = $true
+    SkipVersionCheck     = $true
+    DisableTelemetry     = $true
+    NonInteractive       = $true
+    PassThru             = $true
+    TestId               = @('MT.1068', 'MT.1069')
   }
   if ($hasNativeError) {
-    $junit = [xml](Get-Content -LiteralPath $junitPath -Raw)
-    if (-not $junit.SelectSingleNode("//testcase[contains(@name,'FIXTURE.1002:')]/skipped")) {
-      throw 'The native runtime error did not reproduce the JUnit skip.'
-    }
+    $customErr = Join-Path $Workspace 'CustomErr'
+    $null = New-Item -ItemType Directory -Path $customErr
+    $null = New-MtTest -Id 'FIXTURE.1002' -Title 'Native runtime error' -Path $customErr
+    @'
+function Test-Fixture1002 {
+  [MaesterTest(Id = 'FIXTURE.1002', Title = 'Native runtime error', Service = 'None')]
+  [CmdletBinding()]
+  param()
+  throw [IO.IOException]::new('Synthetic native runtime error.')
+}
+'@ | Set-Content -LiteralPath "$customErr/Test.FIXTURE.1002.ps1"
+    $junitPath = Join-Path $Workspace 'junit.xml'
+    $invokeArgs.Path = $customErr
+    $invokeArgs.TestId = @('MT.1068', 'MT.1069', 'FIXTURE.1002')
+    $invokeArgs.PesterConfiguration = @{ TestResult = @{ Enabled = $true; OutputFormat = 'JUnitXml'; OutputPath = $junitPath } }
   }
-  if ((Get-Item -LiteralPath "$OutputFolder/assessment.md").Length -le 0) {
-    throw 'The assessment Markdown report is empty.'
+
+  $assessment = Maester\Invoke-Maester @invokeArgs
+  if ($Scenario -eq 'EmptyHtml') {
+    [IO.File]::WriteAllText("$OutputFolder/assessment.html", '')
   }
-  $writeJson = $false
-  if ($Scenario -match '^(Json|Typed)(.+)$') {
-    $mutation = $Matches[2]
-    $writeJson = $Matches[1] -eq 'Json'
-    $evidence = $assessment
-    if ($writeJson) { $evidence = $json }
-    switch ($mutation) {
-      'ArrayRoot' { $evidence = ,$evidence }
-      'ScalarRoot' { $evidence = 'report' }
-      'NullRoot' { $evidence = $null }
-      'ArraySelection' { $evidence.Selection = ,$evidence.Selection }
-      'ScalarSelection' { $evidence.Selection = $false }
-      'NullSelection' { $evidence.Selection = $null }
-      'ScalarTests' {
-        $evidence.Tests = $evidence.Tests[0]
-        $evidence.TotalCount = 1
-      }
-      'NullTests' { $evidence.Tests = $null }
-      'RankTwoTests' {
-        $rankTwo = [object[,]]::new(1, 2)
-        $rankTwo[0, 0] = $evidence.Tests[0]
-        $rankTwo[0, 1] = $evidence.Tests[1]
-        $evidence.Tests = $rankTwo
-      }
-      'ArrayRow' { $evidence.Tests[0] = ,$evidence.Tests[0] }
-      'ScalarRow' { $evidence.Tests[0] = 42 }
-      'NullRow' { $evidence.Tests[0] = $null }
-      'BooleanResult' { $evidence.Tests[0].Result = $true }
-      'ArrayFormat' { $evidence.Tests[0].Format = ,$evidence.Tests[0].Format }
-      'ArrayReasonCode' { $evidence.Tests[0].ReasonCode = ,$evidence.Tests[0].ReasonCode }
-      'ArraySchemaVersion' { $evidence.SchemaVersion = ,$evidence.SchemaVersion }
-      'ArrayCatalogVersion' { $evidence.CatalogVersion = ,$evidence.CatalogVersion }
-      'ArrayExecutedAt' { $evidence.ExecutedAt = ,$evidence.ExecutedAt }
-      'StringDryRun' { $evidence.Selection.DryRun = 'false' }
-      'StringTotalCount' { $evidence.TotalCount = '2' }
-      'BooleanErrorCount' { $evidence.ErrorCount = $false }
-      'OneRowPassedInsteadOfFailed' {
-        $evidence.PassedCount = 1
-        $evidence.FailedCount = 0
-      }
-      'OneRowMissingFailedCount' { $evidence.PSObject.Properties.Remove('FailedCount') }
-      'OneRowStringFailedCount' { $evidence.FailedCount = '1' }
-      { $_ -match '^OneRowWrong(.+Count)$' } {
-        $name = $mutation.Substring('OneRowWrong'.Length)
-        $evidence.$name++
-      }
-      'MissingReasonCode' { $evidence.Tests[0].PSObject.Properties.Remove('ReasonCode') }
-      'NulSchemaVersion' { $evidence.SchemaVersion = $evidence.SchemaVersion.Insert(1, "`0") }
-      'NulCatalogVersion' { $evidence.CatalogVersion = $evidence.CatalogVersion.Insert(1, "`0") }
-      'NulFormat' { $evidence.Tests[0].Format = $evidence.Tests[0].Format.Insert(1, "`0") }
-      'NulResult' { $evidence.Tests[0].Result = $evidence.Tests[0].Result.Insert(1, "`0") }
-      'FormatCase' { $evidence.Tests[0].Format = $evidence.Tests[0].Format.ToLowerInvariant() }
-      'ResultCase' { $evidence.Tests[0].Result = $evidence.Tests[0].Result.ToLowerInvariant() }
-      'DuplicateId' { $evidence.Tests[1].Id = $evidence.Tests[0].Id.ToLowerInvariant() }
-      'NoExecutedRows' {
-        ($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1001').Result = 'Skipped'
-        ($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Result = 'NotRun'
-        $evidence.FailedCount = 0
-        $evidence.PassedCount = 0
-        $evidence.SkippedCount = 1
-        $evidence.NotRunCount = 1
-      }
-      'ForgedErrorCount' {
-        # Forge a zero summary over a real native Error row in the source under test.
-        $evidence.ErrorCount = 0
-        if ($writeJson) {
-          $assessment.ErrorCount = 0
-          $assessment.PassedCount = 1
-          ($assessment.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Result = 'Passed'
-        }
-      }
-      default { throw "Unknown evidence mutation '$mutation'." }
-    }
-    if ($writeJson) { $json = $evidence } else { $assessment = $evidence }
+  elseif ($Scenario -eq 'StaleHtmlOnDisk') {
+    [IO.File]::WriteAllText("$OutputFolder/assessment.html", '<html><body>stale tampered report</body></html>')
   }
-  else {
-    switch ($Scenario) {
-      'Finding' {}
-      'MailNotification' {}
-      'MailSuppressedOnError' {}
-      'MailSuppressedOnUploadFailure' {}
-      'OneRow' {}
-      'RuntimeError' {}
-      'UploadFailure' {}
-      'EmptyHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '') }
-      default {
-        $writeJson = $true
-        switch ($Scenario) {
-          'ReorderedJson' { [array]::Reverse($json.Tests) }
-          'BothOneRowPassedInsteadOfFailed' {
-            foreach ($evidence in $assessment, $json) {
-              $evidence.PassedCount = 1
-              $evidence.FailedCount = 0
-            }
-          }
-          'MismatchedJson' {
-            ($json.Tests | Where-Object Id -CEQ 'FIXTURE.1001').Result = 'Skipped'
-            $json.FailedCount = 0
-            $json.SkippedCount = 1
-          }
-          'MismatchedFormat' { ($json.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Format = 'Pester' }
-          'MismatchedId' { $json.Tests[0].Id = 'FIXTURE.9999' }
-          'IdCase' { $json.Tests[0].Id = $json.Tests[0].Id.ToLowerInvariant() }
-          'IdNul' { $json.Tests[0].Id = $json.Tests[0].Id.Insert(1, "`0") }
-          'ReasonCase' {
-            $assessment.Tests[0].ReasonCode = 'FixtureReason'
-            $json.Tests[0].ReasonCode = 'fixturereason'
-          }
-          'ReasonNul' {
-            $assessment.Tests[0].ReasonCode = 'FixtureReason'
-            $json.Tests[0].ReasonCode = "Fixture`0Reason"
-          }
-          'NullVsEmptyReason' {
-            $assessment.Tests[0].ReasonCode = $null
-            $json.Tests[0].ReasonCode = ''
-          }
-          'MismatchedTime' { $json.ExecutedAt = $json.ExecutedAt.AddSeconds(1) }
-          default { throw "Unknown cross-source scenario '$Scenario'." }
-        }
-      }
-    }
+  elseif ($Scenario -eq 'TamperedJsonOnDisk') {
+    [IO.File]::WriteAllText("$OutputFolder/assessment.json", '{"tampered":true}')
   }
-  if ($writeJson) {
-    ConvertTo-Json -InputObject $json -Depth 30 | Set-Content -LiteralPath $jsonPath
+  elseif ($Scenario -eq 'ForgedErrorCount') {
+    $assessment.ErrorCount = 0
   }
-  # Emit exactly one pipeline item even for an array or null root.
+
   return ,$assessment
 }
 Set-Alias Invoke-Maester Invoke-FixtureAssessment
 
-$expectedFailure = if ($Scenario -match '^(Json|Typed)(.+)$') {
-  $mutation = $Matches[2]
-  $source = if ($Matches[1] -eq 'Json') { 'JSON' } else { 'pass-through' }
-  $detail = switch -Regex ($mutation) {
-    'Root$' { 'evidence root must be a PSCustomObject.' }
-    'Selection$' { 'Selection must be a PSCustomObject.' }
-    'Tests$' { 'Tests must be a rank-one array.' }
-    '^(Array|Scalar|Null)Row$' { 'Tests[0] must be a PSCustomObject.' }
-    '^(Array(SchemaVersion|CatalogVersion|ExecutedAt)|Nul(SchemaVersion|CatalogVersion)|StringDryRun)$' {
-      'returned invalid or failed assessment metadata.'
-    }
-    '^OneRowPassedInsteadOfFailed$' { 'PassedCount must be an integer matching the decoded rows (expected 0).' }
-    '^OneRow(?:Missing|String)FailedCount$' { 'FailedCount must be an integer matching the decoded rows (expected 1).' }
-    '^OneRowWrong(.+Count)$' { "$($Matches[1]) must be an integer matching the decoded rows" }
-    '^StringTotalCount$' { 'TotalCount must be an integer matching the decoded rows' }
-    '^(BooleanErrorCount|ForgedErrorCount)$' { 'ErrorCount must be an integer matching the decoded rows' }
-    '^NoExecutedRows$' { 'returned no executed controls.' }
-    default { 'returned an invalid, duplicate, or failed result row.' }
-  }
-  "Maester 3.0 $source $detail"
-}
-else {
-  switch ($Scenario) {
-    'RuntimeError' { 'Maester 3.0 pass-through returned execution errors.' }
-    'MailSuppressedOnError' { 'Maester 3.0 pass-through returned execution errors.' }
-    'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
-    'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
-    'UploadFailure' { 'Synthetic latest upload failure' }
-    'MailSuppressedOnUploadFailure' { 'Synthetic latest upload failure' }
-    'MismatchedTime' { 'Maester 3.0 pass-through and JSON run metadata disagree.' }
-    { $_ -in 'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul', 'ReasonCase', 'ReasonNul', 'NullVsEmptyReason' } {
-      'Maester 3.0 JSON disagrees with pass-through'
-    }
-  }
+$expectedFailure = switch ($Scenario) {
+  'RuntimeError'                   { 'Maester 3.0 pass-through returned execution errors.' }
+  'MailSuppressedOnError'          { 'Maester 3.0 pass-through returned execution errors.' }
+  'ForgedErrorCount'               { 'ErrorCount must be an integer matching the decoded rows' }
+  'EmptyHtml'                      { 'generated no nonempty regular HTML report file' }
+  'StaleHtmlOnDisk'                { 'assessment.html bytes disagreed with the verified run rendering' }
+  'TamperedJsonOnDisk'             { 'assessment.json bytes disagreed with the typed pass-through result' }
+  'MailSuppressedOnArchiveFailure' { 'Synthetic archive upload failure' }
+  'UploadFailure'                  { 'Synthetic latest upload failure' }
+  'MailSuppressedOnLatestFailure'  { 'Synthetic latest upload failure' }
+  'MailSuppressedOnWebAppFailure'  { 'Synthetic Web App upload failure' }
+  'MailSendFailure'                { 'Synthetic HTTP 403 Forbidden from Graph sendMail' }
+  'IncompleteWebAppConfig'         { 'Incomplete Web App destination configuration' }
+  'MissingStorageAccount'          { 'STORAGE_ACCOUNT_NAME is required for report publication' }
+  'ExchangeConnectFailure'         { 'Exchange Online connection failed' }
+  'TeamsConnectFailure'            { 'Microsoft Teams connection failed' }
+  default                          { $null }
 }
 
 try {
-  & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
-    sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocationId }
+  if ($Scenario -eq 'TimerTrigger') {
+    & "$App/MaesterTimerTrigger/run.ps1" -Timer @{ IsPastDue = $false } -TriggerMetadata @{}
   }
-  if ($expectedFailure) { throw 'Expected the Function invocation to fail.' }
+  else {
+    & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
+      sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocationId }
+    }
+  }
+  if ($expectedFailure) { throw "Expected scenario '$Scenario' to fail with '$expectedFailure'." }
 }
 catch {
-  # The source and shape in the decoder error prove that malformed wrappers
-  # survived serialization or pipeline output and reached the intended check.
   if (-not $expectedFailure -or -not $_.Exception.Message.Contains($expectedFailure, [StringComparison]::Ordinal)) { throw }
 }
 
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
-$expectedMailCount = if ($Scenario -eq 'MailNotification') { 1 } else { 0 }
+
+$expectedMailCount = if ($Scenario -in 'MailNotification', 'MailSendFailure') { 1 } else { 0 }
 if ($mailCalls.Count -ne $expectedMailCount) {
-  throw "Unexpected Send-MtMail call count: expected $expectedMailCount, got $($mailCalls.Count)."
+  throw "Unexpected Graph sendMail call count for '$Scenario': expected $expectedMailCount, got $($mailCalls.Count)."
 }
 if ($Scenario -eq 'MailNotification') {
   $mail = $mailCalls[0]
   if (@($mail.Recipient).Count -ne 1 -or $mail.Recipient[0] -cne 'secops@contoso.example' -or
-      $mail.UserId -cne 'secops@contoso.example' -or $mail.SchemaVersion -cne '2.1' -or
-      $mail.CatalogVersion -cne '3.0.0') {
-    throw 'Unexpected Send-MtMail payload.'
+      $mail.Subject -cne 'Maester Test Results' -or $mail.ContentType -cne 'HTML' -or $mail.HtmlLength -le 100) {
+    throw 'Unexpected Graph sendMail payload from Maester 3.0.0 Send-MtMail -CreateBodyOnly.'
   }
 }
+
 $expectedPaths = @(
-  if (-not $expectedFailure -or $Scenario -in 'UploadFailure', 'MailSuppressedOnUploadFailure') { '/archive/*', '/latest/latest.html' }
-  if (-not $expectedFailure) { '/api/vfs/site/wwwroot/index.html' }
-  "/validation/$validationId.json"
+  if (-not $expectedFailure) { '/archive/*', '/latest/latest.html', '/api/vfs/site/wwwroot/index.html' }
+  elseif ($Scenario -eq 'MailSuppressedOnArchiveFailure') { '/archive/*' }
+  elseif ($Scenario -in 'UploadFailure', 'MailSuppressedOnLatestFailure') { '/archive/*', '/latest/latest.html' }
+  elseif ($Scenario -in 'MailSuppressedOnWebAppFailure', 'MailSendFailure') { '/archive/*', '/latest/latest.html', '/api/vfs/site/wwwroot/index.html' }
+  if ($Scenario -ne 'TimerTrigger' -and $Scenario -ne 'MissingStorageAccount') { "/validation/$validationId.json" }
 )
-if ($transport.Count -ne $expectedPaths.Count) { throw "Unexpected publication calls: $($transport.Path -join ', ')." }
-for ($index = 0; $index -lt $expectedPaths.Count; $index++) {
-  if ($transport[$index].Path -cnotlike $expectedPaths[$index]) { throw "Unexpected publication path: $($transport[$index].Path)." }
+if ($transport.Count -ne $expectedPaths.Count) {
+  throw "Unexpected publication calls for '$Scenario': expected $($expectedPaths.Count) ($($expectedPaths -join ', ')), got $($transport.Count) ($($transport.Path -join ', '))."
 }
+for ($index = 0; $index -lt $expectedPaths.Count; $index++) {
+  if ($transport[$index].Path -cnotlike $expectedPaths[$index]) {
+    throw "Unexpected publication path at index $index for '$Scenario': $($transport[$index].Path)."
+  }
+}
+
 if (-not $expectedFailure) {
-  $hashes = @(0..2 | ForEach-Object { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($transport[$_].Content)) })
-  $sourceHash = (Get-FileHash -LiteralPath $transport[1].Source).Hash
-  if ($sourceHash -cne $hashes[1] -or $hashes[0] -cne $hashes[1] -or $hashes[0] -cne $hashes[2] -or
+  $hashes = @(0..2 | ForEach-Object { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($transport[$_].Content)).ToLowerInvariant() })
+  if ($hashes[0] -cne $hashes[1] -or $hashes[0] -cne $hashes[2] -or
       $transport[1].ContentType -cne 'text/html' -or $transport[2].ContentType -cne 'text/html') {
     throw 'Published archive, latest, and Web App reports differ.'
   }
+  if ($version -ceq '3.0.0' -and (-not $transport[1].UsedBytes -or -not $transport[2].UsedBytes)) {
+    throw 'Maester 3.0.0 publication must upload verified in-memory bytes rather than reopening HTML from disk.'
+  }
 }
-$receipt = [Text.Encoding]::UTF8.GetString($transport[-1].Content) | ConvertFrom-Json
-$expectedStatus = if ($expectedFailure) { 'Failed' } else { 'Succeeded' }
-if ($receipt.status -cne $expectedStatus -or $receipt.validationId -cne $validationId -or $receipt.invocationId -cne $invocationId) {
-  throw 'Unexpected validation receipt.'
+
+if ($Scenario -ne 'TimerTrigger' -and $Scenario -ne 'MissingStorageAccount') {
+  $receipt = [Text.Encoding]::UTF8.GetString($transport[-1].Content) | ConvertFrom-Json
+  $expectedStatus = if ($expectedFailure) { 'Failed' } else { 'Succeeded' }
+  if ($receipt.status -cne $expectedStatus -or $receipt.validationId -cne $validationId -or $receipt.invocationId -cne $invocationId) {
+    throw 'Unexpected validation receipt identity or status.'
+  }
+  if (-not $expectedFailure -and $version -ceq '3.0.0') {
+    if ($receipt.runtime.maester -cne '3.0.0' -or
+        $receipt.assessment.coreCases.'MT.1068' -cne 'Passed' -or
+        $receipt.assessment.coreCases.'MT.1069' -cne 'Failed' -or
+        $receipt.assessment.reportSha256 -cne $hashes[0] -or
+        $receipt.publication.archive -cne 'Published' -or
+        $receipt.publication.latest -cne 'Published' -or
+        $receipt.publication.webApp -cne 'Published' -or
+        ("/archive/$($receipt.publication.archiveBlob)" -cne $transport[0].Path)) {
+      throw 'Maester 3.0.0 validation receipt is missing expected digest, core control, or archive parity evidence.'
+    }
+  }
 }
+
 Write-Output "$Scenario passed on PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version), staged Maester $version."

@@ -14,6 +14,7 @@ $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1',
+    'MaesterTimerTrigger/Invoke-MaesterRun.ps1',
     'MaesterTimerTrigger/Maester300Assessment.ps1',
     'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
@@ -21,10 +22,14 @@ foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1',
   }
 }
 if ($Maester220Baseline -and -not $PackageDirectory) {
-  throw 'The Maester 2.2.0 rollback baseline build requires local package archives.'
+  throw 'The offline Maester 2.2.0 legacy-branch compatibility build requires local package archives. For real hosted rollback, deploy the retained previously validated 2.2.0 ZIP bytes.'
 }
 $zipFullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ZipPath)
 if (Test-Path -LiteralPath $zipFullPath) { throw "ZIP destination already exists: $zipFullPath" }
+$zipParent = Split-Path -Path $zipFullPath -Parent
+if (-not [string]::IsNullOrWhiteSpace($zipParent) -and -not (Test-Path -LiteralPath $zipParent -PathType Container)) {
+  $null = New-Item -ItemType Directory -Path $zipParent -Force
+}
 $stagingPath = Join-Path ([IO.Path]::GetTempPath()) "func-staging-$([guid]::NewGuid().ToString('N'))"
 $temporaryZip = "$zipFullPath.$([guid]::NewGuid().ToString('N')).tmp"
 try {
@@ -38,6 +43,7 @@ try {
 
   $lockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
   if ($Maester220Baseline) {
+    # Offline legacy-branch compatibility test helper only; real rollback must use retained 2.2.0 ZIP bytes.
     $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
     $maester = $lock.packages | Where-Object name -CEQ 'Maester'
     $maester.version = '2.2.0'
@@ -52,9 +58,9 @@ try {
   if ($IncludeTeams) { $moduleNames += 'MicrosoftTeams' }
 
   $install = @{
-    LockPath = $lockPath
+    LockPath        = $lockPath
     DestinationRoot = Join-Path $stagingPath 'Modules'
-    PackageNames = $moduleNames
+    PackageNames    = $moduleNames
   }
   if ($PackageDirectory) { $install.PackageDirectory = $PackageDirectory }
   & (Join-Path $PSScriptRoot 'Install-LockedModules.ps1') @install
@@ -62,7 +68,8 @@ try {
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $temporaryZip)
   [IO.File]::Move($temporaryZip, $zipFullPath)
-  Write-Output "Deployment package created: $zipFullPath"
+  $zipHash = (Get-FileHash -LiteralPath $zipFullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  Write-Output "Deployment package created: $zipFullPath (SHA-256: $zipHash)"
 }
 finally {
   foreach ($path in $stagingPath, "$stagingPath.lock.json", $temporaryZip) {

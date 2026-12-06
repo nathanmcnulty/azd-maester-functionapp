@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [Parameter(Mandatory = $false)]
   [string]$SubscriptionId,
@@ -36,7 +36,19 @@ param(
 
   [Parameter(Mandatory = $false)]
   [ValidateSet('FC1', 'B1', 'Y1')]
-  [string]$Plan
+  [string]$Plan,
+
+  [Parameter(Mandatory = $false)]
+  [switch]$ApproveGraphGrantChanges,
+
+  [Parameter(Mandatory = $false)]
+  [switch]$ApproveMailSendGrant,
+
+  [Parameter(Mandatory = $false)]
+  [switch]$SkipGraphGrantChanges,
+
+  [Parameter(Mandatory = $false)]
+  [string]$RetainPackagePath
 )
 
 Set-StrictMode -Version Latest
@@ -46,6 +58,7 @@ $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $projectRoot
 
 Import-Module (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Maester-SetupHelpers.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'FunctionConsentGate.psm1') -Force
 
 
 # ──────────────────────────────────────────────
@@ -101,6 +114,18 @@ if (-not $PSBoundParameters.ContainsKey('IncludeTeams')) {
 }
 if (-not $PSBoundParameters.ContainsKey('IncludeAzure')) {
   $IncludeAzure = ConvertTo-BoolOrDefault -Value $env:INCLUDE_AZURE -Default $false
+}
+if (-not $PSBoundParameters.ContainsKey('ApproveGraphGrantChanges')) {
+  $ApproveGraphGrantChanges = ConvertTo-BoolOrDefault -Value $env:APPROVE_GRAPH_GRANT_CHANGES -Default $false
+}
+if (-not $PSBoundParameters.ContainsKey('ApproveMailSendGrant')) {
+  $ApproveMailSendGrant = ConvertTo-BoolOrDefault -Value $env:APPROVE_MAIL_SEND_GRANT -Default $false
+}
+if (-not $PSBoundParameters.ContainsKey('SkipGraphGrantChanges')) {
+  $SkipGraphGrantChanges = ConvertTo-BoolOrDefault -Value $env:SKIP_GRAPH_GRANT_CHANGES -Default $false
+}
+if (-not $RetainPackagePath) {
+  $RetainPackagePath = Join-Path $projectRoot (Join-Path 'outputs' "$EnvironmentName-function-package.zip")
 }
 
 if (-not $PSBoundParameters.ContainsKey('AzureScopes')) {
@@ -211,18 +236,40 @@ Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_NAM
 Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_MI_PRINCIPAL_ID' -Value $principalId
 
 # ──────────────────────────────────────────────
-# Grant Graph API permissions
+# Grant Graph API permissions (explicit consent gate)
 # ──────────────────────────────────────────────
 
 $mailRecipientForGraph = if ($env:MAIL_RECIPIENT) { $env:MAIL_RECIPIENT.Trim() } else { '' }
 $includeMailSend = -not [string]::IsNullOrWhiteSpace($mailRecipientForGraph)
 
-& (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Grant-MaesterGraphPermissions.ps1') `
-  -TenantId $TenantId `
-  -PrincipalObjectId $principalId `
-  -PermissionProfile $PermissionProfile `
-  -IncludeMailSend $includeMailSend
+$graphSpLookup = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'&`$select=id,appId,appRoles" -TenantId $TenantId
+$graphSpMatches = @($graphSpLookup.value)
+if ($graphSpMatches.Count -ne 1) {
+  throw 'Expected exactly one Microsoft Graph service principal while evaluating Graph permission consent plan.'
+}
+$preGrantAssignments = @(Get-MaesterGraphAppRoleAssignments -PrincipalObjectId $principalId -TenantId $TenantId)
+$grantPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principalId -GraphServicePrincipal $graphSpMatches[0] `
+  -CurrentAssignments $preGrantAssignments -PermissionProfile $PermissionProfile -IncludeMailSend $includeMailSend
 
+Write-Host ("Pre-grant Graph appRoleAssignment IDs for '$functionAppName': " + $(if ($grantPlan.CurrentAssignmentIds.Count) { $grantPlan.CurrentAssignmentIds -join ', ' } else { 'none' }))
+$consentDecision = Assert-MaesterConsentGate -GrantPlan $grantPlan `
+  -ApproveGraphGrantChanges ([bool]$ApproveGraphGrantChanges) `
+  -ApproveMailSendGrant ([bool]$ApproveMailSendGrant) `
+  -SkipGraphGrantChanges ([bool]$SkipGraphGrantChanges)
+Write-Host "Graph consent gate: $($consentDecision.Action) — $($consentDecision.Reason)"
+
+if ($grantPlan.RequiresGrantChanges) {
+  & (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Grant-MaesterGraphPermissions.ps1') `
+    -TenantId $TenantId `
+    -PrincipalObjectId $principalId `
+    -PermissionProfile $PermissionProfile `
+    -IncludeMailSend $includeMailSend
+}
+
+$postGrantAssignments = @(Get-MaesterGraphAppRoleAssignments -PrincipalObjectId $principalId -TenantId $TenantId)
+$postGrantAssignmentIds = @($postGrantAssignments | Where-Object { $_ -and $_.PSObject.Properties['id'] -and $_.id } | ForEach-Object { [string]$_.id } | Sort-Object -Unique)
+Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'GRAPH_APPROLE_ASSIGNMENT_IDS' -Values $postGrantAssignmentIds
+Write-Host ("Verified Graph appRoleAssignment IDs for '$functionAppName': " + $(if ($postGrantAssignmentIds.Count) { $postGrantAssignmentIds -join ', ' } else { 'none' }))
 Write-Host "Function App '$functionAppName' managed identity is configured for Maester Graph permissions."
 
 # ──────────────────────────────────────────────
@@ -430,6 +477,8 @@ $deployArgs = @{
   ResourceGroupName = $resolvedResourceGroupName
   FunctionAppName   = $functionAppName
   Plan              = $Plan
+  RetainPackagePath = $RetainPackagePath
+  PassThru          = $true
 }
 if ($IncludeExchange) {
   $deployArgs['IncludeExchange'] = $true
@@ -438,7 +487,13 @@ if ($IncludeTeams) {
   $deployArgs['IncludeTeams'] = $true
 }
 
-& "$PSScriptRoot\Deploy-FunctionCode.ps1" @deployArgs
+$deployResult = & "$PSScriptRoot\Deploy-FunctionCode.ps1" @deployArgs
+if ($deployResult -and $deployResult.PackageSha256) {
+  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'DEPLOYED_FUNCTION_PACKAGE_SHA256' -Value $deployResult.PackageSha256
+  if ($deployResult.PackagePath) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'DEPLOYED_FUNCTION_PACKAGE_PATH' -Value $deployResult.PackagePath
+  }
+}
 
 # ──────────────────────────────────────────────
 # Easy Auth on optional Web App

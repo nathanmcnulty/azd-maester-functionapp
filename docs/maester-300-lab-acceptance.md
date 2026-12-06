@@ -4,123 +4,168 @@ This runbook defines the scoped hosted lab acceptance gates required before
 merging or releasing the promoted Maester 3.0.0 Function App candidate. No live
 Azure or tenant mutations are performed by the offline qualification build.
 
-## Pre-flight and Baseline Preservation
+## Pre-flight, Timer Quiescing, and Baseline Preservation
 
 Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
 
-1. **Retain the actual 2.2.0 baseline artifact and configuration.**
-   - Build or export the known-good 2.2.0 ZIP from `origin/main` (`5d64da0d09bd78e320a71d436d56453273f34273`)
-     or via `scripts/New-FunctionPackage.ps1 -Maester220Baseline` using locked
-     `Maester.2.2.0.nupkg` (SHA-256 `8c8a9757771177bd89785262e6b38385cf5e5c19bb799e4399e77f6439ad699c`).
-   - Record its exact SHA-256 digest, Function App hosting plan (`FC1`, `B1`, or `Y1`),
-     `linuxFxVersion` / `functionAppConfig.runtime`, application settings, timer schedule,
-     managed identity principal ID, and report destination resource IDs.
-2. **Preserve existing deployments and releases.**
-   - Target only a dedicated, pre-approved isolated lab resource group and Function App.
-   - Keep `MAIL_RECIPIENT` unset during baseline acceptance unless email delivery and
-     `Mail.Send` mailbox scoping are explicitly included in the lab test scope.
+1. **Retain the actual previously validated 2.2.0 deployment ZIP bytes.**
+   - Export or retain the **exact previously deployed and validated 2.2.0 ZIP**
+     from the baseline `origin/main` (`5d64da0d09bd78e320a71d436d56453273f34273`)
+     deployment on the target Function App. Do **not** rely on
+     `scripts/New-FunctionPackage.ps1 -Maester220Baseline` for hosted rollback
+     (that switch is an offline legacy-branch test helper only and cannot restore
+     locally customized timers or exact prior deployment bytes).
+   - Record the retained 2.2.0 ZIP's exact SHA-256 digest and file path.
+2. **Capture a complete baseline configuration snapshot on the same app and identity.**
+   - Record the Function App hosting plan (`FC1`, `B1`, or `Y1`),
+     `functionAppConfig.runtime` / `linuxFxVersion`, `host.json` timeout,
+     timer trigger schedule and enablement (`AzureWebJobs.MaesterTimerTrigger.Disabled`),
+     workload/mail settings (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`, `INCLUDE_AZURE`,
+     `MAIL_RECIPIENT`), destination settings (`STORAGE_ACCOUNT_NAME`,
+     `WEB_APP_NAME`, `WEB_APP_RESOURCE_GROUP_NAME`), optional Web App Easy Auth
+     (`authsettingsV2`), managed identity `principalId`, and **complete Graph
+     `appRoleAssignment` IDs** (plus any Exchange/Teams/Azure assignment IDs).
+3. **Quiesce the scheduled timer during the isolated upgrade and rollback window.**
+   - Set `AzureWebJobs.MaesterTimerTrigger.Disabled=true` before starting the
+     upgrade so scheduled runs cannot race validation readbacks. Re-enable and
+     verify timer health only after acceptance or rollback completes.
+4. **Enforce the consent prerequisite.**
+   - The `#43` tenant-owned setup client and explicit consent plan is a
+     **prerequisite for any grant-changing lab path**.
+   - A package-only lab against an **already approved managed identity** (zero
+     Graph grant changes, verified by `scripts/FunctionConsentGate.psm1` with
+     `-SkipGraphGrantChanges`) is a narrower exercise.
+   - Keep `MAIL_RECIPIENT` unset unless scoped mailbox delivery (`Mail.Send` +
+     Exchange RBAC for Applications / ApplicationAccessPolicy) is explicitly
+     approved in lab scope.
 
 ## Acceptance Gates
 
-### Gate 1: Exact ZIP Activation
+### Gate 1: Actual Postprovision ZIP Digest, Activation, and Entry-Point Load
 
-- Build the promoted 3.0.0 deployment ZIP with `scripts/New-FunctionPackage.ps1`
-  (normal `azd` package path) using verified `Maester.3.0.0.nupkg`
-  (SHA-256 `56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10`).
-- Record the exact ZIP SHA-256 digest before upload.
-- Deploy that exact ZIP to the lab Function App via `az functionapp deployment source config-zip`.
+- Deploy via the normal postprovision path (`scripts/Setup-PostDeploy.ps1` /
+  `scripts/Deploy-FunctionCode.ps1` with `-RetainPackagePath`), capturing and
+  retaining the **actual ZIP bytes and SHA-256 digest submitted to `config-zip`**
+  (recorded in `DEPLOYED_FUNCTION_PACKAGE_SHA256` and `outputs/<env>-setup-summary.md`).
+- Compare the recorded SHA-256 digest against active deployment readback on each
+  claimed hosting plan (`FC1`, `B1`, `Y1`).
 - Verify hosted activation:
-  - Active deployment package matches the uploaded ZIP digest.
-  - `host.json` has `managedDependency.enabled = false` and plan-appropriate `functionTimeout`
-    (`00:30:00` for FC1/B1, `00:10:00` for Y1).
+  - `host.json` has `managedDependency.enabled = false` and plan-appropriate
+    `functionTimeout` (`00:30:00` for FC1/B1, `00:10:00` for Y1).
   - `requirements.psd1` is `@{}`.
-  - Hosted worker resolves all bundled modules from `Modules/<Name>/<Version>/` with
-    `Maester` at `3.0.0` and `MaesterTimerTrigger/Maester300Assessment.ps1` present.
-  - Both `MaesterTimerTrigger` and `MaesterValidationTrigger` are indexed and healthy.
+  - Hosted worker resolves all bundled modules from `Modules/<Name>/<Version>/`
+    with `Maester` at `3.0.0`, `MaesterTimerTrigger/Invoke-MaesterRun.ps1`, and
+    `MaesterTimerTrigger/Maester300Assessment.ps1` present.
+  - **Both** `MaesterTimerTrigger` and `MaesterValidationTrigger` load and index
+    cleanly in the Azure Functions PowerShell worker with zero parameter-binding
+    errors.
 
 ### Gate 2: Cold and Warm Start on Hosted Linux PowerShell 7.4
 
-- Confirm the Function App runtime is Linux PowerShell 7.4 (.NET 8) on the target plan
-  (`FC1`, `B1`, and `Y1` if promoted to each plan).
-- **Run 1 (Cold start):** Trigger `MaesterValidationTrigger` with a fresh GUID `validationId`
-  after a cold restart (`az functionapp restart`). Record cold-start latency, module import
-  time, total assessment duration, memory headroom, and timeout margin.
-- **Run 2 (Warm start):** Without restarting the host, trigger a second `MaesterValidationTrigger`
-  invocation with a distinct GUID `validationId`. Confirm clean warm-start module reuse,
-  no stale state across runs, and distinct `invocationId` values in the two receipts.
+- Confirm the Function App runtime is Linux PowerShell 7.4 (.NET 8) on the target
+  plan.
+- Use the matching candidate validator (`scripts/Invoke-FunctionValidation.ps1`)
+  for each run and **complete all readback checks for Run 1 before triggering
+  Run 2**:
+  - **Run 1 (Cold start):** Restart the Function App (`az functionapp restart`),
+    invoke `scripts/Invoke-FunctionValidation.ps1` with a fresh GUID
+    `validationId`, record cold-start latency, module import time, total
+    assessment duration, memory headroom, and timeout margin, and complete
+    Gate 5 readback before proceeding.
+  - **Run 2 (Warm start):** Without restarting the host, invoke
+    `scripts/Invoke-FunctionValidation.ps1` with a distinct GUID `validationId`.
+    Confirm clean warm-start module reuse, no stale state across runs, distinct
+    `invocationId` and `archiveBlob` values, and complete Gate 5 readback.
 
-### Gate 3: Delegated Permission Plan and Managed Identity
+### Gate 3: Delegated Consent Plan, Managed Identity, and Complete Grant Recording
 
 - Verify operator vs runtime identity separation:
-  - The deployment operator holds delegated Graph setup scopes (`azd-permissions.json`
-    and, once reconciled, the `#43` tenant-owned setup client & explicit consent plan).
+  - Grant-changing paths require `#43` tenant-owned setup client and explicit
+    consent review (enforced by `scripts/FunctionConsentGate.psm1`).
   - The Function App system-assigned managed identity holds only approved runtime
-    application roles and has **no** permission-management or self-grant capability.
-- Read back the managed identity's exact `appRoleAssignments` from Microsoft Graph and
-  verify them against the selected `Minimal` or `Extended` profile in
-  `scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1`.
-- Confirm a fresh managed-identity Graph token carries the expected `roles` claims.
-- Review any Maester 3.0.0 control permission deltas (including `AccessReview.Read.All`
-  and `DeviceManagementApps.Read.All` flagged by the pilot inventory) separately before
-  expanding `azd-permissions.json` or granting new roles.
-- If optional workloads (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`, `INCLUDE_AZURE`, or
-  `MAIL_RECIPIENT`) are in lab scope, verify their respective connections and scoped
-  permissions independently.
+    application roles and has no permission-management or self-grant capability.
+- Record **complete `appRoleAssignment` IDs** from Microsoft Graph:
+  1. **Before promotion** (baseline pre-flight snapshot)
+  2. **After promotion** (verified against selected `Minimal` or `Extended`
+     profile; zero unintended deltas)
+  3. **Immediately after rollback** (must match baseline)
+- If optional workloads (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`, `INCLUDE_AZURE`,
+  or `MAIL_RECIPIENT`) are enabled in lab scope, verify their connections and
+  confirm the receipt's `assessment.workloads` and `publication.mail` fields
+  report executed shipped controls and truthful delivery.
 
-### Gate 4: Typed Error Refusal
+### Gate 4: Typed Error Refusal and Destination Failure Gating
 
-- Exercise a controlled negative case on the lab Function App (or pre-production staged
-  validation fixture) where Maester 3.0.0 emits a typed `Error` row or malformed/mismatched
-  schema 2.1 evidence.
+- Exercise a controlled negative case where Maester 3.0.0 emits a typed `Error`
+  row, malformed/tampered HTML or JSON, or a destination publication failure.
 - Verify:
-  - `ConvertFrom-Maester300Evidence` rejects the run before any report upload.
-  - Zero new `archive/*.html.gz` blobs are uploaded.
-  - `latest/latest.html` and Web App `index.html` remain unmodified.
-  - No `Send-MtMail` call is attempted (even if `MAIL_RECIPIENT` is set).
-  - A correlated `validation/<validationId>.json` receipt is written with
-    `status: "Failed"`, matching `validationId` and `invocationId`.
+  - `Get-Maester300AssessmentEvidence` rejects the run before any report upload.
+  - Zero new `archive/*.html.gz` blobs are uploaded on assessment refusal; any
+    archive/latest/WebApp publication failure aborts before mail and before a
+    `Succeeded` receipt.
+  - `latest/latest.html` and Web App `index.html` remain unmodified on refusal.
+  - No Graph `sendMail` call is attempted.
+  - A correlated `validation/<validationId>.json` receipt records
+    `status: "Failed"` with matching `validationId` and `invocationId`.
 
-### Gate 5: Private Archive, Latest, Web App, and Receipt Byte Readback
+### Gate 5: Per-Run Private Archive, Latest, Web App, and Receipt Digest Readback
 
-For each successful hosted validation run:
+For **each** successful hosted validation run (completed **before starting the
+next run**):
 
-1. Read `validation/<validationId>.json` via Entra OAuth (`Storage Blob Data Reader`) and
-   verify `schemaVersion == 1`, `status == "Succeeded"`, exact `validationId`, and nonempty
-   `invocationId`.
-2. Download the newly created `archive/maester-report-<timestamp>.html.gz` blob, verify
-   `Content-Type: application/gzip`, `Content-Encoding: gzip`, and `AccessTier: Cool`,
-   and decompress it locally.
-3. Download `latest/latest.html` via Entra OAuth, verify `Content-Type: text/html`, and
-   compute its SHA-256 digest.
+1. Read `validation/<validationId>.json` via Entra OAuth with fresh `x-ms-date`
+   and verify `schemaVersion == 1`, `status == "Succeeded"`, exact `validationId`,
+   nonempty `invocationId`, `runtime.maester == "3.0.0"`, `assessment.runId`,
+   `assessment.reportSha256`, `assessment.jsonSha256`, reconciled `counts` with
+   `ErrorCount == 0`, shipped `coreCases` (`MT.1068`, `MT.1069`), and
+   `publication.archiveBlob`.
+2. Download `archive/<publication.archiveBlob>`, verify `Content-Type: application/gzip`,
+   `Content-Encoding: gzip`, and `AccessTier: Cool`, decompress locally, and
+   assert its SHA-256 equals `receipt.assessment.reportSha256`.
+3. Download `latest/latest.html`, verify `Content-Type: text/html`, and assert
+   its SHA-256 equals `receipt.assessment.reportSha256`.
 4. When optional Web App mode is enabled:
-   - Verify unauthenticated HTTP access to the Web App is denied (redirect to Entra sign-in /
-     Easy Auth enforcement).
-   - Verify an unauthorized user (outside the configured security group) is denied.
-   - Read back `index.html` through an authorized path and verify its bytes match
-     `latest/latest.html` and the decompressed `archive/*.html.gz` **byte-for-byte**.
-5. Verify anonymous/unauthenticated Blob reads to `archive`, `latest`, and `validation`
-   return HTTP 404/403 (`allowBlobPublicAccess: false`).
+   - Verify unauthenticated HTTP access is denied (Easy Auth redirect) and an
+     unauthorized user outside the configured security group is denied.
+   - Read back `index.html` via authorized Kudu/viewer readback and assert its
+     SHA-256 equals `receipt.assessment.reportSha256`.
+5. Verify anonymous/unauthenticated Blob reads to `archive`, `latest`, and
+   `validation` return HTTP 404/403 (`allowBlobPublicAccess: false`).
 
 ### Gate 6: Two Consecutive Hosted Runs
 
-- Confirm Run 1 (cold start) and Run 2 (warm start) both succeed with:
-  - Distinct `validationId` and `invocationId` receipts in `validation/`.
-  - Two distinct timestamped `archive/maester-report-*.html.gz` blobs (both preserved).
-  - `latest/latest.html` (and Web App `index.html` when enabled) updated to match Run 2's
-    decompressed archive byte-for-byte.
+- Confirm Run 1 (cold start) and Run 2 (warm start) both pass Gate 5 before the
+  next run starts, with:
+  - Distinct `validationId`, `invocationId`, `assessment.runId`, and
+    `publication.archiveBlob` values.
+  - Both timestamped+runId archive blobs preserved in `archive/`.
+  - `latest/latest.html` and configured Web App `index.html` matching Run 2's
+    `receipt.assessment.reportSha256` byte-for-byte.
 
-### Gate 7: Hosted Rollback to Actual 2.2.0 Baseline
+### Gate 7: Hosted Rollback to Retained Actual 2.2.0 Baseline
 
-- Restore the retained 2.2.0 baseline ZIP (verified against its recorded SHA-256 digest)
-  and any baseline settings via `az functionapp deployment source config-zip`.
-- Restart the Function App to force a cold start on Maester 2.2.0.
-- Invoke `MaesterValidationTrigger` with a new GUID `validationId`.
-- Verify:
-  - Worker loads `Maester/2.2.0` and executes the legacy Pester discovery path.
-  - A fresh correlated `validation/<validationId>.json` receipt reports `status: "Succeeded"`.
-  - `latest/latest.html` (and Web App `index.html` when enabled) updates to the fresh 2.2.0
-    report and matches its decompressed `archive/*.html.gz` byte-for-byte.
+- Keep `MaesterTimerTrigger` quiesced during rollback.
+- Deploy the **retained, previously validated 2.2.0 baseline ZIP bytes** to the
+  **same Function App and managed identity** using:
+  `scripts/Deploy-FunctionCode.ps1 -PackagePath <retained-220.zip> -ExpectedPackageSha256 <baseline-sha256>`.
+- Restore and compare against the pre-flight baseline snapshot:
+  - Runtime (`functionAppConfig.runtime` / `linuxFxVersion`)
+  - Timer schedule and enablement (`AzureWebJobs.MaesterTimerTrigger.Disabled`)
+  - Workload and mail settings (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`,
+    `INCLUDE_AZURE`, `MAIL_RECIPIENT`)
+  - Destinations (`STORAGE_ACCOUNT_NAME`, `WEB_APP_NAME`,
+    `WEB_APP_RESOURCE_GROUP_NAME`)
+  - Easy Auth (`authsettingsV2`)
+  - Complete Graph `appRoleAssignment` IDs (recorded immediately after rollback)
+- Restart the Function App to force a cold start on Maester `2.2.0`.
+- Validate using the **matching `origin/main` 2.2.0 baseline checkout validator**
+  (`Invoke-FunctionValidation.ps1` from `5d64da0d09bd78e320a71d436d56453273f34273`)
+  with a fresh `validationId`, and confirm:
+  - Worker loads `Maester/2.2.0` and both triggers load cleanly.
+  - A fresh correlated `validation/<validationId>.json` receipt reports
+    `status: "Succeeded"`.
+  - `latest/latest.html` (and Web App `index.html` when enabled) updates to the
+    fresh 2.2.0 report and matches its decompressed archive byte-for-byte.
   - Historical 3.0.0 archives in `archive/` remain intact.
-  - Confirm timer trigger schedule health before returning the app to normal operation.
-  - Review any permission grant changes separately against current ownership evidence before
-    revoking any roles.
+- Re-enable `MaesterTimerTrigger` (`AzureWebJobs.MaesterTimerTrigger.Disabled=false`
+  or remove override) and verify timer trigger schedule health.

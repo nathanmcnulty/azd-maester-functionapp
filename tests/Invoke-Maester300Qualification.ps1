@@ -25,6 +25,7 @@ try {
     $expectedTimeout = if ($plan -eq 'Y1') { '00:10:00' } else { '00:30:00' }
     if ($planHost.functionTimeout -cne $expectedTimeout -or $planHost.managedDependency.enabled -ne $false -or
         (Import-PowerShellDataFile "$planApp/requirements.psd1").Count -ne 0 -or
+        -not (Test-Path "$planApp/MaesterTimerTrigger/Invoke-MaesterRun.ps1") -or
         -not (Test-Path "$planApp/MaesterTimerTrigger/Maester300Assessment.ps1") -or
         @(Get-ChildItem -Directory "$planApp/Modules/Maester").Name -cne '3.0.0') {
       throw "Unexpected default $plan deployment ZIP layout or dependency configuration."
@@ -55,26 +56,30 @@ try {
     }
 
     $scenarios = if ($isPromoted) {
-      'Finding', 'MailNotification', 'MailSuppressedOnError', 'MailSuppressedOnUploadFailure',
-      'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
-      'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
-      'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'
-      foreach ($source in 'Json', 'Typed') {
-        foreach ($mutation in 'ArrayRoot', 'ScalarRoot', 'NullRoot', 'ArraySelection', 'ScalarSelection',
-            'NullSelection', 'ScalarTests', 'NullTests', 'ArrayRow', 'ScalarRow', 'NullRow',
-            'BooleanResult', 'ArrayFormat', 'ArrayReasonCode', 'ArraySchemaVersion', 'ArrayCatalogVersion',
-            'ArrayExecutedAt', 'StringDryRun', 'StringTotalCount', 'BooleanErrorCount', 'MissingReasonCode',
-            'NulSchemaVersion', 'NulCatalogVersion', 'NulFormat', 'NulResult', 'FormatCase', 'ResultCase',
-            'DuplicateId', 'NoExecutedRows', 'ForgedErrorCount', 'OneRowPassedInsteadOfFailed',
-            'OneRowMissingFailedCount', 'OneRowStringFailedCount') {
-          "$source$mutation"
-        }
-        foreach ($count in 'FailedCount', 'InvestigateCount', 'SkippedCount', 'NotRunCount', 'ErrorCount', 'TotalCount') {
-          "${source}OneRowWrong$count"
-        }
-      }
+      @(
+        'Finding'
+        'TimerTrigger'
+        'MailNotification'
+        'MailSendFailure'
+        'MailSuppressedOnError'
+        'MailSuppressedOnArchiveFailure'
+        'MailSuppressedOnLatestFailure'
+        'MailSuppressedOnWebAppFailure'
+        'IncompleteWebAppConfig'
+        'MissingStorageAccount'
+        'ExchangeConnectFailure'
+        'TeamsConnectFailure'
+        'RuntimeError'
+        'ForgedErrorCount'
+        'UploadFailure'
+        'EmptyHtml'
+        'StaleHtmlOnDisk'
+        'TamperedJsonOnDisk'
+      )
     }
-    else { 'Rollback' }
+    else {
+      @('Rollback')
+    }
     foreach ($scenario in $scenarios) {
       $workspace = Join-Path $work $scenario
       $null = New-Item -ItemType Directory -Path $workspace

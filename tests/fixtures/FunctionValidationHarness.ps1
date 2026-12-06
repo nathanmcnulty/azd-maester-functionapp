@@ -1,5 +1,10 @@
 $global:tick = 0
 $global:requestId = $null
+$global:runId = [guid]::NewGuid().ToString('D')
+$global:reportHtml = '<html><body>maester-3.0.0-verified-report</body></html>'
+$global:reportBytes = [Text.Encoding]::UTF8.GetBytes($global:reportHtml)
+$global:reportSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($global:reportBytes)).ToLowerInvariant()
+$global:archiveBlob = "maester-report-2026-12-06-230000-$($global:runId).html.gz"
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Microsoft.PowerShell.Core\Import-Module (Join-Path $root 'scripts/FunctionValidation.Core.psm1') -Force
 function Import-Module { param($Name, [switch]$Force) }
@@ -13,6 +18,27 @@ function az {
   $global:LASTEXITCODE = 0
   return 'synthetic-token'
 }
+function Assert-BlobHeaders {
+  param($Headers, [string]$Context)
+  if ($null -eq $Headers -or
+      $Headers['Authorization'] -cne 'Bearer synthetic-token' -or
+      $Headers['x-ms-version'] -cne '2021-12-02' -or
+      [string]$Headers['x-ms-date'] -cnotmatch '^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT\z') {
+    throw "Blob request ($Context) is missing required Authorization, x-ms-version, or RFC1123 GMT x-ms-date header."
+  }
+}
+function Compress-BytesGzip {
+  param([byte[]]$Bytes)
+  $ms = [IO.MemoryStream]::new()
+  $gz = [IO.Compression.GzipStream]::new($ms, [IO.Compression.CompressionMode]::Compress)
+  try {
+    $gz.Write($Bytes, 0, $Bytes.Length)
+  }
+  finally { $gz.Dispose() }
+  $result = $ms.ToArray()
+  $ms.Dispose()
+  return ,$result
+}
 function Throw-Http404 {
   $errorValue = [Exception]::new('simulated 404')
   $errorValue | Add-Member -MemberType NoteProperty -Name Response -Value ([pscustomobject]@{ StatusCode = 404 })
@@ -21,6 +47,7 @@ function Throw-Http404 {
 function Invoke-WebRequest {
   param($Uri, $Method, $Headers, $Body, [switch]$UseBasicParsing, $ErrorAction)
   if ($Method -eq 'HEAD') {
+    Assert-BlobHeaders -Headers $Headers -Context "HEAD $Uri"
     if ($env:VALIDATION_TEST_MODE -eq 'collision') { return [pscustomobject]@{ StatusCode = 200 } }
     Throw-Http404
   }
@@ -29,6 +56,21 @@ function Invoke-WebRequest {
     $parsed = [guid]::Empty
     if (-not [guid]::TryParse($global:requestId, [ref]$parsed)) { throw 'No GUID trigger input.' }
     return [pscustomobject]@{ StatusCode = 202 }
+  }
+  if ($Method -eq 'GET' -and $Uri -eq "https://sttest.blob.core.windows.net/archive/$($global:archiveBlob)") {
+    Assert-BlobHeaders -Headers $Headers -Context "GET archive"
+    [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'archive-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-archive</html>') } else { $global:reportBytes }
+    return [pscustomobject]@{ StatusCode = 200; Content = (Compress-BytesGzip -Bytes $bytes) }
+  }
+  if ($Method -eq 'GET' -and $Uri -eq 'https://sttest.blob.core.windows.net/latest/latest.html') {
+    Assert-BlobHeaders -Headers $Headers -Context "GET latest"
+    [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'latest-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-latest</html>') } else { $global:reportBytes }
+    return [pscustomobject]@{ StatusCode = 200; Content = $bytes }
+  }
+  if ($Method -eq 'GET' -and $Uri -eq 'https://web-test.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html') {
+    if ($Headers['Authorization'] -cne 'Bearer synthetic-token') { throw 'Web App readback missing ARM bearer token.' }
+    [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'webapp-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-webapp</html>') } else { $global:reportBytes }
+    return [pscustomobject]@{ StatusCode = 200; Content = $bytes }
   }
   throw "Unexpected web request: $Method $Uri"
 }
@@ -44,24 +86,50 @@ function Invoke-RestMethod {
     return [pscustomobject]@{ name = 'sttest' }
   }
   if ($Uri -like 'https://sttest.blob.core.windows.net/validation/*.json') {
+    Assert-BlobHeaders -Headers $Headers -Context "GET receipt"
     if ($env:VALIDATION_TEST_MODE -eq 'missing') { Throw-Http404 }
     $receiptId = if ($env:VALIDATION_TEST_MODE -eq 'stale') { [guid]::NewGuid().ToString('D') } else { $global:requestId }
     $state = if ($env:VALIDATION_TEST_MODE -eq 'failed') { 'Failed' } else { 'Succeeded' }
+    $webAppState = if ($env:VALIDATION_TEST_WEBAPP) { 'Published' } else { 'Disabled' }
     return [pscustomobject]@{
       schemaVersion = 1
-      validationId = $receiptId
-      invocationId = [guid]::NewGuid().ToString('D')
-      status = $state
+      validationId  = $receiptId
+      invocationId  = [guid]::NewGuid().ToString('D')
+      status        = $state
+      runtime       = [pscustomobject]@{ powerShell = '7.4.17'; dotnet = '8.0.28'; maester = '3.0.0' }
+      assessment    = [pscustomobject]@{
+        runId        = $global:runId
+        reportSha256 = $global:reportSha256
+        jsonSha256   = 'b' * 64
+        counts       = [pscustomobject]@{
+          PassedCount = 2; FailedCount = 0; InvestigateCount = 0
+          SkippedCount = 0; NotRunCount = 0; ErrorCount = 0; TotalCount = 2
+        }
+        coreCases    = [pscustomobject]@{ 'MT.1068' = 'Passed'; 'MT.1069' = 'Passed' }
+      }
+      publication   = [pscustomobject]@{
+        archive     = 'Published'
+        archiveBlob = $global:archiveBlob
+        latest      = 'Published'
+        webApp      = $webAppState
+        mail        = 'Disabled'
+      }
     }
   }
   throw "Unexpected REST request: $Method $Uri"
 }
 $PSStyle.OutputRendering = 'PlainText'
 try {
-  $result = & (Join-Path $root 'scripts/Invoke-FunctionValidation.ps1') `
-    -SubscriptionId '11111111-1111-4111-8111-111111111111' `
-    -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' -StorageAccountName 'sttest' `
-    -TimeoutMinutes 1 -PassThru
+  $invokeParams = @{
+    SubscriptionId     = '11111111-1111-4111-8111-111111111111'
+    ResourceGroupName  = 'rg-test'
+    FunctionAppName    = 'func-test'
+    StorageAccountName = 'sttest'
+    TimeoutMinutes     = 1
+    PassThru           = $true
+  }
+  if ($env:VALIDATION_TEST_WEBAPP) { $invokeParams['WebAppName'] = $env:VALIDATION_TEST_WEBAPP }
+  $result = & (Join-Path $root 'scripts/Invoke-FunctionValidation.ps1') @invokeParams
   $result | ConvertTo-Json -Compress
   exit 0
 }

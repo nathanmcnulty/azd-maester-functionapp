@@ -5,6 +5,8 @@ param(
   [Parameter(Mandatory)][string]$ResourceGroupName,
   [string]$FunctionAppName,
   [string]$StorageAccountName,
+  [string]$WebAppName,
+  [switch]$ExpectMail,
   [ValidateRange(1, 120)][int]$TimeoutMinutes = 15,
   [switch]$PassThru
 )
@@ -17,8 +19,16 @@ Import-Module (Join-Path $PSScriptRoot 'FunctionValidation.Core.psm1') -Force
 
 if (-not $FunctionAppName) { $FunctionAppName = $env:FUNCTION_APP_NAME }
 if (-not $StorageAccountName) { $StorageAccountName = $env:STORAGE_ACCOUNT_NAME }
+if (-not $WebAppName -and $env:WEB_APP_NAME) { $WebAppName = $env:WEB_APP_NAME }
+if (-not $PSBoundParameters.ContainsKey('ExpectMail') -and -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)) {
+  $ExpectMail = $true
+}
 if ($FunctionAppName -notmatch '^[a-zA-Z0-9-]+$' -or $StorageAccountName -notmatch '^[a-z0-9]+$') {
   throw 'Validation requires exact FunctionAppName and StorageAccountName from the deployed environment.'
+}
+$expectWebApp = -not [string]::IsNullOrWhiteSpace($WebAppName)
+if ($expectWebApp -and $WebAppName -notmatch '^[a-zA-Z0-9-]+$') {
+  throw "Invalid WebAppName '$WebAppName'."
 }
 
 $account = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
@@ -45,7 +55,6 @@ if ([string]::IsNullOrWhiteSpace($masterKey)) { throw 'Function App master key w
 
 $storageToken = & az account get-access-token --subscription $SubscriptionId --resource https://storage.azure.com/ --query accessToken -o tsv
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($storageToken)) { throw 'Could not acquire storage token for validation.' }
-$blobHeaders = @{ Authorization = "Bearer $storageToken"; 'x-ms-version' = '2021-12-02' }
 
 function Get-HttpStatusCode {
   param($ErrorRecord)
@@ -60,10 +69,31 @@ function Get-HttpStatusCode {
   return $null
 }
 
+function Get-ResponseBytes {
+  param([Parameter(Mandatory)]$Response)
+
+  if ($Response -is [byte[]]) { return ,$Response }
+  if ($Response.PSObject.Properties['RawContentStream'] -and $null -ne $Response.RawContentStream) {
+    $ms = [System.IO.MemoryStream]::new()
+    try {
+      if ($Response.RawContentStream.CanSeek) { $Response.RawContentStream.Position = 0 }
+      $Response.RawContentStream.CopyTo($ms)
+      return ,$ms.ToArray()
+    }
+    finally { $ms.Dispose() }
+  }
+  if ($Response.PSObject.Properties['Content']) {
+    if ($Response.Content -is [byte[]]) { return ,$Response.Content }
+    if ($Response.Content -is [string]) { return ,[Text.Encoding]::UTF8.GetBytes($Response.Content) }
+  }
+  throw 'Could not extract response bytes for digest verification.'
+}
+
 $validationId = [guid]::NewGuid()
 $receiptUrl = "https://$StorageAccountName.blob.core.windows.net/validation/$($validationId.ToString('D')).json"
 try {
-  Invoke-WebRequest -Method HEAD -Uri $receiptUrl -Headers $blobHeaders -UseBasicParsing -ErrorAction Stop | Out-Null
+  $headHeaders = New-BlobRequestHeaders -StorageToken $storageToken
+  Invoke-WebRequest -Method HEAD -Uri $receiptUrl -Headers $headHeaders -UseBasicParsing -ErrorAction Stop | Out-Null
   throw 'The newly generated validation receipt already exists; refusing to reuse it.'
 }
 catch {
@@ -78,7 +108,7 @@ while ((Get-Date) -lt $triggerDeadline) {
   try {
     $response = Invoke-WebRequest -Uri $triggerUrl -Method POST -Headers @{
       'x-functions-key' = $masterKey
-      'Content-Type' = 'application/json'
+      'Content-Type'    = 'application/json'
     } -Body $body -UseBasicParsing -ErrorAction Stop
     if ([int]$response.StatusCode -ne 202) { throw "Validation trigger returned unexpected HTTP $($response.StatusCode)." }
     $accepted = $true
@@ -95,20 +125,56 @@ if (-not $accepted) { throw 'Validation trigger did not become available within 
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 while ((Get-Date) -lt $deadline) {
   try {
-    $receipt = Invoke-RestMethod -Method GET -Uri $receiptUrl -Headers $blobHeaders -ErrorAction Stop
-    Assert-MaesterValidationReceipt -Receipt $receipt -ValidationId $validationId | Out-Null
-    $result = [pscustomobject]@{
-      ValidationPassed = $true
-      ExecutionComplete = $true
-      FunctionAppName = $FunctionAppName
-      FinalStatus = 'Succeeded'
-      ValidationId = $validationId.ToString('D')
-      InvocationId = $receipt.invocationId
-      SubscriptionId = $SubscriptionId
-      ResourceGroupName = $ResourceGroupName
-      CompletedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $pollHeaders = New-BlobRequestHeaders -StorageToken $storageToken
+    $receipt = Invoke-RestMethod -Method GET -Uri $receiptUrl -Headers $pollHeaders -ErrorAction Stop
+    Assert-MaesterValidationReceipt -Receipt $receipt -ValidationId $validationId `
+      -RequireMaester300 -ExpectWebApp $expectWebApp -ExpectMail ([bool]$ExpectMail) | Out-Null
+
+    $expectedDigest = [string]$receipt.assessment.reportSha256
+    $archiveBlob = [string]$receipt.publication.archiveBlob
+
+    # Read back and digest-verify the uniquely identified archive blob.
+    $archiveUrl = "https://$StorageAccountName.blob.core.windows.net/archive/$archiveBlob"
+    $archiveResp = Invoke-WebRequest -Method GET -Uri $archiveUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken) -UseBasicParsing -ErrorAction Stop
+    $archivePlainBytes = Expand-GzipBytes -CompressedBytes (Get-ResponseBytes -Response $archiveResp)
+    $archiveDigest = Get-BytesSha256Hex -Bytes $archivePlainBytes
+    if ($archiveDigest -cne $expectedDigest) {
+      throw "Archive readback '$archiveBlob' SHA-256 ($archiveDigest) disagreed with receipt digest ($expectedDigest)."
     }
-    Write-Host "Function validation completed for request '$validationId'."
+
+    # Read back and digest-verify latest/latest.html.
+    $latestUrl = "https://$StorageAccountName.blob.core.windows.net/latest/latest.html"
+    $latestResp = Invoke-WebRequest -Method GET -Uri $latestUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken) -UseBasicParsing -ErrorAction Stop
+    $latestDigest = Get-BytesSha256Hex -Bytes (Get-ResponseBytes -Response $latestResp)
+    if ($latestDigest -cne $expectedDigest) {
+      throw "Latest report readback SHA-256 ($latestDigest) disagreed with receipt digest ($expectedDigest)."
+    }
+
+    # Read back and digest-verify Web App index.html when configured.
+    if ($expectWebApp) {
+      $kuduUrl = "https://$WebAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html"
+      $webAppResp = Invoke-WebRequest -Method GET -Uri $kuduUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop
+      $webAppDigest = Get-BytesSha256Hex -Bytes (Get-ResponseBytes -Response $webAppResp)
+      if ($webAppDigest -cne $expectedDigest) {
+        throw "Web App '$WebAppName' readback SHA-256 ($webAppDigest) disagreed with receipt digest ($expectedDigest)."
+      }
+    }
+
+    $result = [pscustomobject]@{
+      ValidationPassed  = $true
+      ExecutionComplete = $true
+      FunctionAppName   = $FunctionAppName
+      FinalStatus       = 'Succeeded'
+      ValidationId      = $validationId.ToString('D')
+      InvocationId      = $receipt.invocationId
+      MaesterVersion    = $receipt.runtime.maester
+      ReportSha256      = $expectedDigest
+      ArchiveBlob       = $archiveBlob
+      SubscriptionId    = $SubscriptionId
+      ResourceGroupName = $ResourceGroupName
+      CompletedAt       = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    Write-Host "Function validation completed for request '$validationId' (ReportSha256=$expectedDigest, Archive=$archiveBlob)."
     if ($PassThru) { return $result }
     return
   }

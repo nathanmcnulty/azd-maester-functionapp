@@ -114,6 +114,9 @@ $exoAppRoleAssignmentIdsFromEnv = 'n/a'
 $teamsRoleAssignmentIdsFromEnv = 'n/a'
 $azureRoleAssignmentIdsFromEnv = 'n/a'
 $exoServicePrincipalDisplayNameFromEnv = 'n/a'
+$graphAppRoleAssignmentIdsFromEnv = 'n/a'
+$deployedPackageSha256FromEnv = 'n/a'
+$deployedPackagePathFromEnv = 'n/a'
 $envValues = Get-MaesterDeploymentValues -EnvironmentName $EnvironmentName -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName
 
 if ($envValues.Count -gt 0) {
@@ -142,6 +145,9 @@ if ($envValues.Count -gt 0) {
   $teamsRoleIdsValue = Get-EnvValue -Lines $envValues -Name 'TEAMS_READER_ROLE_ASSIGNMENT_IDS'
   $azureRoleIdsValue = Get-EnvValue -Lines $envValues -Name 'AZURE_ROLE_ASSIGNMENT_IDS'
   $exoSpDisplayNameValue = Get-EnvValue -Lines $envValues -Name 'EXO_SERVICE_PRINCIPAL_DISPLAY_NAME'
+  $graphAppRoleIdsValue = Get-EnvValue -Lines $envValues -Name 'GRAPH_APPROLE_ASSIGNMENT_IDS'
+  $deployedPkgShaValue = Get-EnvValue -Lines $envValues -Name 'DEPLOYED_FUNCTION_PACKAGE_SHA256'
+  $deployedPkgPathValue = Get-EnvValue -Lines $envValues -Name 'DEPLOYED_FUNCTION_PACKAGE_PATH'
 
   if (-not [string]::IsNullOrWhiteSpace($includeExchangeValue)) { $includeExchangeFromEnv = $includeExchangeValue }
   if (-not [string]::IsNullOrWhiteSpace($includeTeamsValue)) { $includeTeamsFromEnv = $includeTeamsValue }
@@ -154,6 +160,9 @@ if ($envValues.Count -gt 0) {
   if (-not [string]::IsNullOrWhiteSpace($teamsRoleIdsValue)) { $teamsRoleAssignmentIdsFromEnv = $teamsRoleIdsValue }
   if (-not [string]::IsNullOrWhiteSpace($azureRoleIdsValue)) { $azureRoleAssignmentIdsFromEnv = $azureRoleIdsValue }
   if (-not [string]::IsNullOrWhiteSpace($exoSpDisplayNameValue)) { $exoServicePrincipalDisplayNameFromEnv = $exoSpDisplayNameValue }
+  if (-not [string]::IsNullOrWhiteSpace($graphAppRoleIdsValue)) { $graphAppRoleAssignmentIdsFromEnv = $graphAppRoleIdsValue }
+  if (-not [string]::IsNullOrWhiteSpace($deployedPkgShaValue)) { $deployedPackageSha256FromEnv = $deployedPkgShaValue }
+  if (-not [string]::IsNullOrWhiteSpace($deployedPkgPathValue)) { $deployedPackagePathFromEnv = $deployedPkgPathValue }
 }
 
 Write-Host 'Running postprovision function validation...'
@@ -215,6 +224,14 @@ if ($validateOnProvision -and $validateOnProvision.Trim().ToLower() -eq 'true') 
   }
   $testParams['FunctionAppName'] = Get-EnvValue -Lines $envValues -Name 'FUNCTION_APP_NAME'
   $testParams['StorageAccountName'] = Get-EnvValue -Lines $envValues -Name 'STORAGE_ACCOUNT_NAME'
+  $webAppNameFromEnv = Get-EnvValue -Lines $envValues -Name 'WEB_APP_NAME'
+  if (-not [string]::IsNullOrWhiteSpace($webAppNameFromEnv)) {
+    $testParams['WebAppName'] = $webAppNameFromEnv
+  }
+  $mailRecipientFromEnv = Get-EnvValue -Lines $envValues -Name 'MAIL_RECIPIENT'
+  if (-not [string]::IsNullOrWhiteSpace($mailRecipientFromEnv)) {
+    $testParams['ExpectMail'] = $true
+  }
   if ($TenantId) {
     $testParams['TenantId'] = $TenantId
   }
@@ -299,6 +316,9 @@ $summaryLines += "Azure RBAC scopes: $azureScopesFromEnv"
 $summaryLines += "Exchange setup status: $exchangeSetupStatusFromEnv"
 $summaryLines += "Teams setup status: $teamsSetupStatusFromEnv"
 $summaryLines += "Azure setup status: $azureSetupStatusFromEnv"
+$summaryLines += "Graph appRoleAssignment ids: $graphAppRoleAssignmentIdsFromEnv"
+$summaryLines += "Deployed Function package SHA-256: $deployedPackageSha256FromEnv"
+$summaryLines += "Retained Function package path: $deployedPackagePathFromEnv"
 $summaryLines += "Exchange appRoleAssignment ids: $exoAppRoleAssignmentIdsFromEnv"
 $summaryLines += "Teams roleAssignment ids: $teamsRoleAssignmentIdsFromEnv"
 $summaryLines += "Azure roleAssignment ids: $azureRoleAssignmentIdsFromEnv"
