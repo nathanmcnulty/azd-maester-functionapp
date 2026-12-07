@@ -39,6 +39,8 @@ $isCallerPackage = -not [string]::IsNullOrWhiteSpace($PackagePath)
 $shouldDeleteZip = $false
 $zipPath = $null
 $buildZipPath = $null
+$resolvedRetain = $null
+$retainParent = $null
 $previousPackagePath = $null
 $previousPackageSha256 = $null
 
@@ -58,33 +60,7 @@ try {
       }
       $buildZipPath = "$resolvedRetain.build-$([guid]::NewGuid().ToString('N')).zip"
       & (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $buildZipPath | Out-Null
-
-      $builtHash = (Get-FileHash -LiteralPath $buildZipPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-      if (-not [string]::IsNullOrWhiteSpace($ExpectedPackageSha256) -and
-          -not [StringComparer]::OrdinalIgnoreCase.Equals($builtHash, $ExpectedPackageSha256.Trim())) {
-        throw "Deployment ZIP SHA-256 ($builtHash) did not match expected ($($ExpectedPackageSha256.Trim()))."
-      }
-
-      if (Test-Path -LiteralPath $resolvedRetain -PathType Leaf) {
-        $previousPackageSha256 = (Get-FileHash -LiteralPath $resolvedRetain -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-        $stem = [IO.Path]::GetFileNameWithoutExtension($resolvedRetain)
-        $ext = [IO.Path]::GetExtension($resolvedRetain)
-        $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
-        $shortHash = $previousPackageSha256.Substring(0, 8)
-        $candidate = Join-Path $retainParent "$stem.prev-$stamp-$shortHash$ext"
-        $suffix = 1
-        while (Test-Path -LiteralPath $candidate) {
-          $candidate = Join-Path $retainParent "$stem.prev-$stamp-$shortHash-$suffix$ext"
-          $suffix++
-        }
-        [IO.File]::Move($resolvedRetain, $candidate)
-        $previousPackagePath = $candidate
-        Write-Host "Preserved previous retained package at '$previousPackagePath' (SHA-256: $previousPackageSha256)."
-      }
-
-      [IO.File]::Move($buildZipPath, $resolvedRetain)
-      $buildZipPath = $null
-      $zipPath = $resolvedRetain
+      $zipPath = $buildZipPath
     }
     else {
       $shouldDeleteZip = $true
@@ -132,6 +108,30 @@ try {
   }
   if (-not $deployed) {
     throw "Function app zip deployment failed for '$FunctionAppName' after $maxRetries attempts."
+  }
+
+  # Rotate any prior retained ZIP and promote the newly built ZIP ONLY AFTER config-zip succeeds,
+  # so a failed deployment never overwrites the last known-good retained package.
+  if ($resolvedRetain -and $buildZipPath) {
+    if (Test-Path -LiteralPath $resolvedRetain -PathType Leaf) {
+      $previousPackageSha256 = (Get-FileHash -LiteralPath $resolvedRetain -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+      $stem = [IO.Path]::GetFileNameWithoutExtension($resolvedRetain)
+      $ext = [IO.Path]::GetExtension($resolvedRetain)
+      $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+      $shortHash = $previousPackageSha256.Substring(0, 8)
+      $candidate = Join-Path $retainParent "$stem.prev-$stamp-$shortHash$ext"
+      $suffix = 1
+      while (Test-Path -LiteralPath $candidate) {
+        $candidate = Join-Path $retainParent "$stem.prev-$stamp-$shortHash-$suffix$ext"
+        $suffix++
+      }
+      [IO.File]::Move($resolvedRetain, $candidate)
+      $previousPackagePath = $candidate
+      Write-Host "Preserved previous retained package at '$previousPackagePath' (SHA-256: $previousPackageSha256)."
+    }
+    [IO.File]::Move($buildZipPath, $resolvedRetain)
+    $buildZipPath = $null
+    $zipPath = $resolvedRetain
   }
 
   Write-Host "Function code deployed successfully to '$FunctionAppName' (ZIP SHA-256: $packageSha256)."

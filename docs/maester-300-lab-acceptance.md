@@ -29,22 +29,26 @@ Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
    - Set `AzureWebJobs.MaesterTimerTrigger.Disabled=true` before starting the
      upgrade so scheduled runs cannot race validation readbacks. Re-enable and
      verify timer health only after acceptance or rollback completes.
-4. **Enforce the consent prerequisite.**
+4. **Enforce the consent and mail prerequisites.**
    - The `#43` tenant-owned setup client and explicit consent plan is a
      **prerequisite for any grant-changing lab path**. On this branch,
      `-ApproveGraphGrantChanges` does **not** bypass `#43` onto the Azure CLI
-     token path; any missing Graph grant fails closed before RBAC, Graph, Easy
-     Auth, or code writes.
-   - A package-only lab against an **already approved managed identity** uses
-     `-PackageOnly` / `-SkipGraphGrantChanges`, which performs **zero**
-     permission, RBAC, Graph, or Easy Auth writes (only read-only Graph delta
-     and private Web App `authsettingsV2` verification) before deploying the
-     Function package.
-   - Keep `MAIL_SENDER` and `MAIL_RECIPIENT` unset unless a dedicated authorized
-     sender mailbox (`MAIL_SENDER` distinct from `MAIL_RECIPIENT`) and scoped
-     `Mail.Send` (Exchange RBAC for Applications / ApplicationAccessPolicy) are
-     explicitly reviewed and approved (`-ApproveMailSendGrant`) in lab scope.
-     Existing broad `Mail.Send` grants also fail closed without scope review.
+     token path; any missing Graph grant or optional workload grant fails closed
+     before RBAC, Graph, Easy Auth, or code writes.
+   - A package-only lab against an **already approved managed identity** MUST
+     run `./scripts/Promote-FunctionPackageOnly.ps1` directly (bypassing `azd up`
+     / Bicep provisioning, which `Run-AzdPreProvision.ps1` blocks when
+     `PACKAGE_ONLY=true`). It performs **zero** ARM, RBAC, Graph, or Easy Auth
+     writes and preserves existing cleanup ownership journals
+     (`EXO_APPROLE_ASSIGNMENT_IDS`, `TEAMS_READER_ROLE_ASSIGNMENT_IDS`,
+     `AZURE_ROLE_ASSIGNMENT_IDS`).
+   - Mail-enabled Maester `3.0.0` promotion is **explicitly blocked before
+     provisioning** (`Run-AzdPreProvision.ps1`, `Setup-PostDeploy.ps1` hosted
+     app-settings check, and `FunctionConsentGate.psm1`) because effective
+     Exchange mailbox scoping is not verified on this candidate. Keep
+     `MAIL_SENDER` and `MAIL_RECIPIENT` unset and remove `Mail.Send` for 3.0.0
+     lab runs, or remain on the retained Maester `2.2.0` baseline for
+     mail-enabled deployments.
 
 ## Acceptance Gates
 

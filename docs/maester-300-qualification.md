@@ -44,7 +44,7 @@ matching the reviewed Container Apps Job evidence-gate and promotion patterns
   with no mounted repository or local drift-baseline folder; there is no
   compatibility path for local drift-folder comparison in this Function App
   deployment.
-- **Immutable verified bytes, single archive decode, and digest-bound receipts:**
+- **Immutable verified bytes, raw stored single-gzip readback, and digest-bound receipts:**
   `Get-Maester300AssessmentEvidence` verifies `assessment.json` SHA-256 against
   the typed result, verifies the pinned `assets/ReportTemplate.html` SHA-256
   (`7ADAC152B617DEDE727DD268D45A887F13AAA21E410911FEBE2F09C109B05F22`), and
@@ -55,61 +55,54 @@ matching the reviewed Container Apps Job evidence-gate and promotion patterns
   `validation/<validationId>.json` records runtime versions, `runId`,
   `reportSha256`, `jsonSha256`, `counts`, `coreCases`, `workloads`, and exact
   `publication` state including `archiveBlob`. `scripts/Invoke-FunctionValidation.ps1`
-  reads back the archive via `Resolve-MaesterArchiveBytes` (performing exactly
-  one gzip decode whether or not `Invoke-WebRequest` transparently decoded
-  `Content-Encoding: gzip`, and rejecting double-compressed payloads),
-  `latest.html`, and configured Web App `index.html`, and asserts SHA-256 parity
-  with the receipt digest.
-- **Private authenticated Web App and all configured destinations required before mail and success receipt:**
+  reads back the archive via `Invoke-RawHttpGet` (`AutomaticDecompression = None`)
+  and `Resolve-MaesterArchiveBytes -RequireGzipStored` (rejecting both
+  uncompressed and double-gzipped blobs), `latest.html`, and configured Web App
+  `index.html`, and asserts SHA-256 parity with the receipt digest.
+- **Private authenticated Web App verified before triggering, before storage writes, and at publication:**
   `scripts/Setup-PostDeploy.ps1` configures and verifies Easy Auth
-  (`authsettingsV2` with HTTPS, Entra ID authentication, and at least one
-  allowed security group) **before** deploying Function App code. At runtime,
-  `Publish-WebAppContent -VerifyPrivateAuth` checks `authsettingsV2` before any
-  Kudu `PUT`, and `scripts/Invoke-FunctionValidation.ps1` re-verifies
-  `authsettingsV2` during readback. Missing `STORAGE_ACCOUNT_NAME`, archive
-  upload failure, latest upload failure, incomplete Web App configuration
-  (`WEB_APP_NAME` without `WEB_APP_RESOURCE_GROUP_NAME` or vice versa), missing
-  private Easy Auth on the Web App, or Web App publish failure all fail the run
-  before mail or a `Succeeded` receipt can occur.
-- **Separate verified mail sender, scoped `Mail.Send` review, and truthful Graph acceptance:**
-  Maester 3.0.0 mail notifications require a dedicated authorized sender
-  mailbox (`MAIL_SENDER`) configured separately from `MAIL_RECIPIENT`; setting
-  only one or setting them equal fails closed before assessment or grants.
-  `Send-Maester300Mail` builds the exact Maester 3.0.0 HTML payload with
-  `Maester\Send-MtMail -UserId $Sender -Recipient $Recipient -CreateBodyOnly`,
-  verifies exact single-recipient targeting with no unexpected CC/BCC, submits
-  to `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail` with
-  `-OutputType HttpResponseMessage`, requires HTTP `202 Accepted`, and records
-  `publication.mail = "GraphAccepted"` (separating Graph API acceptance from
-  asynchronous mailbox delivery). Any existing or requested `Mail.Send` grant
-  fails closed unless explicit mailbox-scope review (`-ApproveMailSendGrant` /
-  `APPROVE_MAIL_SEND_GRANT=true`) is supplied.
+  (`authsettingsV2` with HTTPS, Entra ID authentication, strict unauthenticated
+  denial, empty `excludedPaths`, no unexpected `identities`, and exact expected
+  security group) **before** deploying Function App code. `scripts/Invoke-FunctionValidation.ps1`
+  verifies `authsettingsV2` **before** triggering validation and rechecks at readback.
+  At runtime, `Invoke-MaesterRun.ps1` verifies `authsettingsV2` **before**
+  running assessment or writing `archive`/`latest`, and rechecks inside
+  `Publish-WebAppContent -VerifyPrivateAuth` before any Kudu `PUT`.
+- **Mail-enabled 3.0.0 promotion blocked before provisioning until mailbox scope is verified (2.2.0 retained):**
+  Because effective Exchange mailbox scoping (RBAC for Applications /
+  ApplicationAccessPolicy) and hosted `MAIL_SENDER` wiring are not verified on
+  this candidate, `scripts/Run-AzdPreProvision.ps1`, `scripts/Setup-PostDeploy.ps1`
+  (checking both operator environment and hosted Function App `appsettings/list`),
+  and `scripts/FunctionConsentGate.psm1` block mail-enabled 3.0.0 promotion
+  before provisioning or deployment. Mail-enabled deployments should remain on
+  the retained Maester `2.2.0` baseline until effective mailbox scope
+  verification lands. (The runtime `Send-Maester300Mail` path retains strict
+  sender/recipient separation, exact single-recipient validation, and HTTP 202
+  `GraphAccepted` verification.)
 - **Azure Storage REST date headers:** All Blob `PUT`, `HEAD`, and `GET`
   requests include a fresh RFC1123 GMT `x-ms-date` header alongside
   `x-ms-version: 2021-12-02`.
-- **Pre-grant `#43` consent gate, truly no-write `-PackageOnly`, exact Exchange RBAC identity, and delta check:**
-  `scripts/FunctionConsentGate.psm1` evaluates the Graph grant plan before any
-  RBAC, Graph, Easy Auth, or code deployment writes occur. Because the `#43`
-  tenant-owned setup client is not present on this branch, any missing Graph
-  grant fails closed (`consent.setupClientPrerequisiteRequired`) and
-  `-ApproveGraphGrantChanges` cannot bypass `#43` onto the Azure CLI token path.
-  `-PackageOnly` / `-SkipGraphGrantChanges` provides a truly no-write
-  permission path for already-approved managed identities: it skips Storage
-  Blob Data Reader, Graph, Exchange, Teams, Azure RBAC, and Easy Auth write
-  paths (verifying existing private Easy Auth read-only) before deploying the
-  Function package. Post-grant verification (`Assert-MaesterGraphGrantDelta`)
-  checks the complete assignment delta against the approved plan, and Exchange
-  RBAC binds `New-ManagementRoleAssignment -App $principalId` by exact object
-  ID rather than display name.
-- **Clean wrapper output, retained previous ZIP, and true rollback support:**
+- **Unambiguous no-write package-only promotion, `#43` consent gate, and preserved cleanup journals:**
+  `scripts/Run-AzdPreProvision.ps1` blocks `PACKAGE_ONLY=true` /
+  `SKIP_GRAPH_GRANT_CHANGES=true` through `azd up` so Bicep provisioning cannot
+  evaluate ARM role assignments. Already-approved identities promote via
+  `scripts/Promote-FunctionPackageOnly.ps1` (bypassing Bicep provisioning,
+  performing zero ARM/RBAC/Graph/Exchange/Teams/Azure/EasyAuth writes, and
+  preserving existing `EXO_APPROLE_ASSIGNMENT_IDS`, `TEAMS_READER_ROLE_ASSIGNMENT_IDS`,
+  and `AZURE_ROLE_ASSIGNMENT_IDS` cleanup journals). Post-grant verification
+  (`Assert-MaesterGraphGrantDelta`) checks complete assignment identities
+  (`id|principalId|resourceId|appRoleId`) across all resources.
+- **Clean wrapper output, post-success ZIP rotation, and verified rollback:**
   `scripts/New-FunctionPackage.ps1` logs via `Write-Host` so
   `scripts/Deploy-FunctionCode.ps1 -PassThru` emits a single strict-mode result
-  object. When `-RetainPackagePath` already exists, `Deploy-FunctionCode.ps1`
-  builds into a temporary path and rotates the previous ZIP to
-  `<name>.prev-<timestamp>-<sha8>.zip` (persisting `PreviousPackagePath` and
-  `PreviousPackageSha256`) rather than deleting it. Rollback deploys the
-  retained, SHA-256-verified ZIP via `-PackagePath` + `-ExpectedPackageSha256`
-  and validates via `scripts/Invoke-FunctionValidation.ps1 -LegacyMaester220`.
+  object. `Deploy-FunctionCode.ps1` submits the newly built temporary ZIP to
+  `config-zip` and rotates the previous retained ZIP to
+  `<name>.prev-<timestamp>-<sha8>.zip` **only after** `config-zip` succeeds, so
+  a failed promotion never overwrites the last known-good retained package.
+  Rollback validation (`scripts/Invoke-FunctionValidation.ps1 -LegacyMaester220`)
+  rejects 3.0.0 receipts, verifies `Maester300Assessment.ps1` is absent (404)
+  and `Modules/Maester/2.2.0/Maester.psd1` is present (200), and requires a
+  freshly updated `latest/latest.html` (`ETag` / `Last-Modified`).
 
 ## Open Dependency Analysis (`#43`–`#48`)
 

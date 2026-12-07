@@ -1,5 +1,6 @@
 $global:tick = 0
 $global:requestId = $null
+$global:triggerCalled = $false
 $global:runId = [guid]::NewGuid().ToString('D')
 $global:reportHtml = '<html><body>maester-3.0.0-verified-report</body></html>'
 $global:reportBytes = [Text.Encoding]::UTF8.GetBytes($global:reportHtml)
@@ -44,31 +45,56 @@ function Throw-Http404 {
   $errorValue | Add-Member -MemberType NoteProperty -Name Response -Value ([pscustomobject]@{ StatusCode = 404 })
   throw $errorValue
 }
+function Invoke-RawHttpGet {
+  param([string]$Uri, [hashtable]$Headers)
+  if ($Uri -eq "https://sttest.blob.core.windows.net/archive/$($global:archiveBlob)") {
+    Assert-BlobHeaders -Headers $Headers -Context "GET raw archive"
+    [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'archive-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-archive</html>') } else { $global:reportBytes }
+    if ($env:VALIDATION_TEST_MODE -eq 'uncompressed-archive') {
+      return [pscustomobject]@{ StatusCode = 200; Bytes = $bytes; ContentEncoding = 'gzip'; ContentType = 'application/gzip' }
+    }
+    $gzOnce = Compress-BytesGzip -Bytes $bytes
+    if ($env:VALIDATION_TEST_MODE -eq 'double-gzip-archive') {
+      $gzTwice = Compress-BytesGzip -Bytes $gzOnce
+      return [pscustomobject]@{ StatusCode = 200; Bytes = $gzTwice; ContentEncoding = 'gzip'; ContentType = 'application/gzip' }
+    }
+    return [pscustomobject]@{ StatusCode = 200; Bytes = $gzOnce; ContentEncoding = 'gzip'; ContentType = 'application/gzip' }
+  }
+  throw "Unexpected raw HTTP GET: $Uri"
+}
 function Invoke-WebRequest {
   param($Uri, $Method, $Headers, $Body, [switch]$UseBasicParsing, $ErrorAction)
+  if ($Method -eq 'HEAD' -and $Uri -eq 'https://sttest.blob.core.windows.net/latest/latest.html') {
+    Assert-BlobHeaders -Headers $Headers -Context "HEAD latest"
+    return [pscustomobject]@{ StatusCode = 200; Headers = @{ ETag = '"etag-old"' } }
+  }
   if ($Method -eq 'HEAD') {
     Assert-BlobHeaders -Headers $Headers -Context "HEAD $Uri"
     if ($env:VALIDATION_TEST_MODE -eq 'collision') { return [pscustomobject]@{ StatusCode = 200 } }
     Throw-Http404
   }
+  if ($Method -eq 'GET' -and $Uri -eq 'https://func-test.scm.azurewebsites.net/api/vfs/site/wwwroot/MaesterTimerTrigger/Maester300Assessment.ps1') {
+    if ($env:VALIDATION_TEST_MODE -eq 'legacy-220-still-300-adapter') {
+      return [pscustomobject]@{ StatusCode = 200; Content = 'still-v3' }
+    }
+    Throw-Http404
+  }
+  if ($Method -eq 'GET' -and $Uri -eq 'https://func-test.scm.azurewebsites.net/api/vfs/site/wwwroot/Modules/Maester/2.2.0/Maester.psd1') {
+    return [pscustomobject]@{ StatusCode = 200; Content = '@{ ModuleVersion = "2.2.0" }' }
+  }
   if ($Method -eq 'POST' -and $Uri -like '*/admin/functions/MaesterValidationTrigger') {
+    $global:triggerCalled = $true
     $global:requestId = ($Body | ConvertFrom-Json).input
     $parsed = [guid]::Empty
     if (-not [guid]::TryParse($global:requestId, [ref]$parsed)) { throw 'No GUID trigger input.' }
     return [pscustomobject]@{ StatusCode = 202 }
   }
-  if ($Method -eq 'GET' -and $Uri -eq "https://sttest.blob.core.windows.net/archive/$($global:archiveBlob)") {
-    Assert-BlobHeaders -Headers $Headers -Context "GET archive"
-    [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'archive-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-archive</html>') } else { $global:reportBytes }
-    if ($env:VALIDATION_TEST_MODE -eq 'already-decoded-archive') {
-      return [pscustomobject]@{ StatusCode = 200; Content = $bytes }
-    }
-    return [pscustomobject]@{ StatusCode = 200; Content = (Compress-BytesGzip -Bytes $bytes) }
-  }
   if ($Method -eq 'GET' -and $Uri -eq 'https://sttest.blob.core.windows.net/latest/latest.html') {
     Assert-BlobHeaders -Headers $Headers -Context "GET latest"
     [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'latest-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-latest</html>') } else { $global:reportBytes }
-    return [pscustomobject]@{ StatusCode = 200; Content = $bytes }
+    $etag = if ($env:VALIDATION_TEST_MODE -eq 'legacy-220-stale-latest') { '"etag-old"' } else { '"etag-new"' }
+    $lastMod = if ($env:VALIDATION_TEST_MODE -eq 'legacy-220-stale-latest') { 'Mon, 01 Jan 2024 00:00:00 GMT' } else { [datetimeoffset]::UtcNow.ToString('R') }
+    return [pscustomobject]@{ StatusCode = 200; Content = $bytes; Headers = @{ ETag = $etag; 'Last-Modified' = $lastMod } }
   }
   if ($Method -eq 'GET' -and $Uri -eq 'https://web-test.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html') {
     if ($Headers['Authorization'] -cne 'Bearer synthetic-token') { throw 'Web App readback missing ARM bearer token.' }
@@ -90,10 +116,16 @@ function Invoke-RestMethod {
   }
   if ($Uri -match '/providers/Microsoft.Web/sites/web-test/config/authsettingsV2\?api-version=') {
     $isPrivate = ($env:VALIDATION_TEST_MODE -ne 'webapp-unauthenticated')
+    $excluded = if ($env:VALIDATION_TEST_MODE -eq 'webapp-excluded-path') { @('/index.html') } else { @() }
+    $groups = if (-not $isPrivate) { @() } elseif ($env:VALIDATION_TEST_MODE -eq 'webapp-wrong-group') { @('99999999-9999-4999-8999-999999999999') } else { @('44444444-4444-4444-8444-444444444444') }
     return [pscustomobject]@{
       properties = [pscustomobject]@{
         platform          = [pscustomobject]@{ enabled = $isPrivate }
-        globalValidation  = [pscustomobject]@{ requireAuthentication = $isPrivate }
+        globalValidation  = [pscustomobject]@{
+          requireAuthentication       = $isPrivate
+          unauthenticatedClientAction = if ($isPrivate) { 'RedirectToLoginPage' } else { 'AllowAnonymous' }
+          excludedPaths               = $excluded
+        }
         httpSettings      = [pscustomobject]@{ requireHttps = $true }
         identityProviders = [pscustomobject]@{
           azureActiveDirectory = [pscustomobject]@{
@@ -101,7 +133,7 @@ function Invoke-RestMethod {
             validation = [pscustomobject]@{
               defaultAuthorizationPolicy = [pscustomobject]@{
                 allowedPrincipals = [pscustomobject]@{
-                  groups = if ($isPrivate) { @('44444444-4444-4444-8444-444444444444') } else { @() }
+                  groups = $groups
                 }
               }
             }
@@ -115,7 +147,7 @@ function Invoke-RestMethod {
     if ($env:VALIDATION_TEST_MODE -eq 'missing') { Throw-Http404 }
     $receiptId = if ($env:VALIDATION_TEST_MODE -eq 'stale') { [guid]::NewGuid().ToString('D') } else { $global:requestId }
     $state = if ($env:VALIDATION_TEST_MODE -eq 'failed') { 'Failed' } else { 'Succeeded' }
-    if ($env:VALIDATION_TEST_MODE -eq 'legacy-220') {
+    if ($env:VALIDATION_TEST_MODE -in 'legacy-220', 'legacy-220-stale-latest') {
       return [pscustomobject]@{
         schemaVersion = 1
         validationId  = $receiptId
@@ -169,11 +201,14 @@ try {
     TimeoutMinutes     = 1
     PassThru           = $true
   }
-  if ($env:VALIDATION_TEST_WEBAPP) { $invokeParams['WebAppName'] = $env:VALIDATION_TEST_WEBAPP }
+  if ($env:VALIDATION_TEST_WEBAPP) {
+    $invokeParams['WebAppName'] = $env:VALIDATION_TEST_WEBAPP
+    $invokeParams['ExpectedSecurityGroupId'] = '44444444-4444-4444-8444-444444444444'
+  }
   if ($env:VALIDATION_TEST_MODE -in 'expected-workload-missing', 'expected-workload-present') {
     $invokeParams['ExpectedWorkloads'] = @('ExchangeOnline')
   }
-  if ($env:VALIDATION_TEST_MODE -eq 'legacy-220') {
+  if ($env:VALIDATION_TEST_MODE -in 'legacy-220', 'legacy-220-still-300-receipt', 'legacy-220-still-300-adapter', 'legacy-220-stale-latest') {
     $invokeParams['LegacyMaester220'] = $true
   }
   $result = & (Join-Path $root 'scripts/Invoke-FunctionValidation.ps1') @invokeParams
@@ -181,6 +216,6 @@ try {
   exit 0
 }
 catch {
-  Write-Error $_.Exception.Message
+  Write-Error "$($_.Exception.Message) [TriggerCalled=$($global:triggerCalled)]"
   exit 1
 }

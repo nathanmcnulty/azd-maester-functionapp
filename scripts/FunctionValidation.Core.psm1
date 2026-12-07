@@ -38,9 +38,57 @@ function Test-GzipBytes {
   return ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0x1F -and $Bytes[1] -eq 0x8B)
 }
 
+function Invoke-RawHttpGet {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$Uri,
+    [hashtable]$Headers = @{}
+  )
+
+  # Disable transparent HTTP decompression so we inspect the exact stored representation.
+  $handler = [System.Net.Http.HttpClientHandler]::new()
+  $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::None
+  $client = [System.Net.Http.HttpClient]::new($handler)
+  $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Uri)
+  try {
+    foreach ($key in $Headers.Keys) {
+      $null = $request.Headers.TryAddWithoutValidation($key, [string]$Headers[$key])
+    }
+    $response = $client.SendAsync($request).GetAwaiter().GetResult()
+    try {
+      $statusCode = [int]$response.StatusCode
+      if ($statusCode -lt 200 -or $statusCode -ge 300) {
+        $err = [Exception]::new("HTTP $statusCode returned for GET $Uri")
+        $err | Add-Member -MemberType NoteProperty -Name Response -Value ([pscustomobject]@{ StatusCode = $statusCode })
+        throw $err
+      }
+      $rawBytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+      $contentEncoding = @($response.Content.Headers.ContentEncoding) -join ', '
+      $contentType = if ($response.Content.Headers.ContentType) { $response.Content.Headers.ContentType.MediaType } else { '' }
+      return [pscustomobject]@{
+        StatusCode      = $statusCode
+        Bytes           = $rawBytes
+        ContentEncoding = $contentEncoding
+        ContentType     = $contentType
+      }
+    }
+    finally {
+      $response.Dispose()
+    }
+  }
+  finally {
+    $request.Dispose()
+    $client.Dispose()
+    $handler.Dispose()
+  }
+}
+
 function Resolve-MaesterArchiveBytes {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
+  param(
+    [Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes,
+    [switch]$RequireGzipStored
+  )
 
   if ($Bytes.Length -eq 0) {
     throw 'Archive readback returned empty content.'
@@ -57,6 +105,10 @@ function Resolve-MaesterArchiveBytes {
     return ,$plain
   }
 
+  if ($RequireGzipStored) {
+    throw 'Archive readback was not gzip-compressed in storage.'
+  }
+
   return ,$Bytes
 }
 
@@ -64,12 +116,28 @@ function Assert-WebAppPrivateAuth {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)]$AuthSettings,
-    [Parameter(Mandatory)][string]$WebAppName
+    [Parameter(Mandatory)][string]$WebAppName,
+    [string]$ExpectedSecurityGroupId
   )
 
   $props = if ($null -ne $AuthSettings -and $AuthSettings.PSObject.Properties['properties']) { $AuthSettings.properties } else { $null }
   $platformEnabled = ($null -ne $props -and $props.PSObject.Properties['platform'] -and $props.platform -and $props.platform.enabled -eq $true)
-  $requireAuth = ($null -ne $props -and $props.PSObject.Properties['globalValidation'] -and $props.globalValidation -and $props.globalValidation.requireAuthentication -eq $true)
+  $gv = if ($null -ne $props -and $props.PSObject.Properties['globalValidation']) { $props.globalValidation } else { $null }
+  $requireAuth = ($null -ne $gv -and $gv.PSObject.Properties['requireAuthentication'] -and $gv.requireAuthentication -eq $true)
+  $unauthAction = if ($null -ne $gv -and $gv.PSObject.Properties['unauthenticatedClientAction'] -and $gv.unauthenticatedClientAction) {
+    [string]$gv.unauthenticatedClientAction
+  }
+  else { '' }
+  $validUnauthAction = ($unauthAction -cin @('RedirectToLoginPage', 'Return401', 'Return403'))
+
+  $excludedPaths = @()
+  if ($null -ne $gv -and $gv.PSObject.Properties['excludedPaths'] -and $null -ne $gv.excludedPaths) {
+    $excludedPaths = @($gv.excludedPaths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+  }
+  if ($excludedPaths.Count -gt 0) {
+    throw "Web App '$WebAppName' has Easy Auth excludedPaths ($($excludedPaths -join ', ')) that can expose report routes."
+  }
+
   $requireHttps = ($null -ne $props -and $props.PSObject.Properties['httpSettings'] -and $props.httpSettings -and $props.httpSettings.requireHttps -eq $true)
   $aad = if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders -and $props.identityProviders.PSObject.Properties['azureActiveDirectory']) {
     $props.identityProviders.azureActiveDirectory
@@ -78,17 +146,35 @@ function Assert-WebAppPrivateAuth {
     $null
   }
   $aadEnabled = ($null -ne $aad -and $aad.PSObject.Properties['enabled'] -and $aad.enabled -eq $true)
-  $allowedGroups = @()
+  $allowedPrincipals = $null
   if ($null -ne $aad -and
       $aad.PSObject.Properties['validation'] -and $aad.validation -and
       $aad.validation.PSObject.Properties['defaultAuthorizationPolicy'] -and $aad.validation.defaultAuthorizationPolicy -and
-      $aad.validation.defaultAuthorizationPolicy.PSObject.Properties['allowedPrincipals'] -and $aad.validation.defaultAuthorizationPolicy.allowedPrincipals -and
-      $aad.validation.defaultAuthorizationPolicy.allowedPrincipals.PSObject.Properties['groups']) {
-    $allowedGroups = @($aad.validation.defaultAuthorizationPolicy.allowedPrincipals.groups | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+      $aad.validation.defaultAuthorizationPolicy.PSObject.Properties['allowedPrincipals']) {
+    $allowedPrincipals = $aad.validation.defaultAuthorizationPolicy.allowedPrincipals
   }
 
-  if (-not ($platformEnabled -and $requireAuth -and $requireHttps -and $aadEnabled -and $allowedGroups.Count -ge 1)) {
-    throw "Web App '$WebAppName' is not protected by private Easy Auth with HTTPS, Entra ID authentication, and at least one allowed security group."
+  $allowedGroups = @()
+  if ($null -ne $allowedPrincipals -and $allowedPrincipals.PSObject.Properties['groups'] -and $null -ne $allowedPrincipals.groups) {
+    $allowedGroups = @($allowedPrincipals.groups | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
+  }
+  $allowedIdentities = @()
+  if ($null -ne $allowedPrincipals -and $allowedPrincipals.PSObject.Properties['identities'] -and $null -ne $allowedPrincipals.identities) {
+    $allowedIdentities = @($allowedPrincipals.identities | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+  }
+  if ($allowedIdentities.Count -gt 0) {
+    throw "Web App '$WebAppName' Easy Auth allows unexpected non-group identities ($($allowedIdentities -join ', '))."
+  }
+
+  if (-not ($platformEnabled -and $requireAuth -and $validUnauthAction -and $requireHttps -and $aadEnabled -and $allowedGroups.Count -ge 1)) {
+    throw "Web App '$WebAppName' is not protected by private Easy Auth with HTTPS, Entra ID authentication, strict unauthenticated denial, and an allowed security group."
+  }
+
+  if (-not [string]::IsNullOrWhiteSpace($ExpectedSecurityGroupId)) {
+    $expectedGroup = $ExpectedSecurityGroupId.Trim()
+    if ($allowedGroups.Count -ne 1 -or -not [StringComparer]::OrdinalIgnoreCase.Equals($allowedGroups[0], $expectedGroup)) {
+      throw "Web App '$WebAppName' Easy Auth allowed groups ($($allowedGroups -join ', ')) did not match expected security group '$expectedGroup'."
+    }
   }
 
   return $true
@@ -100,10 +186,14 @@ function Assert-MaesterValidationReceipt {
     [Parameter(Mandatory)]$Receipt,
     [Parameter(Mandatory)][guid]$ValidationId,
     [switch]$RequireMaester300,
+    [switch]$RequireLegacyMaester220,
     [bool]$ExpectWebApp = $false,
     [bool]$ExpectMail = $false,
     [string[]]$ExpectedWorkloads = @()
   )
+  if ($RequireMaester300 -and $RequireLegacyMaester220) {
+    throw 'RequireMaester300 and RequireLegacyMaester220 cannot both be set.'
+  }
   $expected = $ValidationId.ToString('D')
   $actual = [guid]::Empty
   $invocation = [guid]::Empty
@@ -114,6 +204,19 @@ function Assert-MaesterValidationReceipt {
   }
   if ($Receipt.status -eq 'Failed') { throw "Validation invocation '$expected' failed." }
   if ($Receipt.status -ne 'Succeeded') { throw "Validation receipt for '$expected' has unknown status '$($Receipt.status)'." }
+
+  if ($RequireLegacyMaester220) {
+    $runtime = if ($Receipt.PSObject.Properties['runtime']) { $Receipt.runtime } else { $null }
+    if ($null -ne $runtime -and $runtime.PSObject.Properties['maester'] -and -not [string]::IsNullOrWhiteSpace([string]$runtime.maester)) {
+      if ([string]$runtime.maester -cne '2.2.0') {
+        throw "Legacy Maester 2.2.0 validation rejected receipt for '$expected' because runtime.maester was '$($runtime.maester)'."
+      }
+    }
+    $assessment = if ($Receipt.PSObject.Properties['assessment']) { $Receipt.assessment } else { $null }
+    if ($null -ne $assessment) {
+      throw "Legacy Maester 2.2.0 validation rejected receipt for '$expected' because Maester 3.0.0 assessment evidence is still present."
+    }
+  }
 
   if ($RequireMaester300) {
     $runtime = if ($Receipt.PSObject.Properties['runtime']) { $Receipt.runtime } else { $null }
@@ -192,4 +295,4 @@ function Assert-MaesterValidationReceipt {
   return $true
 }
 
-Export-ModuleMember -Function New-BlobRequestHeaders, Get-BytesSha256Hex, Expand-GzipBytes, Test-GzipBytes, Resolve-MaesterArchiveBytes, Assert-WebAppPrivateAuth, Assert-MaesterValidationReceipt
+Export-ModuleMember -Function New-BlobRequestHeaders, Get-BytesSha256Hex, Expand-GzipBytes, Test-GzipBytes, Invoke-RawHttpGet, Resolve-MaesterArchiveBytes, Assert-WebAppPrivateAuth, Assert-MaesterValidationReceipt

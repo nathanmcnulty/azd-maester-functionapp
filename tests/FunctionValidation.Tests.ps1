@@ -70,20 +70,30 @@ Describe 'Function validation result correlation' {
     @($output) -join "`n" | Should -Match 'Web App .* readback SHA-256 .* disagreed with receipt digest'
   }
 
-  It 'fails when the configured Web App does not have private Easy Auth enabled' {
-    $env:VALIDATION_TEST_MODE = 'webapp-unauthenticated'
+  It 'fails BEFORE triggering when the configured Web App does not have private Easy Auth, excludes /index.html, or names an unrelated group' -TestCases @(
+    @{ Mode = 'webapp-unauthenticated'; Pattern = 'not protected by private Easy Auth' }
+    @{ Mode = 'webapp-excluded-path';   Pattern = 'excludedPaths \(/index\.html\)' }
+    @{ Mode = 'webapp-wrong-group';     Pattern = 'did not match expected security group' }
+  ) {
+    param($Mode, $Pattern)
+    $env:VALIDATION_TEST_MODE = $Mode
     $env:VALIDATION_TEST_WEBAPP = 'web-test'
     $output = & pwsh -NoProfile -File $harness 2>&1
     $LASTEXITCODE | Should -Be 1
-    @($output) -join "`n" | Should -Match 'not protected by private Easy Auth'
+    $text = @($output) -join "`n"
+    $text | Should -Match $Pattern
+    $text | Should -Match '\[TriggerCalled=False\]'
   }
 
-  It 'succeeds when Invoke-WebRequest already decoded a Content-Encoding gzip archive response' {
-    $env:VALIDATION_TEST_MODE = 'already-decoded-archive'
+  It 'rejects double-gzipped or uncompressed stored archive blobs in validation readback' -TestCases @(
+    @{ Mode = 'double-gzip-archive';  Pattern = 'remained gzip-compressed after a single decode' }
+    @{ Mode = 'uncompressed-archive'; Pattern = 'not gzip-compressed in storage' }
+  ) {
+    param($Mode, $Pattern)
+    $env:VALIDATION_TEST_MODE = $Mode
     $output = & pwsh -NoProfile -File $harness 2>&1
-    $LASTEXITCODE | Should -Be 0
-    $result = @($output | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
-    $result.ValidationPassed | Should -BeTrue
+    $LASTEXITCODE | Should -Be 1
+    @($output) -join "`n" | Should -Match $Pattern
   }
 
   It 'fails when assessment.workloads is missing from a Maester 3.0.0 receipt' {
@@ -106,7 +116,7 @@ Describe 'Function validation result correlation' {
     $result.ValidationPassed | Should -BeTrue
   }
 
-  It 'validates a rolled-back Maester 2.2.0 baseline receipt with fresh x-ms-date headers via -LegacyMaester220' {
+  It 'validates a rolled-back Maester 2.2.0 baseline and rejects active 3.0.0 receipts, active 3.0.0 adapters, and stale latest.html' {
     $env:VALIDATION_TEST_MODE = 'legacy-220'
     $env:VALIDATION_TEST_WEBAPP = 'web-test'
     $output = & pwsh -NoProfile -File $harness 2>&1
@@ -114,9 +124,21 @@ Describe 'Function validation result correlation' {
     $result = @($output | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
     $result.ValidationPassed | Should -BeTrue
     $result.MaesterVersion | Should -BeExactly '2.2.0'
+
+    foreach ($badCase in @(
+      @{ Mode = 'legacy-220-still-300-receipt'; Pattern = 'Legacy Maester 2\.2\.0 validation rejected receipt' }
+      @{ Mode = 'legacy-220-still-300-adapter'; Pattern = 'Maester 3\.0\.0 adapter is still active' }
+      @{ Mode = 'legacy-220-stale-latest';      Pattern = 'not freshly updated' }
+    )) {
+      $env:VALIDATION_TEST_MODE = $badCase.Mode
+      $env:VALIDATION_TEST_WEBAPP = $null
+      $bad = & pwsh -NoProfile -File $harness 2>&1
+      $LASTEXITCODE | Should -Be 1
+      @($bad) -join "`n" | Should -Match $badCase.Pattern
+    }
   }
 
-  It 'performs exactly one archive decode over real loopback HTTP with and without Content-Encoding gzip' {
+  It 'validates raw stored single-gzip HTTP representation over real loopback and rejects double-gzipped or uncompressed payloads even with Content-Encoding gzip' {
     Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/FunctionValidation.Core.psm1') -Force
     $html = '<html><body>loopback-gzip-verified-report</body></html>'
     $plainBytes = [Text.Encoding]::UTF8.GetBytes($html)
@@ -127,6 +149,12 @@ Describe 'Function validation result correlation' {
     try { $gz.Write($plainBytes, 0, $plainBytes.Length) } finally { $gz.Dispose() }
     $gzipBytes = $ms.ToArray()
     $ms.Dispose()
+
+    $ms2 = [IO.MemoryStream]::new()
+    $gz2 = [IO.Compression.GzipStream]::new($ms2, [IO.Compression.CompressionMode]::Compress)
+    try { $gz2.Write($gzipBytes, 0, $gzipBytes.Length) } finally { $gz2.Dispose() }
+    $doubleGzipBytes = $ms2.ToArray()
+    $ms2.Dispose()
 
     # Pick an ephemeral loopback port using TcpListener.
     $tcp = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -139,44 +167,41 @@ Describe 'Function validation result correlation' {
     $listener.Prefixes.Add($prefix)
     $listener.Start()
     try {
-      foreach ($mode in 'with-header', 'raw-gzip') {
+      $cases = @(
+        @{ Name = 'single-with-header'; Payload = $gzipBytes;       AddHeader = $true;  ExpectError = $null }
+        @{ Name = 'single-raw-gzip';    Payload = $gzipBytes;       AddHeader = $false; ExpectError = $null }
+        @{ Name = 'double-with-header'; Payload = $doubleGzipBytes; AddHeader = $true;  ExpectError = '*remained gzip-compressed after a single decode*' }
+        @{ Name = 'plain-with-header';  Payload = $plainBytes;      AddHeader = $true;  ExpectError = '*not gzip-compressed in storage*' }
+      )
+      foreach ($case in $cases) {
         $ctxTask = $listener.GetContextAsync()
-        $url = "$prefix$mode"
+        $url = "$prefix$($case.Name)"
+        $modulePath = Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/FunctionValidation.Core.psm1'
         $clientJob = Start-ThreadJob -ScriptBlock {
-          param($u)
-          Invoke-WebRequest -Method GET -Uri $u -UseBasicParsing -ErrorAction Stop
-        } -ArgumentList $url
-        if (-not $ctxTask.Wait(5000)) { throw "Loopback listener timed out waiting for $mode request." }
+          param($u, $m)
+          Import-Module $m -Force
+          Invoke-RawHttpGet -Uri $u
+        } -ArgumentList $url, $modulePath
+        if (-not $ctxTask.Wait(5000)) { throw "Loopback listener timed out waiting for $($case.Name) request." }
         $ctx = $ctxTask.Result
         $ctx.Response.StatusCode = 200
         $ctx.Response.ContentType = 'application/gzip'
-        if ($mode -eq 'with-header') {
+        if ($case.AddHeader) {
           $ctx.Response.AddHeader('Content-Encoding', 'gzip')
         }
-        $ctx.Response.ContentLength64 = $gzipBytes.Length
-        $ctx.Response.OutputStream.Write($gzipBytes, 0, $gzipBytes.Length)
+        $ctx.Response.ContentLength64 = $case.Payload.Length
+        $ctx.Response.OutputStream.Write($case.Payload, 0, $case.Payload.Length)
         $ctx.Response.OutputStream.Close()
 
-        $resp = Receive-Job -Job $clientJob -Wait -AutoRemoveJob
-        $stream = [IO.MemoryStream]::new()
-        try {
-          if ($resp.RawContentStream.CanSeek) { $resp.RawContentStream.Position = 0 }
-          $resp.RawContentStream.CopyTo($stream)
-          $respBytes = $stream.ToArray()
+        $rawResp = Receive-Job -Job $clientJob -Wait -AutoRemoveJob
+        if ($case.ExpectError) {
+          { Resolve-MaesterArchiveBytes -Bytes $rawResp.Bytes -RequireGzipStored } | Should -Throw $case.ExpectError
         }
-        finally { $stream.Dispose() }
-
-        $decodedBytes = Resolve-MaesterArchiveBytes -Bytes $respBytes
-        (Get-BytesSha256Hex -Bytes $decodedBytes) | Should -BeExactly $expectedHash
+        else {
+          $decodedBytes = Resolve-MaesterArchiveBytes -Bytes $rawResp.Bytes -RequireGzipStored
+          (Get-BytesSha256Hex -Bytes $decodedBytes) | Should -BeExactly $expectedHash
+        }
       }
-
-      # Double-gzipped payload must be rejected (exactly one decode).
-      $ms2 = [IO.MemoryStream]::new()
-      $gz2 = [IO.Compression.GzipStream]::new($ms2, [IO.Compression.CompressionMode]::Compress)
-      try { $gz2.Write($gzipBytes, 0, $gzipBytes.Length) } finally { $gz2.Dispose() }
-      $doubleGzipBytes = $ms2.ToArray()
-      $ms2.Dispose()
-      { Resolve-MaesterArchiveBytes -Bytes $doubleGzipBytes } | Should -Throw '*remained gzip-compressed after a single decode*'
     }
     finally {
       $listener.Stop()

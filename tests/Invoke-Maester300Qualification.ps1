@@ -69,6 +69,8 @@ try {
         'MailSuppressedOnLatestFailure'
         'MailSuppressedOnWebAppFailure'
         'WebAppUnauthenticated'
+        'WebAppExcludedPath'
+        'WebAppWrongGroup'
         'IncompleteWebAppConfig'
         'MissingStorageAccount'
         'ExchangeConnectFailure'

@@ -172,6 +172,84 @@ function Compress-GzipFile {
   }
 }
 
+function Assert-RuntimeWebAppPrivateAuth {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory = $true)][string]$AppName,
+    [Parameter(Mandatory = $true)][string]$AppResourceGroupName,
+    [Parameter(Mandatory = $true)][string]$ArmToken,
+    [string]$ExpectedSecurityGroupId
+  )
+
+  $subscriptionId = $null
+  $azCtx = Get-AzContext -ErrorAction SilentlyContinue
+  if ($azCtx -and $azCtx.PSObject.Properties['Subscription'] -and $azCtx.Subscription -and $azCtx.Subscription.Id) {
+    $subscriptionId = [string]$azCtx.Subscription.Id
+  }
+  if ([string]::IsNullOrWhiteSpace($subscriptionId) -and -not [string]::IsNullOrWhiteSpace($env:AZURE_SUBSCRIPTION_ID)) {
+    $subscriptionId = $env:AZURE_SUBSCRIPTION_ID.Trim()
+  }
+  if ([string]::IsNullOrWhiteSpace($subscriptionId) -and -not [string]::IsNullOrWhiteSpace($env:WEBSITE_OWNER_NAME) -and $env:WEBSITE_OWNER_NAME.Contains('+')) {
+    $subscriptionId = $env:WEBSITE_OWNER_NAME.Split('+', 2)[0]
+  }
+  if ([string]::IsNullOrWhiteSpace($subscriptionId)) {
+    throw "Cannot verify private Easy Auth on Web App '$AppName': subscription ID could not be resolved."
+  }
+
+  $authUri = "https://management.azure.com/subscriptions/$subscriptionId/resourceGroups/$AppResourceGroupName/providers/Microsoft.Web/sites/$AppName/config/authsettingsV2?api-version=2023-12-01"
+  $authConfig = Invoke-RestMethod -Method Get -Uri $authUri -Headers @{ 'Authorization' = "Bearer $ArmToken" } -ErrorAction Stop
+  $props = if ($null -ne $authConfig -and $authConfig.PSObject.Properties['properties']) { $authConfig.properties } else { $null }
+  $platformEnabled = ($null -ne $props -and $props.PSObject.Properties['platform'] -and $props.platform -and $props.platform.enabled -eq $true)
+  $gv = if ($null -ne $props -and $props.PSObject.Properties['globalValidation']) { $props.globalValidation } else { $null }
+  $requireAuth = ($null -ne $gv -and $gv.PSObject.Properties['requireAuthentication'] -and $gv.requireAuthentication -eq $true)
+  $unauthAction = if ($null -ne $gv -and $gv.PSObject.Properties['unauthenticatedClientAction'] -and $gv.unauthenticatedClientAction) {
+    [string]$gv.unauthenticatedClientAction
+  }
+  else { '' }
+  $validUnauthAction = ($unauthAction -cin @('RedirectToLoginPage', 'Return401', 'Return403'))
+  $excludedPaths = @()
+  if ($null -ne $gv -and $gv.PSObject.Properties['excludedPaths'] -and $null -ne $gv.excludedPaths) {
+    $excludedPaths = @($gv.excludedPaths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+  }
+  if ($excludedPaths.Count -gt 0) {
+    throw "Refusing to publish report to Web App '$AppName': Easy Auth excludedPaths ($($excludedPaths -join ', ')) can expose report routes."
+  }
+
+  $requireHttps = ($null -ne $props -and $props.PSObject.Properties['httpSettings'] -and $props.httpSettings -and $props.httpSettings.requireHttps -eq $true)
+  $aad = if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders -and $props.identityProviders.PSObject.Properties['azureActiveDirectory']) {
+    $props.identityProviders.azureActiveDirectory
+  }
+  else { $null }
+  $aadEnabled = ($null -ne $aad -and $aad.PSObject.Properties['enabled'] -and $aad.enabled -eq $true)
+  $allowedPrincipals = $null
+  if ($null -ne $aad -and
+      $aad.PSObject.Properties['validation'] -and $aad.validation -and
+      $aad.validation.PSObject.Properties['defaultAuthorizationPolicy'] -and $aad.validation.defaultAuthorizationPolicy -and
+      $aad.validation.defaultAuthorizationPolicy.PSObject.Properties['allowedPrincipals']) {
+    $allowedPrincipals = $aad.validation.defaultAuthorizationPolicy.allowedPrincipals
+  }
+  $allowedGroups = @()
+  if ($null -ne $allowedPrincipals -and $allowedPrincipals.PSObject.Properties['groups'] -and $null -ne $allowedPrincipals.groups) {
+    $allowedGroups = @($allowedPrincipals.groups | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
+  }
+  $allowedIdentities = @()
+  if ($null -ne $allowedPrincipals -and $allowedPrincipals.PSObject.Properties['identities'] -and $null -ne $allowedPrincipals.identities) {
+    $allowedIdentities = @($allowedPrincipals.identities | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+  }
+  if ($allowedIdentities.Count -gt 0) {
+    throw "Refusing to publish report to Web App '$AppName': Easy Auth allows unexpected non-group identities."
+  }
+  if (-not ($platformEnabled -and $requireAuth -and $validUnauthAction -and $requireHttps -and $aadEnabled -and $allowedGroups.Count -ge 1)) {
+    throw "Refusing to publish report to Web App '$AppName': private Easy Auth with Entra ID security group protection is not active."
+  }
+  if (-not [string]::IsNullOrWhiteSpace($ExpectedSecurityGroupId)) {
+    $expectedGroup = $ExpectedSecurityGroupId.Trim()
+    if ($allowedGroups.Count -ne 1 -or -not [StringComparer]::OrdinalIgnoreCase.Equals($allowedGroups[0], $expectedGroup)) {
+      throw "Refusing to publish report to Web App '$AppName': Easy Auth allowed groups ($($allowedGroups -join ', ')) did not match expected security group '$expectedGroup'."
+    }
+  }
+}
+
 function Publish-WebAppContent {
   [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
@@ -179,49 +257,14 @@ function Publish-WebAppContent {
     [Parameter(Mandatory = $true)][string]$AppResourceGroupName,
     [Parameter(Mandatory = $true, ParameterSetName = 'File')][string]$SourcePath,
     [Parameter(Mandatory = $true, ParameterSetName = 'Bytes')][byte[]]$SourceBytes,
-    [switch]$VerifyPrivateAuth
+    [switch]$VerifyPrivateAuth,
+    [string]$ExpectedSecurityGroupId
   )
 
   $armToken = Get-PlainToken -ResourceUrl 'https://management.azure.com/'
 
   if ($VerifyPrivateAuth) {
-    $subscriptionId = $null
-    $azCtx = Get-AzContext -ErrorAction SilentlyContinue
-    if ($azCtx -and $azCtx.PSObject.Properties['Subscription'] -and $azCtx.Subscription -and $azCtx.Subscription.Id) {
-      $subscriptionId = [string]$azCtx.Subscription.Id
-    }
-    if ([string]::IsNullOrWhiteSpace($subscriptionId) -and -not [string]::IsNullOrWhiteSpace($env:AZURE_SUBSCRIPTION_ID)) {
-      $subscriptionId = $env:AZURE_SUBSCRIPTION_ID.Trim()
-    }
-    if ([string]::IsNullOrWhiteSpace($subscriptionId) -and -not [string]::IsNullOrWhiteSpace($env:WEBSITE_OWNER_NAME) -and $env:WEBSITE_OWNER_NAME.Contains('+')) {
-      $subscriptionId = $env:WEBSITE_OWNER_NAME.Split('+', 2)[0]
-    }
-    if ([string]::IsNullOrWhiteSpace($subscriptionId)) {
-      throw "Cannot verify private Easy Auth on Web App '$AppName': subscription ID could not be resolved."
-    }
-
-    $authUri = "https://management.azure.com/subscriptions/$subscriptionId/resourceGroups/$AppResourceGroupName/providers/Microsoft.Web/sites/$AppName/config/authsettingsV2?api-version=2023-12-01"
-    $authConfig = Invoke-RestMethod -Method Get -Uri $authUri -Headers @{ 'Authorization' = "Bearer $armToken" } -ErrorAction Stop
-    $props = if ($null -ne $authConfig -and $authConfig.PSObject.Properties['properties']) { $authConfig.properties } else { $null }
-    $platformEnabled = ($null -ne $props -and $props.PSObject.Properties['platform'] -and $props.platform -and $props.platform.enabled -eq $true)
-    $requireAuth = ($null -ne $props -and $props.PSObject.Properties['globalValidation'] -and $props.globalValidation -and $props.globalValidation.requireAuthentication -eq $true)
-    $requireHttps = ($null -ne $props -and $props.PSObject.Properties['httpSettings'] -and $props.httpSettings -and $props.httpSettings.requireHttps -eq $true)
-    $aad = if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders -and $props.identityProviders.PSObject.Properties['azureActiveDirectory']) {
-      $props.identityProviders.azureActiveDirectory
-    }
-    else { $null }
-    $aadEnabled = ($null -ne $aad -and $aad.PSObject.Properties['enabled'] -and $aad.enabled -eq $true)
-    $allowedGroups = @()
-    if ($null -ne $aad -and
-        $aad.PSObject.Properties['validation'] -and $aad.validation -and
-        $aad.validation.PSObject.Properties['defaultAuthorizationPolicy'] -and $aad.validation.defaultAuthorizationPolicy -and
-        $aad.validation.defaultAuthorizationPolicy.PSObject.Properties['allowedPrincipals'] -and $aad.validation.defaultAuthorizationPolicy.allowedPrincipals -and
-        $aad.validation.defaultAuthorizationPolicy.allowedPrincipals.PSObject.Properties['groups']) {
-      $allowedGroups = @($aad.validation.defaultAuthorizationPolicy.allowedPrincipals.groups | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-    }
-    if (-not ($platformEnabled -and $requireAuth -and $requireHttps -and $aadEnabled -and $allowedGroups.Count -ge 1)) {
-      throw "Refusing to publish report to Web App '$AppName': private Easy Auth with Entra ID security group protection is not active."
-    }
+    Assert-RuntimeWebAppPrivateAuth -AppName $AppName -AppResourceGroupName $AppResourceGroupName -ArmToken $armToken -ExpectedSecurityGroupId $ExpectedSecurityGroupId
   }
 
   $kuduHeaders = @{
@@ -292,6 +335,13 @@ $MailSender = $env:MAIL_SENDER
 $MailRecipient = $env:MAIL_RECIPIENT
 $WebAppName = $env:WEB_APP_NAME
 $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
+$ExpectedSecurityGroupId = if (-not [string]::IsNullOrWhiteSpace($env:SECURITY_GROUP_OBJECT_ID)) {
+  $env:SECURITY_GROUP_OBJECT_ID.Trim()
+}
+elseif (-not [string]::IsNullOrWhiteSpace($env:EASY_AUTH_SECURITY_GROUP_OBJECT_ID)) {
+  $env:EASY_AUTH_SECURITY_GROUP_OBJECT_ID.Trim()
+}
+else { '' }
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
@@ -352,6 +402,13 @@ Write-Step 'Core modules imported'
 
 # Ensure context autosave is disabled so process state stays isolated.
 Disable-AzContextAutosave -Scope Process -ErrorAction SilentlyContinue | Out-Null
+
+# Verify optional Web App private Easy Auth BEFORE running assessment or writing archive/latest.
+if ($useMaester300 -and $hasWebAppName) {
+  Write-Step "Pre-checking private Easy Auth on Web App '$WebAppName' before assessment"
+  $preArmToken = Get-PlainToken -ResourceUrl 'https://management.azure.com/'
+  Assert-RuntimeWebAppPrivateAuth -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -ArmToken $preArmToken -ExpectedSecurityGroupId $ExpectedSecurityGroupId
+}
 
 # Control Az context explicitly based on INCLUDE_AZURE so Azure controls only run when enabled.
 if ($includeAzure) {
@@ -658,7 +715,7 @@ if ($hasWebAppName) {
   Write-Step "Publishing report to Web App '$WebAppName'"
   try {
     if ($useMaester300) {
-      Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourceBytes $verifiedReportBytes -VerifyPrivateAuth
+      Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourceBytes $verifiedReportBytes -VerifyPrivateAuth -ExpectedSecurityGroupId $ExpectedSecurityGroupId
     }
     else {
       Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourcePath $outputHtmlPath

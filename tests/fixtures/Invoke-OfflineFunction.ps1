@@ -13,6 +13,7 @@ $env:MAESTER_PACK_POLICY = $null
 $env:MAESTER_PACK_HOME = "$Workspace/packs"
 $env:STORAGE_ACCOUNT_NAME = if ($Scenario -eq 'MissingStorageAccount') { '' } else { 'offlinefixture' }
 $env:AZURE_SUBSCRIPTION_ID = '11111111-1111-4111-8111-111111111111'
+$env:SECURITY_GROUP_OBJECT_ID = '44444444-4444-4444-8444-444444444444'
 $env:WEB_APP_NAME = 'offlinefixture'
 $env:WEB_APP_RESOURCE_GROUP_NAME = if ($Scenario -eq 'IncompleteWebAppConfig') { '' } else { 'offline' }
 $env:INCLUDE_EXCHANGE = if ($Scenario -in 'ExchangeConnectFailure', 'OptionalWorkloadsScoped') { 'true' } else { 'false' }
@@ -95,10 +96,16 @@ function Invoke-FixturePut {
   if ($Method -eq 'Get' -and $target.Host -ceq 'management.azure.com' -and $target.AbsolutePath -like '*/providers/Microsoft.Web/sites/offlinefixture/config/authsettingsV2') {
     if ($Headers.Authorization -cne 'Bearer offline') { throw 'Unexpected ARM authsettingsV2 request.' }
     $isPrivate = ($Scenario -ne 'WebAppUnauthenticated')
+    $excluded = if ($Scenario -eq 'WebAppExcludedPath') { @('/index.html') } else { @() }
+    $groups = if (-not $isPrivate) { @() } elseif ($Scenario -eq 'WebAppWrongGroup') { @('99999999-9999-4999-8999-999999999999') } else { @('44444444-4444-4444-8444-444444444444') }
     return [pscustomobject]@{
       properties = [pscustomobject]@{
         platform          = [pscustomobject]@{ enabled = $isPrivate }
-        globalValidation  = [pscustomobject]@{ requireAuthentication = $isPrivate }
+        globalValidation  = [pscustomobject]@{
+          requireAuthentication       = $isPrivate
+          unauthenticatedClientAction = if ($isPrivate) { 'RedirectToLoginPage' } else { 'AllowAnonymous' }
+          excludedPaths               = $excluded
+        }
         httpSettings      = [pscustomobject]@{ requireHttps = $true }
         identityProviders = [pscustomobject]@{
           azureActiveDirectory = [pscustomobject]@{
@@ -106,7 +113,7 @@ function Invoke-FixturePut {
             validation = [pscustomobject]@{
               defaultAuthorizationPolicy = [pscustomobject]@{
                 allowedPrincipals = [pscustomobject]@{
-                  groups = if ($isPrivate) { @('44444444-4444-4444-8444-444444444444') } else { @() }
+                  groups = $groups
                 }
               }
             }
@@ -396,6 +403,8 @@ $expectedFailure = switch ($Scenario) {
   'MailSuppressedOnLatestFailure'  { 'Synthetic latest upload failure' }
   'MailSuppressedOnWebAppFailure'  { 'Synthetic Web App upload failure' }
   'WebAppUnauthenticated'          { 'private Easy Auth with Entra ID security group protection is not active' }
+  'WebAppExcludedPath'             { 'Easy Auth excludedPaths (/index.html) can expose report routes' }
+  'WebAppWrongGroup'               { 'did not match expected security group' }
   'MailSendFailure'                { 'Synthetic HTTP 403 Forbidden from Graph sendMail' }
   'MailMissingSender'              { 'both MAIL_SENDER and MAIL_RECIPIENT must be configured separately' }
   'MailSameSenderAndRecipient'     { 'MAIL_SENDER must be a dedicated authorized sender mailbox separate from MAIL_RECIPIENT' }
@@ -442,7 +451,7 @@ if ($Scenario -eq 'MailNotification') {
 $expectedPaths = @(
   if (-not $expectedFailure) { '/archive/*', '/latest/latest.html', '/api/vfs/site/wwwroot/index.html' }
   elseif ($Scenario -eq 'MailSuppressedOnArchiveFailure') { '/archive/*' }
-  elseif ($Scenario -in 'UploadFailure', 'MailSuppressedOnLatestFailure', 'WebAppUnauthenticated') { '/archive/*', '/latest/latest.html' }
+  elseif ($Scenario -in 'UploadFailure', 'MailSuppressedOnLatestFailure') { '/archive/*', '/latest/latest.html' }
   elseif ($Scenario -in 'MailSuppressedOnWebAppFailure', 'MailSendFailure') { '/archive/*', '/latest/latest.html', '/api/vfs/site/wwwroot/index.html' }
   if ($Scenario -ne 'TimerTrigger' -and $Scenario -ne 'MissingStorageAccount') { "/validation/$validationId.json" }
 )

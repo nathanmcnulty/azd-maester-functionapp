@@ -202,20 +202,27 @@ Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_NAM
 Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_MI_PRINCIPAL_ID' -Value $principalId
 
 # ──────────────────────────────────────────────
-# Graph API permissions (pre-write consent gate)
+# Hosted mail-setting check + Graph consent gate (pre-write)
 # ──────────────────────────────────────────────
+
+$hostedAppSettingsPath = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName/providers/Microsoft.Web/sites/$functionAppName/config/appsettings/list?api-version=2023-12-01"
+$hostedAppSettingsResp = Invoke-RestMethod -Method POST -Uri "https://management.azure.com$hostedAppSettingsPath" -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
+$hostedProps = if ($null -ne $hostedAppSettingsResp -and $hostedAppSettingsResp.PSObject.Properties['properties']) { $hostedAppSettingsResp.properties } else { $null }
+$hostedMailRecipient = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['MAIL_RECIPIENT'] -and $hostedProps.MAIL_RECIPIENT) { ([string]$hostedProps.MAIL_RECIPIENT).Trim() } else { '' }
+$hostedMailSender = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['MAIL_SENDER'] -and $hostedProps.MAIL_SENDER) { ([string]$hostedProps.MAIL_SENDER).Trim() } else { '' }
 
 $mailSenderForGraph = if ($MailSender) { $MailSender.Trim() } else { '' }
 $mailRecipientForGraph = if ($env:MAIL_RECIPIENT) { $env:MAIL_RECIPIENT.Trim() } else { '' }
-$hasMailSender = -not [string]::IsNullOrWhiteSpace($mailSenderForGraph)
-$hasMailRecipient = -not [string]::IsNullOrWhiteSpace($mailRecipientForGraph)
-if ($hasMailSender -xor $hasMailRecipient) {
-  throw 'consent.mailSenderSeparationRequired: Both MAIL_SENDER and MAIL_RECIPIENT must be configured separately before enabling mail notifications.'
+if (-not [string]::IsNullOrWhiteSpace($mailSenderForGraph) -or
+    -not [string]::IsNullOrWhiteSpace($mailRecipientForGraph) -or
+    -not [string]::IsNullOrWhiteSpace($hostedMailSender) -or
+    -not [string]::IsNullOrWhiteSpace($hostedMailRecipient)) {
+  throw ('mail.v3.unsupportedBeforeScopeVerification: Mail-enabled Maester 3.0.0 promotion is blocked because effective ' +
+    'Exchange mailbox scoping and hosted MAIL_SENDER wiring are not verified on this candidate. ' +
+    'Clear MAIL_RECIPIENT and MAIL_SENDER in both operator environment and hosted Function App settings to continue without mail, ' +
+    'or remain on the retained Maester 2.2.0 baseline for mail-enabled deployments.')
 }
-if ($hasMailSender -and $hasMailRecipient -and [StringComparer]::OrdinalIgnoreCase.Equals($mailSenderForGraph, $mailRecipientForGraph)) {
-  throw 'consent.mailSenderSeparationRequired: MAIL_SENDER must be a dedicated authorized sender mailbox separate from MAIL_RECIPIENT.'
-}
-$includeMailSend = ($hasMailSender -and $hasMailRecipient)
+$includeMailSend = $false
 
 $graphSpLookup = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'&`$select=id,appId,appRoles" -TenantId $TenantId
 $graphSpMatches = @($graphSpLookup.value)
@@ -227,13 +234,15 @@ $grantPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principalId -Grap
   -CurrentAssignments $preGrantAssignments -PermissionProfile $PermissionProfile -IncludeMailSend $includeMailSend
 
 Write-Host ("Pre-grant Graph appRoleAssignment IDs for '$functionAppName': " + $(if ($grantPlan.CurrentAssignmentIds.Count) { $grantPlan.CurrentAssignmentIds -join ', ' } else { 'none' }))
-# The #43 tenant-owned setup client is not present on this branch, so HasTenantSetupClient is $false.
-# Any grant-changing path fails closed before any RBAC, Graph, Easy Auth, or code deployment writes.
+# The #43 tenant-owned setup client and Exchange mailbox scope verifier are not present on this branch.
+# Any grant-changing or Mail.Send path fails closed before any RBAC, Graph, Easy Auth, or code deployment writes.
+$hasTenantSetupClient = $false
 $consentDecision = Assert-MaesterConsentGate -GrantPlan $grantPlan `
   -ApproveGraphGrantChanges ([bool]$ApproveGraphGrantChanges) `
   -ApproveMailSendGrant ([bool]$ApproveMailSendGrant) `
   -SkipGraphGrantChanges $isPackageOnly `
-  -HasTenantSetupClient $false `
+  -HasTenantSetupClient $hasTenantSetupClient `
+  -HasVerifiedMailboxScope $false `
   -MailSender $mailSenderForGraph `
   -MailRecipient $mailRecipientForGraph
 Write-Host "Graph consent gate: $($consentDecision.Action) — $($consentDecision.Reason)"
@@ -248,6 +257,14 @@ if ($grantPlan.RequiresGrantChanges) {
     -IncludeMailSend $includeMailSend
 }
 
+# In ordinary (non-package-only) mode, optional workload grant paths (Exchange.ManageAsApp, Teams Reader,
+# Azure RBAC Reader) also require the #43 tenant-owned setup client; fail closed before any writes.
+if (-not $isPackageOnly -and -not $hasTenantSetupClient -and ($IncludeExchange -or $IncludeTeams -or $IncludeAzure)) {
+  throw ('consent.setupClientPrerequisiteRequired: Provisioning optional Exchange, Teams, or Azure workload grants requires the #43 ' +
+    'tenant-owned setup client. For an already-configured managed identity, run ./scripts/Promote-FunctionPackageOnly.ps1 instead. ' +
+    'No grants or code deployment were applied.')
+}
+
 $postGrantAssignments = @(Get-MaesterGraphAppRoleAssignments -PrincipalObjectId $principalId -TenantId $TenantId)
 $deltaCheck = Assert-MaesterGraphGrantDelta -GrantPlan $grantPlan `
   -PreGrantAssignments $preGrantAssignments `
@@ -255,7 +272,7 @@ $deltaCheck = Assert-MaesterGraphGrantDelta -GrantPlan $grantPlan `
   -ApprovedAddedRoles $approvedAddedRoles
 $postGrantAssignmentIds = @($postGrantAssignments | Where-Object { $_ -and $_.PSObject.Properties['id'] -and $_.id } | ForEach-Object { [string]$_.id } | Sort-Object -Unique)
 Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'GRAPH_APPROLE_ASSIGNMENT_IDS' -Values $postGrantAssignmentIds
-Write-Host ("Verified Graph appRoleAssignment IDs for '$functionAppName' (pre=$($deltaCheck.PreCount), post=$($deltaCheck.PostCount), added=$($deltaCheck.AddedRoleIds.Count)): " + $(if ($postGrantAssignmentIds.Count) { $postGrantAssignmentIds -join ', ' } else { 'none' }))
+Write-Host ("Verified Graph appRoleAssignment IDs for '$functionAppName' (pre=$($deltaCheck.PreCount), post=$($deltaCheck.PostCount), added=$($deltaCheck.AddedIdentities.Count)): " + $(if ($postGrantAssignmentIds.Count) { $postGrantAssignmentIds -join ', ' } else { 'none' }))
 Write-Host "Function App '$functionAppName' managed identity is configured for Maester Graph permissions."
 
 if (-not $isPackageOnly) {
@@ -491,16 +508,21 @@ if ($IncludeAzure -and $azureSetupStatus -eq 'pending') {
   $azureSetupStatus = if ($succeededScopes -gt 0) { 'configured' } else { 'skipped' }
 }
 
-Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_EXCHANGE_STATUS' -Value $exchangeSetupStatus
-Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_TEAMS_STATUS' -Value $teamsSetupStatus
-Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_AZURE_STATUS' -Value $azureSetupStatus
+if (-not $isPackageOnly) {
+  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_EXCHANGE_STATUS' -Value $exchangeSetupStatus
+  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_TEAMS_STATUS' -Value $teamsSetupStatus
+  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_AZURE_STATUS' -Value $azureSetupStatus
 
-Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'EXO_APPROLE_ASSIGNMENT_IDS' -Values @($exoAppRoleAssignmentIds)
-Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'TEAMS_READER_ROLE_ASSIGNMENT_IDS' -Values @($teamsRoleAssignmentIds)
-Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'AZURE_ROLE_ASSIGNMENT_IDS' -Values @($azureRoleAssignmentIds)
+  Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'EXO_APPROLE_ASSIGNMENT_IDS' -Values @($exoAppRoleAssignmentIds)
+  Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'TEAMS_READER_ROLE_ASSIGNMENT_IDS' -Values @($teamsRoleAssignmentIds)
+  Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'AZURE_ROLE_ASSIGNMENT_IDS' -Values @($azureRoleAssignmentIds)
 
-if ($exoServicePrincipalDisplayName) {
-  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'EXO_SERVICE_PRINCIPAL_DISPLAY_NAME' -Value $exoServicePrincipalDisplayName
+  if ($exoServicePrincipalDisplayName) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'EXO_SERVICE_PRINCIPAL_DISPLAY_NAME' -Value $exoServicePrincipalDisplayName
+  }
+}
+else {
+  Write-Host 'Package-only mode active: preserving existing Exchange, Teams, and Azure cleanup ownership records in azd environment.'
 }
 
 # ──────────────────────────────────────────────
@@ -512,7 +534,7 @@ if ($webApp) {
   $authPath = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName/providers/Microsoft.Web/sites/$webAppName/config/authsettingsV2?api-version=2023-12-01"
   if ($isPackageOnly) {
     $existingAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
-    Assert-WebAppPrivateAuth -AuthSettings $existingAuth -WebAppName $webAppName | Out-Null
+    Assert-WebAppPrivateAuth -AuthSettings $existingAuth -WebAppName $webAppName -ExpectedSecurityGroupId $SecurityGroupObjectId | Out-Null
     Write-Host "Package-only mode: verified existing private Easy Auth with Entra ID security group protection on Web App '$webAppName'."
   }
   else {
@@ -724,7 +746,7 @@ if ($webApp) {
 
   Invoke-RestMethod -Method PUT -Uri "https://management.azure.com$authPath" -Headers $armHeaders -Body $authPayload -ContentType 'application/json' | Out-Null
   $verifiedAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
-  Assert-WebAppPrivateAuth -AuthSettings $verifiedAuth -WebAppName $webAppName | Out-Null
+  Assert-WebAppPrivateAuth -AuthSettings $verifiedAuth -WebAppName $webAppName -ExpectedSecurityGroupId $SecurityGroupObjectId | Out-Null
 
   Write-Host "Configured and verified private Easy Auth for Web App '$webAppName'."
   Write-Host "Easy Auth Entra app display name: $easyAuthDisplayName"

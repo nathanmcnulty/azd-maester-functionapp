@@ -224,15 +224,17 @@ $script:captured | ConvertTo-Json -Depth 5 -Compress
     (Assert-MaesterConsentGate -GrantPlan $zeroDeltaPlan -ApproveGraphGrantChanges $false -SkipGraphGrantChanges $true).Action |
       Should -BeExactly 'NoGrantChangesRequired'
 
-    # Existing broad Mail.Send grant MUST NOT pass without explicit mailbox-scope review.
+    # Existing broad Mail.Send grant MUST fail closed without verified mailbox scope (even if ApproveMailSendGrant=$true).
     $existingWithMail = @($existingAll + @([pscustomobject]@{ id = 'assign-Mail.Send'; principalId = $principal; resourceId = $graphSp.id; appRoleId = 'role-Mail.Send' }))
     $existingMailPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principal -GraphServicePrincipal $graphSp `
       -CurrentAssignments $existingWithMail -PermissionProfile 'Minimal' -IncludeMailSend $false
     $existingMailPlan.RequiresGrantChanges | Should -BeFalse
     $existingMailPlan.HasExistingMailSend | Should -BeTrue
-    { Assert-MaesterConsentGate -GrantPlan $existingMailPlan -ApproveMailSendGrant $false -SkipGraphGrantChanges $true } |
+    { Assert-MaesterConsentGate -GrantPlan $existingMailPlan -ApproveMailSendGrant $true -SkipGraphGrantChanges $true -HasVerifiedMailboxScope $false } |
+      Should -Throw '*consent.mailSendBlockedUntilScopeVerified*'
+    { Assert-MaesterConsentGate -GrantPlan $existingMailPlan -ApproveMailSendGrant $false -SkipGraphGrantChanges $true -HasVerifiedMailboxScope $true } |
       Should -Throw '*consent.mailSendScopeApprovalRequired*'
-    (Assert-MaesterConsentGate -GrantPlan $existingMailPlan -ApproveMailSendGrant $true -SkipGraphGrantChanges $true).Action |
+    (Assert-MaesterConsentGate -GrantPlan $existingMailPlan -ApproveMailSendGrant $true -SkipGraphGrantChanges $true -HasVerifiedMailboxScope $true).Action |
       Should -BeExactly 'NoGrantChangesRequired'
 
     # Missing grants MUST NOT bypass #43 via -ApproveGraphGrantChanges when HasTenantSetupClient is $false.
@@ -241,23 +243,55 @@ $script:captured | ConvertTo-Json -Depth 5 -Compress
     $mailDeltaPlan.RequiresGrantChanges | Should -BeTrue
     $mailDeltaPlan.MissingRoles | Should -Contain 'Mail.Send'
 
-    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $false } |
+    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -HasVerifiedMailboxScope $false } |
+      Should -Throw '*consent.mailSendBlockedUntilScopeVerified*'
+    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $false -HasVerifiedMailboxScope $true } |
       Should -Throw '*consent.mailSendScopeApprovalRequired*'
-    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -MailSender 'secops@contoso.example' -MailRecipient 'secops@contoso.example' } |
+    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -HasVerifiedMailboxScope $true -MailSender 'secops@contoso.example' -MailRecipient 'secops@contoso.example' } |
       Should -Throw '*consent.mailSenderSeparationRequired*'
-    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example' -HasTenantSetupClient $false } |
+    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -HasVerifiedMailboxScope $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example' -HasTenantSetupClient $false } |
       Should -Throw '*consent.setupClientPrerequisiteRequired*'
-    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -SkipGraphGrantChanges $true -ApproveMailSendGrant $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example' } |
+    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -SkipGraphGrantChanges $true -ApproveMailSendGrant $true -HasVerifiedMailboxScope $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example' } |
       Should -Throw '*consent.grantChangesRequiredWhileSkipped*'
-    (Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -HasTenantSetupClient $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example').Action |
+    (Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -HasVerifiedMailboxScope $true -HasTenantSetupClient $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example').Action |
       Should -BeExactly 'ApplyApprovedGrantChanges'
 
-    # Complete post-grant delta verification.
+    # Complete post-grant delta verification (including assignment ID replacement and out-of-band non-Graph grants).
     (Assert-MaesterGraphGrantDelta -GrantPlan $zeroDeltaPlan -PreGrantAssignments $existingAll -PostGrantAssignments $existingAll -ApprovedAddedRoles @()).Verified | Should -BeTrue
     { Assert-MaesterGraphGrantDelta -GrantPlan $zeroDeltaPlan -PreGrantAssignments $existingAll -PostGrantAssignments $existingWithMail -ApprovedAddedRoles @() } |
       Should -Throw '*consent.unexpectedGrantDelta*'
     { Assert-MaesterGraphGrantDelta -GrantPlan $zeroDeltaPlan -PreGrantAssignments $existingAll -PostGrantAssignments @($existingAll[0..6]) -ApprovedAddedRoles @() } |
       Should -Throw '*consent.unexpectedGrantRemoval*'
+    $replacedId = @($existingAll[0..6] + @([pscustomobject]@{ id = 'replaced-assign-id'; principalId = $principal; resourceId = $graphSp.id; appRoleId = $existingAll[7].appRoleId }))
+    { Assert-MaesterGraphGrantDelta -GrantPlan $zeroDeltaPlan -PreGrantAssignments $existingAll -PostGrantAssignments $replacedId -ApprovedAddedRoles @() } |
+      Should -Throw '*consent.unexpectedGrantRemoval*'
+    $addedExo = @($existingAll + @([pscustomobject]@{ id = 'assign-exo'; principalId = $principal; resourceId = '00000002-0000-0ff1-ce00-000000000000'; appRoleId = 'dc50a0fb-09a3-484d-be87-e023b12c6440' }))
+    { Assert-MaesterGraphGrantDelta -GrantPlan $zeroDeltaPlan -PreGrantAssignments $existingAll -PostGrantAssignments $addedExo -ApprovedAddedRoles @() } |
+      Should -Throw '*consent.unexpectedGrantDelta*'
+  }
+
+  It 'blocks mail-enabled 3.0.0 promotion and PACKAGE_ONLY through Run-AzdPreProvision.ps1 before Bicep provisioning' {
+    $preProv = Join-Path $script:repoRoot 'scripts/Run-AzdPreProvision.ps1'
+    try {
+      $env:MAIL_RECIPIENT = 'secops@contoso.example'
+      $env:MAIL_SENDER = ''
+      $env:PACKAGE_ONLY = ''
+      $env:SKIP_GRAPH_GRANT_CHANGES = ''
+      { & $preProv } | Should -Throw '*mail.v3.unsupportedBeforeScopeVerification*'
+
+      $env:MAIL_RECIPIENT = ''
+      $env:MAIL_SENDER = 'sender@contoso.example'
+      { & $preProv } | Should -Throw '*mail.v3.unsupportedBeforeScopeVerification*'
+
+      $env:MAIL_SENDER = ''
+      $env:PACKAGE_ONLY = 'true'
+      { & $preProv } | Should -Throw '*consent.packageOnlyMustBypassProvisioning*'
+    }
+    finally {
+      foreach ($v in 'MAIL_RECIPIENT', 'MAIL_SENDER', 'PACKAGE_ONLY', 'SKIP_GRAPH_GRANT_CHANGES') {
+        [Environment]::SetEnvironmentVariable($v, $null, 'Process')
+      }
+    }
   }
 
   It 'returns a single strict-mode PassThru object and retains previous ZIP instead of deleting it' {
@@ -305,6 +339,28 @@ if ($result -is [array]) { throw "Deploy-FunctionCode.ps1 polluted success strea
     $json.PreviousPackageSha256 | Should -BeExactly $oldHash
     (Test-Path -LiteralPath $json.PreviousPackagePath -PathType Leaf) | Should -BeTrue
     (Get-FileHash -LiteralPath $json.PreviousPackagePath -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $oldHash
+
+    # Failed config-zip MUST preserve the last known-good retained ZIP untouched without rotating it.
+    $failDir = Join-Path $TestDrive 'retain-fail-test'
+    New-Item -ItemType Directory -Path $failDir | Out-Null
+    $failRetainZip = Join-Path $failDir 'dev-function-package.zip'
+    Set-Content -LiteralPath $failRetainZip -Value 'last-good-2.2.0-bytes' -NoNewline
+    $lastGoodHash = (Get-FileHash -LiteralPath $failRetainZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $failHarness = @'
+param([string]$DeployScript, [string]$RetainPath)
+function Start-Sleep { param($Seconds) }
+function az { $global:LASTEXITCODE = 1; Write-Output 'synthetic config-zip failure' }
+& $DeployScript -SubscriptionId '11111111-1111-4111-8111-111111111111' `
+  -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' `
+  -RetainPackagePath $RetainPath -PassThru
+'@
+    $failHarnessPath = Join-Path $TestDrive 'wrapper-fail-harness.ps1'
+    Set-Content -LiteralPath $failHarnessPath -Value $failHarness
+    $failOut = & pwsh -NoProfile -File $failHarnessPath -DeployScript (Join-Path $stubDir 'Deploy-FunctionCode.ps1') -RetainPath $failRetainZip 2>&1
+    $LASTEXITCODE | Should -Be 1
+    (Get-FileHash -LiteralPath $failRetainZip -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $lastGoodHash
+    @(Get-ChildItem -LiteralPath $failDir -Filter '*.prev-*.zip').Count | Should -Be 0
+    @(Get-ChildItem -LiteralPath $failDir -Filter '*.build-*.zip').Count | Should -Be 0
   }
 
   It 'configures/verifies private Easy Auth before Deploy-FunctionCode.ps1 and uses exact principalId for Exchange RBAC' {
@@ -315,21 +371,34 @@ if ($result -is [array]) { throw "Deploy-FunctionCode.ps1 polluted success strea
     $deployIndex | Should -BeGreaterThan $easyAuthIndex
     $setupSource | Should -Match "New-ManagementRoleAssignment -Role 'View-Only Configuration' -App \`$principalId"
     $setupSource | Should -Not -Match "New-ManagementRoleAssignment.*-App \`$miSp\.displayName"
-    $setupSource | Should -Match 'HasTenantSetupClient \$false'
+    $setupSource | Should -Match '\$hasTenantSetupClient = \$false'
+    $setupSource | Should -Match '-HasTenantSetupClient \$hasTenantSetupClient'
+    $setupSource | Should -Match '-HasVerifiedMailboxScope \$false'
     $setupSource | Should -Match 'Assert-MaesterGraphGrantDelta'
   }
 
-  It 'executes Setup-PostDeploy.ps1 -PackageOnly with zero RBAC/Graph/EasyAuth writes and preserves existing deployment on missing grants' {
+  It 'executes Promote-FunctionPackageOnly.ps1 with zero RBAC/Graph/EasyAuth writes, preserves cleanup ownership journals, and blocks hosted mail or missing grants' {
     $sandbox = Join-Path $TestDrive 'setup-package-only'
     New-Item -ItemType Directory -Path (Join-Path $sandbox 'scripts/vendor/Azd.MaesterHooks') -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/Promote-FunctionPackageOnly.ps1') -Destination (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1')
     Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/Setup-PostDeploy.ps1') -Destination (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1')
     Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/FunctionConsentGate.psm1') -Destination (Join-Path $sandbox 'scripts/FunctionConsentGate.psm1')
     Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/FunctionValidation.Core.psm1') -Destination (Join-Path $sandbox 'scripts/FunctionValidation.Core.psm1')
     @'
 function Get-AzCliSubscriptionContext { param($SubscriptionId, $TenantId) return @{ tenantId = '22222222-2222-4222-8222-222222222222' } }
 function ConvertTo-BoolOrDefault { param($Value, $Default) if ([string]::IsNullOrWhiteSpace($Value)) { return $Default }; return ($Value.Trim().ToLower() -eq 'true') }
-function Set-MaesterAzdEnvValue { param($EnvironmentName, $Name, $Value) }
-function Set-MaesterAzdEnvJsonArray { param($EnvironmentName, $Name, $Values) }
+function Set-MaesterAzdEnvValue {
+  param($EnvironmentName, $Name, $Value)
+  if ($Name -in @('SETUP_EXCHANGE_STATUS', 'SETUP_TEAMS_STATUS', 'SETUP_AZURE_STATUS', 'EXO_SERVICE_PRINCIPAL_DISPLAY_NAME')) {
+    throw "FORBIDDEN_JOURNAL_OVERWRITE:$Name"
+  }
+}
+function Set-MaesterAzdEnvJsonArray {
+  param($EnvironmentName, $Name, $Values)
+  if ($Name -in @('EXO_APPROLE_ASSIGNMENT_IDS', 'TEAMS_READER_ROLE_ASSIGNMENT_IDS', 'AZURE_ROLE_ASSIGNMENT_IDS')) {
+    throw "FORBIDDEN_JOURNAL_OVERWRITE:$Name"
+  }
+}
 function Invoke-GraphRestRequest {
   param($Method, $Uri, $TenantId, $Body, $ContentType)
   if ($Method -ne 'GET') { throw "FORBIDDEN_GRAPH_WRITE:$Method $Uri" }
@@ -392,18 +461,22 @@ return [pscustomobject]@{
 '@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/Deploy-FunctionCode.ps1')
 
     $driver = @'
-param([string]$SetupScript)
+param([string]$PromoteScript)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 function az { $global:LASTEXITCODE = 0; return 'arm-token' }
 function Invoke-RestMethod {
   param($Method, $Uri, $Headers, $Body, $ContentType, $ErrorAction)
+  if ($Method -eq 'POST' -and $Uri -like '*config/appsettings/list*') {
+    $mailRecip = if ($env:SETUP_TEST_HOSTED_MAIL -eq '1') { 'secops@contoso.example' } else { '' }
+    return [pscustomobject]@{ properties = [pscustomobject]@{ MAIL_RECIPIENT = $mailRecip; MAIL_SENDER = '' } }
+  }
   if ($Method -ne 'GET') { throw "FORBIDDEN_ARM_WRITE:$Method $Uri" }
   if ($Uri -like '*config/authsettingsV2*') {
     return [pscustomobject]@{
       properties = [pscustomobject]@{
         platform = [pscustomobject]@{ enabled = $true }
-        globalValidation = [pscustomobject]@{ requireAuthentication = $true }
+        globalValidation = [pscustomobject]@{ requireAuthentication = $true; unauthenticatedClientAction = 'RedirectToLoginPage'; excludedPaths = @() }
         httpSettings = [pscustomobject]@{ requireHttps = $true }
         identityProviders = [pscustomobject]@{
           azureActiveDirectory = [pscustomobject]@{
@@ -420,31 +493,47 @@ function Invoke-RestMethod {
   }
   throw "UNEXPECTED_ARM_GET:$Uri"
 }
-& $SetupScript -SubscriptionId '11111111-1111-4111-8111-111111111111' -EnvironmentName 'dev' `
-  -ResourceGroupName 'rg-test' -PermissionProfile 'Minimal' -IncludeExchange -IncludeTeams -IncludeAzure -PackageOnly
+& $PromoteScript -SubscriptionId '11111111-1111-4111-8111-111111111111' -EnvironmentName 'dev' `
+  -ResourceGroupName 'rg-test' -SecurityGroupObjectId '55555555-5555-4555-8555-555555555555' `
+  -PermissionProfile 'Minimal' -IncludeExchange -IncludeTeams -IncludeAzure
 '@
     $driverPath = Join-Path $sandbox 'driver.ps1'
     Set-Content -LiteralPath $driverPath -Value $driver
 
-    # Case 1: Already-approved identity -> succeeds with zero RBAC/Graph/EasyAuth writes and deploys package.
-    $markerOk = Join-Path $sandbox 'deployed-ok'
-    $env:SETUP_TEST_DEPLOY_MARKER = $markerOk
-    $env:SETUP_TEST_MISSING_GRANT = '0'
-    $okOut = & pwsh -NoProfile -File $driverPath -SetupScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') 2>&1
-    $LASTEXITCODE | Should -Be 0 -Because (@($okOut) -join "`n")
-    (Test-Path -LiteralPath $markerOk) | Should -BeTrue
+    try {
+      # Case 1: Already-approved identity -> succeeds with zero RBAC/Graph/EasyAuth writes, preserves cleanup journals, and deploys package.
+      $markerOk = Join-Path $sandbox 'deployed-ok'
+      $env:SETUP_TEST_DEPLOY_MARKER = $markerOk
+      $env:SETUP_TEST_MISSING_GRANT = '0'
+      $env:SETUP_TEST_HOSTED_MAIL = '0'
+      $okOut = & pwsh -NoProfile -File $driverPath -PromoteScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $LASTEXITCODE | Should -Be 0 -Because (@($okOut) -join "`n")
+      (Test-Path -LiteralPath $markerOk) | Should -BeTrue
 
-    # Case 2: Missing Graph grant -> fails closed before ANY write or code deployment (preserves existing deployment).
-    $markerBlocked = Join-Path $sandbox 'deployed-blocked'
-    $env:SETUP_TEST_DEPLOY_MARKER = $markerBlocked
-    $env:SETUP_TEST_MISSING_GRANT = '1'
-    $badOut = & pwsh -NoProfile -File $driverPath -SetupScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') 2>&1
-    $LASTEXITCODE | Should -Be 1
-    (@($badOut) -join "`n") | Should -Match 'consent\.grantChangesRequiredWhileSkipped'
-    (Test-Path -LiteralPath $markerBlocked) | Should -BeFalse
+      # Case 2: Hosted MAIL_RECIPIENT present -> fails closed before ANY write or code deployment.
+      $markerMail = Join-Path $sandbox 'deployed-mail'
+      $env:SETUP_TEST_DEPLOY_MARKER = $markerMail
+      $env:SETUP_TEST_HOSTED_MAIL = '1'
+      $mailOut = & pwsh -NoProfile -File $driverPath -PromoteScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $LASTEXITCODE | Should -Be 1
+      (@($mailOut) -join "`n") | Should -Match 'mail\.v3\.unsupportedBeforeScopeVerification'
+      (Test-Path -LiteralPath $markerMail) | Should -BeFalse
 
-    [Environment]::SetEnvironmentVariable('SETUP_TEST_DEPLOY_MARKER', $null, 'Process')
-    [Environment]::SetEnvironmentVariable('SETUP_TEST_MISSING_GRANT', $null, 'Process')
+      # Case 3: Missing Graph grant -> fails closed before ANY write or code deployment (preserves existing deployment).
+      $markerBlocked = Join-Path $sandbox 'deployed-blocked'
+      $env:SETUP_TEST_DEPLOY_MARKER = $markerBlocked
+      $env:SETUP_TEST_HOSTED_MAIL = '0'
+      $env:SETUP_TEST_MISSING_GRANT = '1'
+      $badOut = & pwsh -NoProfile -File $driverPath -PromoteScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $LASTEXITCODE | Should -Be 1
+      (@($badOut) -join "`n") | Should -Match 'consent\.grantChangesRequiredWhileSkipped'
+      (Test-Path -LiteralPath $markerBlocked) | Should -BeFalse
+    }
+    finally {
+      foreach ($v in 'SETUP_TEST_DEPLOY_MARKER', 'SETUP_TEST_MISSING_GRANT', 'SETUP_TEST_HOSTED_MAIL') {
+        [Environment]::SetEnvironmentVariable($v, $null, 'Process')
+      }
+    }
   }
 
   It 'rejects strict malformed-evidence matrix mutation: <Mutation>' -TestCases @(

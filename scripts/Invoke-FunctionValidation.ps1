@@ -6,6 +6,7 @@ param(
   [string]$FunctionAppName,
   [string]$StorageAccountName,
   [string]$WebAppName,
+  [string]$ExpectedSecurityGroupId,
   [switch]$ExpectMail,
   [string[]]$ExpectedWorkloads = @(),
   [switch]$LegacyMaester220,
@@ -22,6 +23,10 @@ Import-Module (Join-Path $PSScriptRoot 'FunctionValidation.Core.psm1') -Force
 if (-not $FunctionAppName) { $FunctionAppName = $env:FUNCTION_APP_NAME }
 if (-not $StorageAccountName) { $StorageAccountName = $env:STORAGE_ACCOUNT_NAME }
 if (-not $WebAppName -and $env:WEB_APP_NAME) { $WebAppName = $env:WEB_APP_NAME }
+if (-not $ExpectedSecurityGroupId) {
+  if ($env:SECURITY_GROUP_OBJECT_ID) { $ExpectedSecurityGroupId = $env:SECURITY_GROUP_OBJECT_ID }
+  elseif ($env:EASY_AUTH_SECURITY_GROUP_OBJECT_ID) { $ExpectedSecurityGroupId = $env:EASY_AUTH_SECURITY_GROUP_OBJECT_ID }
+}
 if (-not $PSBoundParameters.ContainsKey('ExpectMail') -and
     -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT) -and
     -not [string]::IsNullOrWhiteSpace($env:MAIL_SENDER)) {
@@ -100,6 +105,55 @@ function Get-ResponseBytes {
   throw 'Could not extract response bytes for digest verification.'
 }
 
+function Get-ResponseHeaderValue {
+  param($Response, [string]$HeaderName)
+  if ($null -eq $Response -or -not $Response.PSObject.Properties['Headers'] -or $null -eq $Response.Headers) { return $null }
+  foreach ($key in $Response.Headers.Keys) {
+    if ([StringComparer]::OrdinalIgnoreCase.Equals([string]$key, $HeaderName)) {
+      $val = $Response.Headers[$key]
+      if ($val -is [array]) { return [string]($val -join ',') }
+      return [string]$val
+    }
+  }
+  return $null
+}
+
+# Verify optional Web App private Easy Auth BEFORE triggering any validation run so an
+# unprotected report route can never be populated by triggering validation.
+if ($expectWebApp) {
+  $preAuthPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$WebAppName/config/authsettingsV2?api-version=2023-12-01"
+  $preWebAppAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$preAuthPath" -Headers $armHeaders -ErrorAction Stop
+  Assert-WebAppPrivateAuth -AuthSettings $preWebAppAuth -WebAppName $WebAppName -ExpectedSecurityGroupId $ExpectedSecurityGroupId | Out-Null
+}
+
+# For legacy Maester 2.2.0 rollback validation, independently verify that 3.0.0 is NOT active
+# and 2.2.0 IS active on the Function App, and snapshot latest.html ETag before triggering.
+$preLatestEtag = $null
+if ($LegacyMaester220) {
+  $v3AdapterUrl = "https://$FunctionAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/MaesterTimerTrigger/Maester300Assessment.ps1"
+  try {
+    Invoke-WebRequest -Method GET -Uri $v3AdapterUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop | Out-Null
+    throw "Legacy Maester 2.2.0 validation refused: Maester 3.0.0 adapter is still active on Function App '$FunctionAppName'."
+  }
+  catch {
+    if ((Get-HttpStatusCode $_) -ne 404) { throw }
+  }
+  $v2ManifestUrl = "https://$FunctionAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/Modules/Maester/2.2.0/Maester.psd1"
+  $v2ManifestResp = Invoke-WebRequest -Method GET -Uri $v2ManifestUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop
+  if ([int]$v2ManifestResp.StatusCode -ne 200) {
+    throw "Legacy Maester 2.2.0 validation refused: Maester 2.2.0 module manifest was not found on Function App '$FunctionAppName'."
+  }
+  $latestHeadUrl = "https://$StorageAccountName.blob.core.windows.net/latest/latest.html"
+  try {
+    $preLatestHead = Invoke-WebRequest -Method HEAD -Uri $latestHeadUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken) -UseBasicParsing -ErrorAction Stop
+    $preLatestEtag = Get-ResponseHeaderValue -Response $preLatestHead -HeaderName 'ETag'
+  }
+  catch {
+    if ((Get-HttpStatusCode $_) -ne 404) { throw }
+  }
+}
+
+$triggerStartedAtUtc = [datetimeoffset]::UtcNow
 $validationId = [guid]::NewGuid()
 $receiptUrl = "https://$StorageAccountName.blob.core.windows.net/validation/$($validationId.ToString('D')).json"
 try {
@@ -140,7 +194,7 @@ while ((Get-Date) -lt $deadline) {
     $receipt = Invoke-RestMethod -Method GET -Uri $receiptUrl -Headers $pollHeaders -ErrorAction Stop
 
     if ($LegacyMaester220) {
-      Assert-MaesterValidationReceipt -Receipt $receipt -ValidationId $validationId | Out-Null
+      Assert-MaesterValidationReceipt -Receipt $receipt -ValidationId $validationId -RequireLegacyMaester220 | Out-Null
 
       $latestUrl = "https://$StorageAccountName.blob.core.windows.net/latest/latest.html"
       $latestResp = Invoke-WebRequest -Method GET -Uri $latestUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken) -UseBasicParsing -ErrorAction Stop
@@ -148,12 +202,27 @@ while ((Get-Date) -lt $deadline) {
       if ($latestBytes.Length -le 0) {
         throw 'Legacy baseline latest/latest.html readback returned empty content.'
       }
+      $postLatestEtag = Get-ResponseHeaderValue -Response $latestResp -HeaderName 'ETag'
+      $postLatestModifiedRaw = Get-ResponseHeaderValue -Response $latestResp -HeaderName 'Last-Modified'
+      $isFresh = $false
+      if (-not [string]::IsNullOrWhiteSpace($preLatestEtag) -and -not [string]::IsNullOrWhiteSpace($postLatestEtag)) {
+        $isFresh = ($postLatestEtag -cne $preLatestEtag)
+      }
+      if (-not $isFresh -and -not [string]::IsNullOrWhiteSpace($postLatestModifiedRaw)) {
+        $parsedMod = [datetimeoffset]::MinValue
+        if ([datetimeoffset]::TryParse($postLatestModifiedRaw, [ref]$parsedMod)) {
+          $isFresh = ($parsedMod -ge $triggerStartedAtUtc.AddSeconds(-5))
+        }
+      }
+      if (-not $isFresh) {
+        throw 'Legacy Maester 2.2.0 validation refused: latest/latest.html was not freshly updated after triggering validation.'
+      }
       $latestDigest = Get-BytesSha256Hex -Bytes $latestBytes
 
       if ($expectWebApp) {
         $authPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$WebAppName/config/authsettingsV2?api-version=2023-12-01"
         $webAppAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
-        Assert-WebAppPrivateAuth -AuthSettings $webAppAuth -WebAppName $WebAppName | Out-Null
+        Assert-WebAppPrivateAuth -AuthSettings $webAppAuth -WebAppName $WebAppName -ExpectedSecurityGroupId $ExpectedSecurityGroupId | Out-Null
 
         $kuduUrl = "https://$WebAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html"
         $webAppResp = Invoke-WebRequest -Method GET -Uri $kuduUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop
@@ -189,10 +258,11 @@ while ((Get-Date) -lt $deadline) {
     $expectedDigest = [string]$receipt.assessment.reportSha256
     $archiveBlob = [string]$receipt.publication.archiveBlob
 
-    # Read back and digest-verify the uniquely identified archive blob (exactly one decode).
+    # Read back the exact stored archive representation with transparent HTTP decompression disabled,
+    # then decode exactly once and assert SHA-256 parity with the receipt.
     $archiveUrl = "https://$StorageAccountName.blob.core.windows.net/archive/$archiveBlob"
-    $archiveResp = Invoke-WebRequest -Method GET -Uri $archiveUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken) -UseBasicParsing -ErrorAction Stop
-    $archivePlainBytes = Resolve-MaesterArchiveBytes -Bytes (Get-ResponseBytes -Response $archiveResp)
+    $archiveRaw = Invoke-RawHttpGet -Uri $archiveUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken)
+    $archivePlainBytes = Resolve-MaesterArchiveBytes -Bytes $archiveRaw.Bytes -RequireGzipStored
     $archiveDigest = Get-BytesSha256Hex -Bytes $archivePlainBytes
     if ($archiveDigest -cne $expectedDigest) {
       throw "Archive readback '$archiveBlob' SHA-256 ($archiveDigest) disagreed with receipt digest ($expectedDigest)."
@@ -206,11 +276,11 @@ while ((Get-Date) -lt $deadline) {
       throw "Latest report readback SHA-256 ($latestDigest) disagreed with receipt digest ($expectedDigest)."
     }
 
-    # Read back and verify private Easy Auth + digest on Web App index.html when configured.
+    # Recheck private Easy Auth and digest-verify Web App index.html when configured.
     if ($expectWebApp) {
       $authPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$WebAppName/config/authsettingsV2?api-version=2023-12-01"
       $webAppAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
-      Assert-WebAppPrivateAuth -AuthSettings $webAppAuth -WebAppName $WebAppName | Out-Null
+      Assert-WebAppPrivateAuth -AuthSettings $webAppAuth -WebAppName $WebAppName -ExpectedSecurityGroupId $ExpectedSecurityGroupId | Out-Null
 
       $kuduUrl = "https://$WebAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html"
       $webAppResp = Invoke-WebRequest -Method GET -Uri $kuduUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop

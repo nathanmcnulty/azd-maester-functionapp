@@ -116,6 +116,7 @@ function Assert-MaesterConsentGate {
     [bool]$ApproveMailSendGrant = $false,
     [bool]$SkipGraphGrantChanges = $false,
     [bool]$HasTenantSetupClient = $false,
+    [bool]$HasVerifiedMailboxScope = $false,
     [string]$MailSender = '',
     [string]$MailRecipient = ''
   )
@@ -123,9 +124,15 @@ function Assert-MaesterConsentGate {
   $hasExistingMailSend = ($GrantPlan.PSObject.Properties['HasExistingMailSend'] -and [bool]$GrantPlan.HasExistingMailSend)
   $requestsMailSend = (@($GrantPlan.MissingRoles) -contains 'Mail.Send' -or [bool]$GrantPlan.IncludeMailSend)
   if ($hasExistingMailSend -or $requestsMailSend) {
+    if (-not $HasVerifiedMailboxScope) {
+      throw ("consent.mailSendBlockedUntilScopeVerified: Principal '$($GrantPlan.PrincipalObjectId)' has or requests broad Graph 'Mail.Send' application permission, " +
+        "and effective Exchange mailbox scope (RBAC for Applications / ApplicationAccessPolicy) cannot be verified on this Maester 3.0.0 candidate. " +
+        "Mail-enabled 3.0.0 promotion is blocked; remove Mail.Send / mail settings to continue without mail, or remain on the retained Maester 2.2.0 baseline. " +
+        "No grants or code deployment were applied.")
+    }
     if (-not $ApproveMailSendGrant) {
       throw ("consent.mailSendScopeApprovalRequired: Principal '$($GrantPlan.PrincipalObjectId)' has or requests broad Graph 'Mail.Send' application permission. " +
-        "Explicit mailbox-scope review (Exchange RBAC for Applications / ApplicationAccessPolicy) and -ApproveMailSendGrant / APPROVE_MAIL_SEND_GRANT=true are required. " +
+        "Explicit mailbox-scope review and -ApproveMailSendGrant / APPROVE_MAIL_SEND_GRANT=true are required. " +
         "No grants or code deployment were applied.")
     }
     if ([bool]$GrantPlan.IncludeMailSend) {
@@ -154,7 +161,7 @@ function Assert-MaesterConsentGate {
   if (-not $HasTenantSetupClient) {
     throw ("consent.setupClientPrerequisiteRequired: Applying missing Graph roles ($missingList) to principal '$($GrantPlan.PrincipalObjectId)' " +
       "requires the #43 tenant-owned setup client and interactive consent plan; -ApproveGraphGrantChanges cannot bypass #43 on the Azure CLI token path. " +
-      "Use -PackageOnly against an already-approved managed identity, or land #43 first. No grants or code deployment were applied.")
+      "Use ./scripts/Promote-FunctionPackageOnly.ps1 against an already-approved managed identity, or land #43 first. No grants or code deployment were applied.")
   }
 
   if (-not $ApproveGraphGrantChanges) {
@@ -180,23 +187,45 @@ function Assert-MaesterGraphGrantDelta {
   $principalId = [string]$GrantPlan.PrincipalObjectId
   $graphResourceId = [string]$GrantPlan.GraphResourceId
 
-  $preRoleIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  # Verify COMPLETE assignment identities (id|principalId|resourceId|appRoleId) across ALL resources,
+  # so neither replacement of an assignment ID nor an out-of-band non-Graph appRoleAssignment (e.g., Exchange.ManageAsApp) can pass undetected.
+  $preIdentities = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
   foreach ($assignment in @($PreGrantAssignments)) {
-    if ($null -ne $assignment -and [string]$assignment.principalId -eq $principalId -and [string]$assignment.resourceId -eq $graphResourceId) {
-      $null = $preRoleIds.Add([string]$assignment.appRoleId)
+    if ($null -eq $assignment) { continue }
+    $aid = if ($assignment.PSObject.Properties['id']) { [string]$assignment.id } else { '' }
+    $pid = if ($assignment.PSObject.Properties['principalId']) { [string]$assignment.principalId } else { '' }
+    $rid = if ($assignment.PSObject.Properties['resourceId']) { [string]$assignment.resourceId } else { '' }
+    $roleId = if ($assignment.PSObject.Properties['appRoleId']) { [string]$assignment.appRoleId } else { '' }
+    if ([string]::IsNullOrWhiteSpace($aid) -or [string]::IsNullOrWhiteSpace($pid) -or
+        [string]::IsNullOrWhiteSpace($rid) -or [string]::IsNullOrWhiteSpace($roleId)) {
+      throw 'consent.malformedAssignmentIdentity: Pre-grant appRoleAssignment is missing id, principalId, resourceId, or appRoleId.'
     }
+    $key = "$aid|$pid|$rid|$roleId"
+    $preIdentities[$key] = [pscustomobject]@{ Id = $aid; PrincipalId = $pid; ResourceId = $rid; AppRoleId = $roleId }
   }
 
-  $postRoleIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $postIdentities = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+  $postGraphRoleIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   foreach ($assignment in @($PostGrantAssignments)) {
-    if ($null -ne $assignment -and [string]$assignment.principalId -eq $principalId -and [string]$assignment.resourceId -eq $graphResourceId) {
-      $null = $postRoleIds.Add([string]$assignment.appRoleId)
+    if ($null -eq $assignment) { continue }
+    $aid = if ($assignment.PSObject.Properties['id']) { [string]$assignment.id } else { '' }
+    $pid = if ($assignment.PSObject.Properties['principalId']) { [string]$assignment.principalId } else { '' }
+    $rid = if ($assignment.PSObject.Properties['resourceId']) { [string]$assignment.resourceId } else { '' }
+    $roleId = if ($assignment.PSObject.Properties['appRoleId']) { [string]$assignment.appRoleId } else { '' }
+    if ([string]::IsNullOrWhiteSpace($aid) -or [string]::IsNullOrWhiteSpace($pid) -or
+        [string]::IsNullOrWhiteSpace($rid) -or [string]::IsNullOrWhiteSpace($roleId)) {
+      throw 'consent.malformedAssignmentIdentity: Post-grant appRoleAssignment is missing id, principalId, resourceId, or appRoleId.'
+    }
+    $key = "$aid|$pid|$rid|$roleId"
+    $postIdentities[$key] = [pscustomobject]@{ Id = $aid; PrincipalId = $pid; ResourceId = $rid; AppRoleId = $roleId }
+    if ($pid -eq $principalId -and $rid -eq $graphResourceId) {
+      $null = $postGraphRoleIds.Add($roleId)
     }
   }
 
-  $removedRoleIds = @($preRoleIds | Where-Object { -not $postRoleIds.Contains($_) } | Sort-Object)
-  if ($removedRoleIds.Count -gt 0) {
-    throw "consent.unexpectedGrantRemoval: Post-grant Graph assignments removed existing role(s): $($removedRoleIds -join ', ')."
+  $removedIdentities = @($preIdentities.Keys | Where-Object { -not $postIdentities.ContainsKey($_) } | Sort-Object)
+  if ($removedIdentities.Count -gt 0) {
+    throw "consent.unexpectedGrantRemoval: Post-grant assignments removed or replaced existing assignment identity(ies): $($removedIdentities -join ', ')."
   }
 
   $approvedAddedRoleIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -206,16 +235,25 @@ function Assert-MaesterGraphGrantDelta {
     }
   }
 
-  $addedRoleIds = @($postRoleIds | Where-Object { -not $preRoleIds.Contains($_) } | Sort-Object)
-  $unexpectedAdded = @($addedRoleIds | Where-Object { -not $approvedAddedRoleIds.Contains($_) })
+  $addedIdentities = @($postIdentities.Keys | Where-Object { -not $preIdentities.ContainsKey($_) } | Sort-Object)
+  $unexpectedAdded = [Collections.Generic.List[string]]::new()
+  foreach ($addedKey in $addedIdentities) {
+    $entry = $postIdentities[$addedKey]
+    $isApprovedGraphAdd = ($entry.PrincipalId -eq $principalId -and
+      $entry.ResourceId -eq $graphResourceId -and
+      $approvedAddedRoleIds.Contains($entry.AppRoleId))
+    if (-not $isApprovedGraphAdd) {
+      $unexpectedAdded.Add($addedKey)
+    }
+  }
   if ($unexpectedAdded.Count -gt 0) {
-    throw "consent.unexpectedGrantDelta: Post-grant Graph assignments added unapproved role(s): $($unexpectedAdded -join ', ')."
+    throw "consent.unexpectedGrantDelta: Post-grant assignments added unapproved assignment identity(ies): $($unexpectedAdded -join ', ')."
   }
 
   $stillMissing = [Collections.Generic.List[string]]::new()
   foreach ($roleName in @($GrantPlan.RequiredRoles)) {
     $expectedRoleId = if ($GrantPlan.RequiredRoleIds -and $GrantPlan.RequiredRoleIds.ContainsKey($roleName)) { [string]$GrantPlan.RequiredRoleIds[$roleName] } else { $null }
-    if ([string]::IsNullOrWhiteSpace($expectedRoleId) -or -not $postRoleIds.Contains($expectedRoleId)) {
+    if ([string]::IsNullOrWhiteSpace($expectedRoleId) -or -not $postGraphRoleIds.Contains($expectedRoleId)) {
       $stillMissing.Add($roleName)
     }
   }
@@ -224,11 +262,11 @@ function Assert-MaesterGraphGrantDelta {
   }
 
   return [pscustomobject]@{
-    Verified       = $true
-    PreCount       = $preRoleIds.Count
-    PostCount      = $postRoleIds.Count
-    AddedRoleIds   = $addedRoleIds
-    RemovedRoleIds = $removedRoleIds
+    Verified          = $true
+    PreCount          = $preIdentities.Count
+    PostCount         = $postIdentities.Count
+    AddedIdentities   = $addedIdentities
+    RemovedIdentities = $removedIdentities
   }
 }
 

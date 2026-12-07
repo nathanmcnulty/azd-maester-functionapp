@@ -102,4 +102,17 @@ Describe 'Current invocation receipt' {
     $script:receipt.publication.mail = 'GraphAccepted'
     Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireMaester300 -ExpectMail $true | Should -BeTrue
   }
+  It 'rejects a Maester 3.0.0 receipt under -RequireLegacyMaester220 and accepts a genuine 2.2.0 receipt' {
+    { Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireLegacyMaester220 } |
+      Should -Throw '*Legacy Maester 2.2.0 validation rejected receipt*'
+
+    $legacyReceipt = [pscustomobject]@{
+      schemaVersion = 1
+      validationId  = $script:id.ToString('D')
+      invocationId  = [guid]::NewGuid().ToString('D')
+      status        = 'Succeeded'
+      runtime       = [pscustomobject]@{ powerShell = '7.4.17'; dotnet = '8.0.28'; maester = '2.2.0' }
+    }
+    Assert-MaesterValidationReceipt -Receipt $legacyReceipt -ValidationId $script:id -RequireLegacyMaester220 | Should -BeTrue
+  }
 }
