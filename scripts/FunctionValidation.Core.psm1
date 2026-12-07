@@ -117,8 +117,16 @@ function Assert-WebAppPrivateAuth {
   param(
     [Parameter(Mandatory)]$AuthSettings,
     [Parameter(Mandatory)][string]$WebAppName,
-    [string]$ExpectedSecurityGroupId
+    [Parameter(Mandatory)][string]$ExpectedSecurityGroupId
   )
+
+  $expectedGroupGuid = [guid]::Empty
+  if ([string]::IsNullOrWhiteSpace($ExpectedSecurityGroupId) -or
+      -not [guid]::TryParse($ExpectedSecurityGroupId.Trim(), [ref]$expectedGroupGuid) -or
+      $expectedGroupGuid -eq [guid]::Empty) {
+    throw "Web App '$WebAppName' private Easy Auth verification requires an independently configured non-empty security group GUID (ExpectedSecurityGroupId)."
+  }
+  $expectedGroup = $expectedGroupGuid.ToString('D')
 
   $props = if ($null -ne $AuthSettings -and $AuthSettings.PSObject.Properties['properties']) { $AuthSettings.properties } else { $null }
   $platformEnabled = ($null -ne $props -and $props.PSObject.Properties['platform'] -and $props.platform -and $props.platform.enabled -eq $true)
@@ -170,11 +178,8 @@ function Assert-WebAppPrivateAuth {
     throw "Web App '$WebAppName' is not protected by private Easy Auth with HTTPS, Entra ID authentication, strict unauthenticated denial, and an allowed security group."
   }
 
-  if (-not [string]::IsNullOrWhiteSpace($ExpectedSecurityGroupId)) {
-    $expectedGroup = $ExpectedSecurityGroupId.Trim()
-    if ($allowedGroups.Count -ne 1 -or -not [StringComparer]::OrdinalIgnoreCase.Equals($allowedGroups[0], $expectedGroup)) {
-      throw "Web App '$WebAppName' Easy Auth allowed groups ($($allowedGroups -join ', ')) did not match expected security group '$expectedGroup'."
-    }
+  if ($allowedGroups.Count -ne 1 -or -not [StringComparer]::OrdinalIgnoreCase.Equals($allowedGroups[0], $expectedGroup)) {
+    throw "Web App '$WebAppName' Easy Auth allowed groups ($($allowedGroups -join ', ')) did not match expected security group '$expectedGroup'."
   }
 
   return $true

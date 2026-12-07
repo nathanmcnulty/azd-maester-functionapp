@@ -70,10 +70,12 @@ Describe 'Function validation result correlation' {
     @($output) -join "`n" | Should -Match 'Web App .* readback SHA-256 .* disagreed with receipt digest'
   }
 
-  It 'fails BEFORE triggering when the configured Web App does not have private Easy Auth, excludes /index.html, or names an unrelated group' -TestCases @(
-    @{ Mode = 'webapp-unauthenticated'; Pattern = 'not protected by private Easy Auth' }
-    @{ Mode = 'webapp-excluded-path';   Pattern = 'excludedPaths \(/index\.html\)' }
-    @{ Mode = 'webapp-wrong-group';     Pattern = 'did not match expected security group' }
+  It 'fails BEFORE triggering when the configured Web App does not have private Easy Auth, excludes /index.html, names an unrelated group, or omits expected/hosted security group' -TestCases @(
+    @{ Mode = 'webapp-unauthenticated';        Pattern = 'not protected by private Easy Auth' }
+    @{ Mode = 'webapp-excluded-path';          Pattern = 'excludedPaths \(/index\.html\)' }
+    @{ Mode = 'webapp-wrong-group';            Pattern = 'did not match expected security group' }
+    @{ Mode = 'webapp-missing-expected-group'; Pattern = 'independently configured security group GUID' }
+    @{ Mode = 'webapp-missing-host-group';     Pattern = 'hosted Function App .* is missing SECURITY_GROUP_OBJECT_ID' }
   ) {
     param($Mode, $Pattern)
     $env:VALIDATION_TEST_MODE = $Mode
@@ -116,7 +118,7 @@ Describe 'Function validation result correlation' {
     $result.ValidationPassed | Should -BeTrue
   }
 
-  It 'validates a rolled-back Maester 2.2.0 baseline and rejects active 3.0.0 receipts, active 3.0.0 adapters, and stale latest.html' {
+  It 'validates a rolled-back Maester 2.2.0 baseline and rejects active 3.0.0 receipts, active 3.0.0 adapters, mismatched retained ZIP SHA, and unchanged ETag even with fresh Last-Modified' {
     $env:VALIDATION_TEST_MODE = 'legacy-220'
     $env:VALIDATION_TEST_WEBAPP = 'web-test'
     $output = & pwsh -NoProfile -File $harness 2>&1
@@ -126,9 +128,11 @@ Describe 'Function validation result correlation' {
     $result.MaesterVersion | Should -BeExactly '2.2.0'
 
     foreach ($badCase in @(
-      @{ Mode = 'legacy-220-still-300-receipt'; Pattern = 'Legacy Maester 2\.2\.0 validation rejected receipt' }
-      @{ Mode = 'legacy-220-still-300-adapter'; Pattern = 'Maester 3\.0\.0 adapter is still active' }
-      @{ Mode = 'legacy-220-stale-latest';      Pattern = 'not freshly updated' }
+      @{ Mode = 'legacy-220-still-300-receipt';         Pattern = 'Legacy Maester 2\.2\.0 validation rejected receipt' }
+      @{ Mode = 'legacy-220-still-300-adapter';         Pattern = 'Maester 3\.0\.0 adapter is still active' }
+      @{ Mode = 'legacy-220-wrong-zip-sha';             Pattern = 'active SitePackages ZIP .* disagreed with expected retained baseline' }
+      @{ Mode = 'legacy-220-stale-latest';              Pattern = 'ETag was unchanged' }
+      @{ Mode = 'legacy-220-unchanged-etag-fresh-time'; Pattern = 'ETag was unchanged' }
     )) {
       $env:VALIDATION_TEST_MODE = $badCase.Mode
       $env:VALIDATION_TEST_WEBAPP = $null

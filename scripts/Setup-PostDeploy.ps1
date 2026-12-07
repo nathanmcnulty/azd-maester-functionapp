@@ -210,6 +210,38 @@ $hostedAppSettingsResp = Invoke-RestMethod -Method POST -Uri "https://management
 $hostedProps = if ($null -ne $hostedAppSettingsResp -and $hostedAppSettingsResp.PSObject.Properties['properties']) { $hostedAppSettingsResp.properties } else { $null }
 $hostedMailRecipient = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['MAIL_RECIPIENT'] -and $hostedProps.MAIL_RECIPIENT) { ([string]$hostedProps.MAIL_RECIPIENT).Trim() } else { '' }
 $hostedMailSender = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['MAIL_SENDER'] -and $hostedProps.MAIL_SENDER) { ([string]$hostedProps.MAIL_SENDER).Trim() } else { '' }
+$hostedIncludeExchange = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['INCLUDE_EXCHANGE']) { ConvertTo-BoolOrDefault -Value ([string]$hostedProps.INCLUDE_EXCHANGE) -Default $false } else { $false }
+$hostedIncludeTeams = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['INCLUDE_TEAMS']) { ConvertTo-BoolOrDefault -Value ([string]$hostedProps.INCLUDE_TEAMS) -Default $false } else { $false }
+$hostedIncludeAzure = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['INCLUDE_AZURE']) { ConvertTo-BoolOrDefault -Value ([string]$hostedProps.INCLUDE_AZURE) -Default $false } else { $false }
+$hostedSecurityGroupId = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['SECURITY_GROUP_OBJECT_ID'] -and $hostedProps.SECURITY_GROUP_OBJECT_ID) {
+  ([string]$hostedProps.SECURITY_GROUP_OBJECT_ID).Trim()
+}
+elseif ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['EASY_AUTH_SECURITY_GROUP_OBJECT_ID'] -and $hostedProps.EASY_AUTH_SECURITY_GROUP_OBJECT_ID) {
+  ([string]$hostedProps.EASY_AUTH_SECURITY_GROUP_OBJECT_ID).Trim()
+}
+else { '' }
+
+# In package-only mode, verify/adopt actual hosted workload flags before building the ZIP so a fresh
+# operator shell cannot drop ExchangeOnlineManagement or MicrosoftTeams when the host enables them.
+if ($isPackageOnly) {
+  if ($PSBoundParameters.ContainsKey('IncludeExchange') -and -not $IncludeExchange -and $hostedIncludeExchange) {
+    throw 'packageOnly.hostedWorkloadMismatch: Hosted Function App has INCLUDE_EXCHANGE=true, but -IncludeExchange:$false was passed. Refusing to deploy a package without ExchangeOnlineManagement.'
+  }
+  if ($PSBoundParameters.ContainsKey('IncludeTeams') -and -not $IncludeTeams -and $hostedIncludeTeams) {
+    throw 'packageOnly.hostedWorkloadMismatch: Hosted Function App has INCLUDE_TEAMS=true, but -IncludeTeams:$false was passed. Refusing to deploy a package without MicrosoftTeams.'
+  }
+  if ($hostedIncludeExchange -and -not $IncludeExchange) {
+    Write-Host 'Package-only mode: detected INCLUDE_EXCHANGE=true on hosted Function App; enabling Exchange module packaging.'
+    $IncludeExchange = $true
+  }
+  if ($hostedIncludeTeams -and -not $IncludeTeams) {
+    Write-Host 'Package-only mode: detected INCLUDE_TEAMS=true on hosted Function App; enabling Teams module packaging.'
+    $IncludeTeams = $true
+  }
+  if ($hostedIncludeAzure -and -not $IncludeAzure) {
+    $IncludeAzure = $true
+  }
+}
 
 $mailSenderForGraph = if ($MailSender) { $MailSender.Trim() } else { '' }
 $mailRecipientForGraph = if ($env:MAIL_RECIPIENT) { $env:MAIL_RECIPIENT.Trim() } else { '' }
@@ -508,17 +540,56 @@ if ($IncludeAzure -and $azureSetupStatus -eq 'pending') {
   $azureSetupStatus = if ($succeededScopes -gt 0) { 'configured' } else { 'skipped' }
 }
 
+function Merge-VerifiedOwnershipIds {
+  param(
+    [hashtable]$ExistingValues,
+    [string]$EnvName,
+    [string[]]$NewIds
+  )
+  $merged = [Collections.Generic.List[string]]::new()
+  if ($null -ne $ExistingValues -and $ExistingValues.ContainsKey($EnvName) -and -not [string]::IsNullOrWhiteSpace([string]$ExistingValues[$EnvName])) {
+    try {
+      $parsed = [string]$ExistingValues[$EnvName] | ConvertFrom-Json
+      foreach ($item in @($parsed)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$item)) { $merged.Add(([string]$item).Trim()) }
+      }
+    }
+    catch {
+      # Preserve raw single value if non-JSON
+      $merged.Add(([string]$ExistingValues[$EnvName]).Trim())
+    }
+  }
+  foreach ($id in @($NewIds)) {
+    if (-not [string]::IsNullOrWhiteSpace([string]$id)) { $merged.Add(([string]$id).Trim()) }
+  }
+  return @($merged | Sort-Object -Unique)
+}
+
 if (-not $isPackageOnly) {
-  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_EXCHANGE_STATUS' -Value $exchangeSetupStatus
-  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_TEAMS_STATUS' -Value $teamsSetupStatus
-  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_AZURE_STATUS' -Value $azureSetupStatus
-
-  Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'EXO_APPROLE_ASSIGNMENT_IDS' -Values @($exoAppRoleAssignmentIds)
-  Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'TEAMS_READER_ROLE_ASSIGNMENT_IDS' -Values @($teamsRoleAssignmentIds)
-  Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'AZURE_ROLE_ASSIGNMENT_IDS' -Values @($azureRoleAssignmentIds)
-
-  if ($exoServicePrincipalDisplayName) {
-    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'EXO_SERVICE_PRINCIPAL_DISPLAY_NAME' -Value $exoServicePrincipalDisplayName
+  # Preserve existing optional ownership grant IDs when a workload is disabled; reconcile only verified ownership.
+  if ($IncludeExchange) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_EXCHANGE_STATUS' -Value $exchangeSetupStatus
+    if ($exchangeSetupStatus -eq 'configured' -and @($exoAppRoleAssignmentIds).Count -gt 0) {
+      $mergedExo = Merge-VerifiedOwnershipIds -ExistingValues $deploymentValues -EnvName 'EXO_APPROLE_ASSIGNMENT_IDS' -NewIds $exoAppRoleAssignmentIds
+      Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'EXO_APPROLE_ASSIGNMENT_IDS' -Values $mergedExo
+    }
+    if ($exoServicePrincipalDisplayName) {
+      Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'EXO_SERVICE_PRINCIPAL_DISPLAY_NAME' -Value $exoServicePrincipalDisplayName
+    }
+  }
+  if ($IncludeTeams) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_TEAMS_STATUS' -Value $teamsSetupStatus
+    if ($teamsSetupStatus -eq 'configured' -and @($teamsRoleAssignmentIds).Count -gt 0) {
+      $mergedTeams = Merge-VerifiedOwnershipIds -ExistingValues $deploymentValues -EnvName 'TEAMS_READER_ROLE_ASSIGNMENT_IDS' -NewIds $teamsRoleAssignmentIds
+      Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'TEAMS_READER_ROLE_ASSIGNMENT_IDS' -Values $mergedTeams
+    }
+  }
+  if ($IncludeAzure) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'SETUP_AZURE_STATUS' -Value $azureSetupStatus
+    if ($azureSetupStatus -eq 'configured' -and @($azureRoleAssignmentIds).Count -gt 0) {
+      $mergedAzure = Merge-VerifiedOwnershipIds -ExistingValues $deploymentValues -EnvName 'AZURE_ROLE_ASSIGNMENT_IDS' -NewIds $azureRoleAssignmentIds
+      Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'AZURE_ROLE_ASSIGNMENT_IDS' -Values $mergedAzure
+    }
   }
 }
 else {
@@ -532,10 +603,35 @@ else {
 if ($webApp) {
   $webAppName = $webApp.name
   $authPath = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName/providers/Microsoft.Web/sites/$webAppName/config/authsettingsV2?api-version=2023-12-01"
-  if ($isPackageOnly) {
-    $existingAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
-    Assert-WebAppPrivateAuth -AuthSettings $existingAuth -WebAppName $webAppName -ExpectedSecurityGroupId $SecurityGroupObjectId | Out-Null
-    Write-Host "Package-only mode: verified existing private Easy Auth with Entra ID security group protection on Web App '$webAppName'."
+
+  # Independently configured expected security group GUID is required with no optional fallback,
+  # and the hosted Function App must actually have it configured so the worker enforces the same group.
+  $expectedGroupGuid = [guid]::Empty
+  if ([string]::IsNullOrWhiteSpace($SecurityGroupObjectId) -or
+      -not [guid]::TryParse($SecurityGroupObjectId.Trim(), [ref]$expectedGroupGuid) -or
+      $expectedGroupGuid -eq [guid]::Empty) {
+    throw "webapp.securityGroupRequired: Web App '$webAppName' requires an independently configured security group GUID (-SecurityGroupObjectId / SECURITY_GROUP_OBJECT_ID / EASY_AUTH_SECURITY_GROUP_OBJECT_ID)."
+  }
+  $SecurityGroupObjectId = $expectedGroupGuid.ToString('D')
+  if ([string]::IsNullOrWhiteSpace($hostedSecurityGroupId) -or
+      -not [StringComparer]::OrdinalIgnoreCase.Equals($hostedSecurityGroupId, $SecurityGroupObjectId)) {
+    throw "webapp.hostedSecurityGroupMissing: Hosted Function App '$functionAppName' is missing SECURITY_GROUP_OBJECT_ID='$SecurityGroupObjectId' (or EASY_AUTH_SECURITY_GROUP_OBJECT_ID). Configure the expected security group ID on the Function App host before deploying candidate code."
+  }
+
+  if ($isPackageOnly -or -not $hasTenantSetupClient) {
+    try {
+      $existingAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
+      Assert-WebAppPrivateAuth -AuthSettings $existingAuth -WebAppName $webAppName -ExpectedSecurityGroupId $SecurityGroupObjectId | Out-Null
+    }
+    catch {
+      if (-not $isPackageOnly -and -not $hasTenantSetupClient) {
+        throw ("consent.easyAuthConsentRequiresSetupClient: Configuring Easy Auth Entra app and AllPrincipals oauth2PermissionGrants for Web App '$webAppName' " +
+          "requires the #43 tenant-owned setup client and explicit consent plan; managed identity appRoleAssignment snapshots do not cover delegated viewer-app consent. " +
+          "Underlying verification detail: $($_.Exception.Message)")
+      }
+      throw
+    }
+    Write-Host "Verified existing private Easy Auth with exact Entra ID security group '$SecurityGroupObjectId' on Web App '$webAppName' (no delegated viewer-app consent mutations)."
   }
   else {
   if (-not $SecurityGroupObjectId -and -not [string]::IsNullOrWhiteSpace($SecurityGroupDisplayName)) {
@@ -792,6 +888,12 @@ if ($deployResult -and $deployResult.PackageSha256) {
   }
   if ($deployResult.PSObject.Properties['PreviousPackagePath'] -and $deployResult.PreviousPackagePath) {
     Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'PREVIOUS_FUNCTION_PACKAGE_PATH' -Value $deployResult.PreviousPackagePath
+  }
+  if ($deployResult.PSObject.Properties['BaselinePackageSha256'] -and $deployResult.BaselinePackageSha256) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'BASELINE_FUNCTION_PACKAGE_SHA256' -Value $deployResult.BaselinePackageSha256
+  }
+  if ($deployResult.PSObject.Properties['BaselinePackagePath'] -and $deployResult.BaselinePackagePath) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'BASELINE_FUNCTION_PACKAGE_PATH' -Value $deployResult.BaselinePackagePath
   }
 }
 

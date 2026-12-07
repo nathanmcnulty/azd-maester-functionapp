@@ -270,7 +270,7 @@ $script:captured | ConvertTo-Json -Depth 5 -Compress
       Should -Throw '*consent.unexpectedGrantDelta*'
   }
 
-  It 'blocks mail-enabled 3.0.0 promotion and PACKAGE_ONLY through Run-AzdPreProvision.ps1 before Bicep provisioning' {
+  It 'blocks mail-enabled 3.0.0 promotion, existing live host mail, unverifiable host state, and PACKAGE_ONLY through Run-AzdPreProvision.ps1 before Bicep provisioning' {
     $preProv = Join-Path $script:repoRoot 'scripts/Run-AzdPreProvision.ps1'
     try {
       $env:MAIL_RECIPIENT = 'secops@contoso.example'
@@ -292,6 +292,44 @@ $script:captured | ConvertTo-Json -Depth 5 -Compress
         [Environment]::SetEnvironmentVariable($v, $null, 'Process')
       }
     }
+
+    # Existing live 2.2.0 host with MAIL_RECIPIENT while operator shell is empty -> blocked without exposing value;
+    # unreadable host state (ARM 500) -> fails closed safely without exposing values.
+    $preDriver = @'
+param([string]$PreProvScript, [string]$Mode)
+$env:MAIL_RECIPIENT = ''
+$env:MAIL_SENDER = ''
+$env:PACKAGE_ONLY = ''
+$env:SKIP_GRAPH_GRANT_CHANGES = ''
+$env:AZURE_SUBSCRIPTION_ID = '11111111-1111-4111-8111-111111111111'
+$env:AZURE_RESOURCE_GROUP = 'rg-live'
+$env:FUNCTION_APP_NAME = 'func-live'
+function az { $global:LASTEXITCODE = 0; return 'arm-token' }
+function Invoke-RestMethod {
+  param($Method, $Uri, $Headers, $Body, $ContentType, $ErrorAction)
+  if ($Method -eq 'GET' -and $Uri -like '*/sites/func-live*') {
+    if ($Mode -eq 'arm-error') { throw 'Simulated ARM 500 error' }
+    return [pscustomobject]@{ name = 'func-live'; kind = 'functionapp,linux' }
+  }
+  if ($Method -eq 'POST' -and $Uri -like '*/config/appsettings/list*') {
+    return [pscustomobject]@{ properties = [pscustomobject]@{ MAIL_RECIPIENT = 'secret-live-220@contoso.example'; MAIL_SENDER = '' } }
+  }
+  throw "Unexpected ARM call: $Method $Uri"
+}
+& $PreProvScript -SubscriptionId '11111111-1111-4111-8111-111111111111'
+'@
+    $preDriverPath = Join-Path $TestDrive 'preprov-host-check.ps1'
+    Set-Content -LiteralPath $preDriverPath -Value $preDriver
+
+    $hostMailOut = & pwsh -NoProfile -File $preDriverPath -PreProvScript $preProv -Mode 'host-mail' 2>&1
+    $LASTEXITCODE | Should -Be 1
+    $hostMailText = @($hostMailOut) -join "`n"
+    $hostMailText | Should -Match 'mail\.v3\.existingHostMailBlocked'
+    $hostMailText | Should -Not -Match 'secret-live-220@contoso\.example'
+
+    $armErrOut = & pwsh -NoProfile -File $preDriverPath -PreProvScript $preProv -Mode 'arm-error' 2>&1
+    $LASTEXITCODE | Should -Be 1
+    (@($armErrOut) -join "`n") | Should -Match 'mail\.v3\.hostStateUnverifiable'
   }
 
   It 'returns a single strict-mode PassThru object and retains previous ZIP instead of deleting it' {
@@ -325,6 +363,8 @@ if ($result -is [array]) { throw "Deploy-FunctionCode.ps1 polluted success strea
   PackagePath           = $result.PackagePath
   PreviousPackageSha256 = $result.PreviousPackageSha256
   PreviousPackagePath   = $result.PreviousPackagePath
+  BaselinePackageSha256 = $result.BaselinePackageSha256
+  BaselinePackagePath   = $result.BaselinePackagePath
   Retained              = $result.Retained
 } | ConvertTo-Json -Compress
 '@
@@ -337,8 +377,18 @@ if ($result -is [array]) { throw "Deploy-FunctionCode.ps1 polluted success strea
     $json.Retained | Should -BeTrue
     $json.PackagePath | Should -BeExactly $retainZip
     $json.PreviousPackageSha256 | Should -BeExactly $oldHash
+    $json.BaselinePackageSha256 | Should -BeExactly $oldHash
     (Test-Path -LiteralPath $json.PreviousPackagePath -PathType Leaf) | Should -BeTrue
+    (Test-Path -LiteralPath $json.BaselinePackagePath -PathType Leaf) | Should -BeTrue
     (Get-FileHash -LiteralPath $json.PreviousPackagePath -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $oldHash
+    (Get-FileHash -LiteralPath $json.BaselinePackagePath -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $oldHash
+
+    # A second promotion/retry MUST keep the original 2.2.0 BaselinePackageSha256 and never relabel 3.0.0 as baseline.
+    $rawRetry = & pwsh -NoProfile -File $harnessPath -DeployScript (Join-Path $stubDir 'Deploy-FunctionCode.ps1') -RetainPath $retainZip 2>&1
+    $LASTEXITCODE | Should -Be 0
+    $jsonRetry = @($rawRetry | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
+    $jsonRetry.BaselinePackageSha256 | Should -BeExactly $oldHash
+    (Get-FileHash -LiteralPath $jsonRetry.BaselinePackagePath -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $oldHash
 
     # Failed config-zip MUST preserve the last known-good retained ZIP untouched without rotating it.
     $failDir = Join-Path $TestDrive 'retain-fail-test'
@@ -449,7 +499,7 @@ function Resolve-MaesterMainDeploymentTarget {
 '@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/Resolve-DeploymentTargets.ps1')
     @'
 param($SubscriptionId, $ResourceGroupName, $FunctionAppName, $Plan, $RetainPackagePath, [switch]$IncludeExchange, [switch]$IncludeTeams, [switch]$PassThru)
-Set-Content -LiteralPath $env:SETUP_TEST_DEPLOY_MARKER -Value 'deployed'
+Set-Content -LiteralPath $env:SETUP_TEST_DEPLOY_MARKER -Value "deployed:exo=$([bool]$IncludeExchange);teams=$([bool]$IncludeTeams)"
 return [pscustomobject]@{
   FunctionAppName = $FunctionAppName
   PackagePath = $RetainPackagePath
@@ -457,11 +507,13 @@ return [pscustomobject]@{
   Retained = $true
   PreviousPackagePath = $null
   PreviousPackageSha256 = $null
+  BaselinePackagePath = $null
+  BaselinePackageSha256 = $null
 }
 '@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/Deploy-FunctionCode.ps1')
 
     $driver = @'
-param([string]$PromoteScript)
+param([string]$EntryScript, [switch]$NormalMode)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 function az { $global:LASTEXITCODE = 0; return 'arm-token' }
@@ -469,21 +521,36 @@ function Invoke-RestMethod {
   param($Method, $Uri, $Headers, $Body, $ContentType, $ErrorAction)
   if ($Method -eq 'POST' -and $Uri -like '*config/appsettings/list*') {
     $mailRecip = if ($env:SETUP_TEST_HOSTED_MAIL -eq '1') { 'secops@contoso.example' } else { '' }
-    return [pscustomobject]@{ properties = [pscustomobject]@{ MAIL_RECIPIENT = $mailRecip; MAIL_SENDER = '' } }
-  }
-  if ($Method -ne 'GET') { throw "FORBIDDEN_ARM_WRITE:$Method $Uri" }
-  if ($Uri -like '*config/authsettingsV2*') {
+    $hostGroup = if ($env:SETUP_TEST_MISSING_HOST_GROUP -eq '1') { '' } else { '55555555-5555-4555-8555-555555555555' }
+    $hostTeams = if ($env:SETUP_TEST_HOSTED_TEAMS -eq '1') { 'true' } else { 'false' }
     return [pscustomobject]@{
       properties = [pscustomobject]@{
-        platform = [pscustomobject]@{ enabled = $true }
-        globalValidation = [pscustomobject]@{ requireAuthentication = $true; unauthenticatedClientAction = 'RedirectToLoginPage'; excludedPaths = @() }
+        MAIL_RECIPIENT           = $mailRecip
+        MAIL_SENDER              = ''
+        INCLUDE_EXCHANGE         = 'false'
+        INCLUDE_TEAMS            = $hostTeams
+        INCLUDE_AZURE            = 'false'
+        SECURITY_GROUP_OBJECT_ID = $hostGroup
+      }
+    }
+  }
+  if ($Method -ne 'GET') { throw "FORBIDDEN_ARM_WRITE:$Method $Uri" }
+  if ($Uri -like '*roleAssignments*') {
+    return [pscustomobject]@{ value = @() }
+  }
+  if ($Uri -like '*config/authsettingsV2*') {
+    $isAuthed = ($env:SETUP_TEST_UNAUTH_WEBAPP -ne '1')
+    return [pscustomobject]@{
+      properties = [pscustomobject]@{
+        platform = [pscustomobject]@{ enabled = $isAuthed }
+        globalValidation = [pscustomobject]@{ requireAuthentication = $isAuthed; unauthenticatedClientAction = if ($isAuthed) { 'RedirectToLoginPage' } else { 'AllowAnonymous' }; excludedPaths = @() }
         httpSettings = [pscustomobject]@{ requireHttps = $true }
         identityProviders = [pscustomobject]@{
           azureActiveDirectory = [pscustomobject]@{
-            enabled = $true
+            enabled = $isAuthed
             validation = [pscustomobject]@{
               defaultAuthorizationPolicy = [pscustomobject]@{
-                allowedPrincipals = [pscustomobject]@{ groups = @('55555555-5555-4555-8555-555555555555') }
+                allowedPrincipals = [pscustomobject]@{ groups = if ($isAuthed) { @('55555555-5555-4555-8555-555555555555') } else { @() } }
               }
             }
           }
@@ -493,44 +560,83 @@ function Invoke-RestMethod {
   }
   throw "UNEXPECTED_ARM_GET:$Uri"
 }
-& $PromoteScript -SubscriptionId '11111111-1111-4111-8111-111111111111' -EnvironmentName 'dev' `
-  -ResourceGroupName 'rg-test' -SecurityGroupObjectId '55555555-5555-4555-8555-555555555555' `
-  -PermissionProfile 'Minimal' -IncludeExchange -IncludeTeams -IncludeAzure
+if ($NormalMode) {
+  & $EntryScript -SubscriptionId '11111111-1111-4111-8111-111111111111' -EnvironmentName 'dev' `
+    -ResourceGroupName 'rg-test' -SecurityGroupObjectId '55555555-5555-4555-8555-555555555555' `
+    -PermissionProfile 'Minimal'
+}
+else {
+  & $EntryScript -SubscriptionId '11111111-1111-4111-8111-111111111111' -EnvironmentName 'dev' `
+    -ResourceGroupName 'rg-test' -SecurityGroupObjectId '55555555-5555-4555-8555-555555555555' `
+    -PermissionProfile 'Minimal'
+}
 '@
     $driverPath = Join-Path $sandbox 'driver.ps1'
     Set-Content -LiteralPath $driverPath -Value $driver
 
     try {
-      # Case 1: Already-approved identity -> succeeds with zero RBAC/Graph/EasyAuth writes, preserves cleanup journals, and deploys package.
+      # Case 1: Package-only with hosted INCLUDE_TEAMS=true and fresh operator shell (no -IncludeTeams passed):
+      # adopts hosted INCLUDE_TEAMS=true, performs zero RBAC/Graph/EasyAuth writes, preserves cleanup journals, and deploys with Teams.
       $markerOk = Join-Path $sandbox 'deployed-ok'
       $env:SETUP_TEST_DEPLOY_MARKER = $markerOk
       $env:SETUP_TEST_MISSING_GRANT = '0'
       $env:SETUP_TEST_HOSTED_MAIL = '0'
-      $okOut = & pwsh -NoProfile -File $driverPath -PromoteScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $env:SETUP_TEST_HOSTED_TEAMS = '1'
+      $env:SETUP_TEST_MISSING_HOST_GROUP = '0'
+      $env:SETUP_TEST_UNAUTH_WEBAPP = '0'
+      $okOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
       $LASTEXITCODE | Should -Be 0 -Because (@($okOut) -join "`n")
-      (Test-Path -LiteralPath $markerOk) | Should -BeTrue
+      (Get-Content -LiteralPath $markerOk -Raw).Trim() | Should -BeExactly 'deployed:exo=False;teams=True'
 
-      # Case 2: Hosted MAIL_RECIPIENT present -> fails closed before ANY write or code deployment.
+      # Case 2: Hosted Function App missing SECURITY_GROUP_OBJECT_ID -> fails closed before deployment.
+      $markerNoHostGrp = Join-Path $sandbox 'deployed-no-host-group'
+      $env:SETUP_TEST_DEPLOY_MARKER = $markerNoHostGrp
+      $env:SETUP_TEST_MISSING_HOST_GROUP = '1'
+      $noGrpOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $LASTEXITCODE | Should -Be 1
+      (@($noGrpOut) -join "`n") | Should -Match 'webapp\.hostedSecurityGroupMissing'
+      (Test-Path -LiteralPath $markerNoHostGrp) | Should -BeFalse
+
+      # Case 3: Hosted MAIL_RECIPIENT present -> fails closed before ANY write or code deployment.
       $markerMail = Join-Path $sandbox 'deployed-mail'
       $env:SETUP_TEST_DEPLOY_MARKER = $markerMail
+      $env:SETUP_TEST_MISSING_HOST_GROUP = '0'
       $env:SETUP_TEST_HOSTED_MAIL = '1'
-      $mailOut = & pwsh -NoProfile -File $driverPath -PromoteScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $mailOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
       $LASTEXITCODE | Should -Be 1
       (@($mailOut) -join "`n") | Should -Match 'mail\.v3\.unsupportedBeforeScopeVerification'
       (Test-Path -LiteralPath $markerMail) | Should -BeFalse
 
-      # Case 3: Missing Graph grant -> fails closed before ANY write or code deployment (preserves existing deployment).
+      # Case 4: Missing Graph grant -> fails closed before ANY write or code deployment (preserves existing deployment).
       $markerBlocked = Join-Path $sandbox 'deployed-blocked'
       $env:SETUP_TEST_DEPLOY_MARKER = $markerBlocked
       $env:SETUP_TEST_HOSTED_MAIL = '0'
       $env:SETUP_TEST_MISSING_GRANT = '1'
-      $badOut = & pwsh -NoProfile -File $driverPath -PromoteScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $badOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
       $LASTEXITCODE | Should -Be 1
       (@($badOut) -join "`n") | Should -Match 'consent\.grantChangesRequiredWhileSkipped'
       (Test-Path -LiteralPath $markerBlocked) | Should -BeFalse
+
+      # Case 5: Normal Setup-PostDeploy.ps1 with unconfigured Easy Auth -> blocks viewer-app AllPrincipals consent without #43.
+      $markerNoEasyAuth = Join-Path $sandbox 'deployed-no-easyauth'
+      $env:SETUP_TEST_DEPLOY_MARKER = $markerNoEasyAuth
+      $env:SETUP_TEST_MISSING_GRANT = '0'
+      $env:SETUP_TEST_UNAUTH_WEBAPP = '1'
+      $noEasyOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') -NormalMode 2>&1
+      $LASTEXITCODE | Should -Be 1
+      (@($noEasyOut) -join "`n") | Should -Match 'consent\.easyAuthConsentRequiresSetupClient'
+      (Test-Path -LiteralPath $markerNoEasyAuth) | Should -BeFalse
+
+      # Case 6: Normal Setup-PostDeploy.ps1 with workloads disabled and already-protected Web App -> preserves existing optional ownership journals!
+      $markerNormal = Join-Path $sandbox 'deployed-normal'
+      $env:SETUP_TEST_DEPLOY_MARKER = $markerNormal
+      $env:SETUP_TEST_UNAUTH_WEBAPP = '0'
+      $normalOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') -NormalMode 2>&1
+      $LASTEXITCODE | Should -Be 0 -Because (@($normalOut) -join "`n")
+      (Test-Path -LiteralPath $markerNormal) | Should -BeTrue
     }
     finally {
-      foreach ($v in 'SETUP_TEST_DEPLOY_MARKER', 'SETUP_TEST_MISSING_GRANT', 'SETUP_TEST_HOSTED_MAIL') {
+      foreach ($v in 'SETUP_TEST_DEPLOY_MARKER', 'SETUP_TEST_MISSING_GRANT', 'SETUP_TEST_HOSTED_MAIL', 'SETUP_TEST_HOSTED_TEAMS', 'SETUP_TEST_MISSING_HOST_GROUP', 'SETUP_TEST_UNAUTH_WEBAPP') {
         [Environment]::SetEnvironmentVariable($v, $null, 'Process')
       }
     }

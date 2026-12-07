@@ -5,6 +5,8 @@ $global:runId = [guid]::NewGuid().ToString('D')
 $global:reportHtml = '<html><body>maester-3.0.0-verified-report</body></html>'
 $global:reportBytes = [Text.Encoding]::UTF8.GetBytes($global:reportHtml)
 $global:reportSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($global:reportBytes)).ToLowerInvariant()
+$global:baselineZipBytes = [Text.Encoding]::UTF8.GetBytes('retained-baseline-2.2.0-zip-bytes')
+$global:baselineZipSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($global:baselineZipBytes)).ToLowerInvariant()
 $global:archiveBlob = "maester-report-2026-12-06-230000-$($global:runId).html.gz"
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Microsoft.PowerShell.Core\Import-Module (Join-Path $root 'scripts/FunctionValidation.Core.psm1') -Force
@@ -47,6 +49,10 @@ function Throw-Http404 {
 }
 function Invoke-RawHttpGet {
   param([string]$Uri, [hashtable]$Headers)
+  if ($Uri -eq 'https://func-test.scm.azurewebsites.net/api/vfs/data/SitePackages/baseline-220.zip') {
+    $zipBytes = if ($env:VALIDATION_TEST_MODE -eq 'legacy-220-wrong-zip-sha') { [Text.Encoding]::UTF8.GetBytes('different-zip-bytes') } else { $global:baselineZipBytes }
+    return [pscustomobject]@{ StatusCode = 200; Bytes = $zipBytes; ContentEncoding = ''; ContentType = 'application/zip' }
+  }
   if ($Uri -eq "https://sttest.blob.core.windows.net/archive/$($global:archiveBlob)") {
     Assert-BlobHeaders -Headers $Headers -Context "GET raw archive"
     [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'archive-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-archive</html>') } else { $global:reportBytes }
@@ -82,6 +88,9 @@ function Invoke-WebRequest {
   if ($Method -eq 'GET' -and $Uri -eq 'https://func-test.scm.azurewebsites.net/api/vfs/site/wwwroot/Modules/Maester/2.2.0/Maester.psd1') {
     return [pscustomobject]@{ StatusCode = 200; Content = '@{ ModuleVersion = "2.2.0" }' }
   }
+  if ($Method -eq 'GET' -and $Uri -eq 'https://func-test.scm.azurewebsites.net/api/vfs/data/SitePackages/packagename.txt') {
+    return [pscustomobject]@{ StatusCode = 200; Content = 'baseline-220.zip' }
+  }
   if ($Method -eq 'POST' -and $Uri -like '*/admin/functions/MaesterValidationTrigger') {
     $global:triggerCalled = $true
     $global:requestId = ($Body | ConvertFrom-Json).input
@@ -92,7 +101,7 @@ function Invoke-WebRequest {
   if ($Method -eq 'GET' -and $Uri -eq 'https://sttest.blob.core.windows.net/latest/latest.html') {
     Assert-BlobHeaders -Headers $Headers -Context "GET latest"
     [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'latest-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-latest</html>') } else { $global:reportBytes }
-    $etag = if ($env:VALIDATION_TEST_MODE -eq 'legacy-220-stale-latest') { '"etag-old"' } else { '"etag-new"' }
+    $etag = if ($env:VALIDATION_TEST_MODE -in 'legacy-220-stale-latest', 'legacy-220-unchanged-etag-fresh-time') { '"etag-old"' } else { '"etag-new"' }
     $lastMod = if ($env:VALIDATION_TEST_MODE -eq 'legacy-220-stale-latest') { 'Mon, 01 Jan 2024 00:00:00 GMT' } else { [datetimeoffset]::UtcNow.ToString('R') }
     return [pscustomobject]@{ StatusCode = 200; Content = $bytes; Headers = @{ ETag = $etag; 'Last-Modified' = $lastMod } }
   }
@@ -113,6 +122,10 @@ function Invoke-RestMethod {
   }
   if ($Uri -match '/providers/Microsoft.Storage/storageAccounts/sttest\?api-version=') {
     return [pscustomobject]@{ name = 'sttest' }
+  }
+  if ($Uri -match '/providers/Microsoft.Web/sites/func-test/config/appsettings/list\?api-version=') {
+    $hostGroup = if ($env:VALIDATION_TEST_MODE -eq 'webapp-missing-host-group') { '' } else { '44444444-4444-4444-8444-444444444444' }
+    return [pscustomobject]@{ properties = [pscustomobject]@{ SECURITY_GROUP_OBJECT_ID = $hostGroup } }
   }
   if ($Uri -match '/providers/Microsoft.Web/sites/web-test/config/authsettingsV2\?api-version=') {
     $isPrivate = ($env:VALIDATION_TEST_MODE -ne 'webapp-unauthenticated')
@@ -147,7 +160,7 @@ function Invoke-RestMethod {
     if ($env:VALIDATION_TEST_MODE -eq 'missing') { Throw-Http404 }
     $receiptId = if ($env:VALIDATION_TEST_MODE -eq 'stale') { [guid]::NewGuid().ToString('D') } else { $global:requestId }
     $state = if ($env:VALIDATION_TEST_MODE -eq 'failed') { 'Failed' } else { 'Succeeded' }
-    if ($env:VALIDATION_TEST_MODE -in 'legacy-220', 'legacy-220-stale-latest') {
+    if ($env:VALIDATION_TEST_MODE -in 'legacy-220', 'legacy-220-stale-latest', 'legacy-220-unchanged-etag-fresh-time') {
       return [pscustomobject]@{
         schemaVersion = 1
         validationId  = $receiptId
@@ -203,13 +216,16 @@ try {
   }
   if ($env:VALIDATION_TEST_WEBAPP) {
     $invokeParams['WebAppName'] = $env:VALIDATION_TEST_WEBAPP
-    $invokeParams['ExpectedSecurityGroupId'] = '44444444-4444-4444-8444-444444444444'
+    if ($env:VALIDATION_TEST_MODE -ne 'webapp-missing-expected-group') {
+      $invokeParams['ExpectedSecurityGroupId'] = '44444444-4444-4444-8444-444444444444'
+    }
   }
   if ($env:VALIDATION_TEST_MODE -in 'expected-workload-missing', 'expected-workload-present') {
     $invokeParams['ExpectedWorkloads'] = @('ExchangeOnline')
   }
-  if ($env:VALIDATION_TEST_MODE -in 'legacy-220', 'legacy-220-still-300-receipt', 'legacy-220-still-300-adapter', 'legacy-220-stale-latest') {
+  if ($env:VALIDATION_TEST_MODE -in 'legacy-220', 'legacy-220-still-300-receipt', 'legacy-220-still-300-adapter', 'legacy-220-stale-latest', 'legacy-220-unchanged-etag-fresh-time', 'legacy-220-wrong-zip-sha') {
     $invokeParams['LegacyMaester220'] = $true
+    $invokeParams['ExpectedBaselinePackageSha256'] = $global:baselineZipSha256
   }
   $result = & (Join-Path $root 'scripts/Invoke-FunctionValidation.ps1') @invokeParams
   $result | ConvertTo-Json -Compress

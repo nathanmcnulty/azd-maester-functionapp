@@ -35,6 +35,30 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Test-ZipContainsMaester300 {
+  param([Parameter(Mandatory)][string]$Path)
+  try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+      foreach ($entry in $archive.Entries) {
+        $norm = $entry.FullName.Replace('\', '/')
+        if ($norm -ieq 'MaesterTimerTrigger/Maester300Assessment.ps1' -or $norm -ilike 'Modules/Maester/3.0.0/*') {
+          return $true
+        }
+      }
+      return $false
+    }
+    finally {
+      $archive.Dispose()
+    }
+  }
+  catch {
+    # Non-ZIP test artifacts (e.g. stub bytes in unit tests) are treated as non-3.0.0 baseline bytes.
+    return $false
+  }
+}
+
 $isCallerPackage = -not [string]::IsNullOrWhiteSpace($PackagePath)
 $shouldDeleteZip = $false
 $zipPath = $null
@@ -43,6 +67,8 @@ $resolvedRetain = $null
 $retainParent = $null
 $previousPackagePath = $null
 $previousPackageSha256 = $null
+$baselinePackagePath = $null
+$baselinePackageSha256 = $null
 
 try {
   if ($isCallerPackage) {
@@ -58,6 +84,42 @@ try {
       if (-not [string]::IsNullOrWhiteSpace($retainParent) -and -not (Test-Path -LiteralPath $retainParent -PathType Container)) {
         $null = New-Item -ItemType Directory -Path $retainParent -Force
       }
+
+      # Durably persist the original non-3.0.0 baseline BEFORE config-zip runs, so activation
+      # failures, timeouts, metadata-recording failures, or retries NEVER relabel a 3.0.0 candidate
+      # as the prior baseline.
+      $retainStem = [IO.Path]::GetFileNameWithoutExtension($resolvedRetain)
+      $retainExt = [IO.Path]::GetExtension($resolvedRetain)
+      $baselineJournalPath = Join-Path $retainParent "$retainStem.baseline.json"
+      if (Test-Path -LiteralPath $baselineJournalPath -PathType Leaf) {
+        $journal = Get-Content -LiteralPath $baselineJournalPath -Raw | ConvertFrom-Json
+        if ($journal -and $journal.baselinePackagePath -and $journal.baselinePackageSha256 -and
+            (Test-Path -LiteralPath ([string]$journal.baselinePackagePath) -PathType Leaf)) {
+          $baselinePackagePath = [string]$journal.baselinePackagePath
+          $baselinePackageSha256 = [string]$journal.baselinePackageSha256
+        }
+      }
+      elseif (Test-Path -LiteralPath $resolvedRetain -PathType Leaf) {
+        if (-not (Test-ZipContainsMaester300 -Path $resolvedRetain)) {
+          $baselinePackageSha256 = (Get-FileHash -LiteralPath $resolvedRetain -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+          $baseShort = $baselinePackageSha256.Substring(0, 8)
+          $baselinePackagePath = Join-Path $retainParent "$retainStem.baseline-$baseShort$retainExt"
+          if (-not (Test-Path -LiteralPath $baselinePackagePath -PathType Leaf)) {
+            $tmpBaseCopy = "$baselinePackagePath.$([guid]::NewGuid().ToString('N')).tmp"
+            Copy-Item -LiteralPath $resolvedRetain -Destination $tmpBaseCopy -Force
+            [IO.File]::Move($tmpBaseCopy, $baselinePackagePath)
+          }
+          $tmpJournal = "$baselineJournalPath.$([guid]::NewGuid().ToString('N')).tmp"
+          [ordered]@{
+            baselinePackagePath   = $baselinePackagePath
+            baselinePackageSha256 = $baselinePackageSha256
+            recordedAt            = (Get-Date).ToUniversalTime().ToString('o')
+          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $tmpJournal -Encoding utf8
+          [IO.File]::Move($tmpJournal, $baselineJournalPath)
+          Write-Host "Durably recorded baseline package at '$baselinePackagePath' (SHA-256: $baselinePackageSha256)."
+        }
+      }
+
       $buildZipPath = "$resolvedRetain.build-$([guid]::NewGuid().ToString('N')).zip"
       & (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $buildZipPath | Out-Null
       $zipPath = $buildZipPath
@@ -143,6 +205,8 @@ try {
       Retained              = (-not $shouldDeleteZip)
       PreviousPackagePath   = $previousPackagePath
       PreviousPackageSha256 = $previousPackageSha256
+      BaselinePackagePath   = $baselinePackagePath
+      BaselinePackageSha256 = $baselinePackageSha256
     }
   }
 }

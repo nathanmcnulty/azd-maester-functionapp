@@ -178,8 +178,16 @@ function Assert-RuntimeWebAppPrivateAuth {
     [Parameter(Mandatory = $true)][string]$AppName,
     [Parameter(Mandatory = $true)][string]$AppResourceGroupName,
     [Parameter(Mandatory = $true)][string]$ArmToken,
-    [string]$ExpectedSecurityGroupId
+    [Parameter(Mandatory = $true)][string]$ExpectedSecurityGroupId
   )
+
+  $expectedGroupGuid = [guid]::Empty
+  if ([string]::IsNullOrWhiteSpace($ExpectedSecurityGroupId) -or
+      -not [guid]::TryParse($ExpectedSecurityGroupId.Trim(), [ref]$expectedGroupGuid) -or
+      $expectedGroupGuid -eq [guid]::Empty) {
+    throw "Refusing to publish report to Web App '$AppName': independently configured SECURITY_GROUP_OBJECT_ID / EASY_AUTH_SECURITY_GROUP_OBJECT_ID GUID is required."
+  }
+  $expectedGroup = $expectedGroupGuid.ToString('D')
 
   $subscriptionId = $null
   $azCtx = Get-AzContext -ErrorAction SilentlyContinue
@@ -242,11 +250,8 @@ function Assert-RuntimeWebAppPrivateAuth {
   if (-not ($platformEnabled -and $requireAuth -and $validUnauthAction -and $requireHttps -and $aadEnabled -and $allowedGroups.Count -ge 1)) {
     throw "Refusing to publish report to Web App '$AppName': private Easy Auth with Entra ID security group protection is not active."
   }
-  if (-not [string]::IsNullOrWhiteSpace($ExpectedSecurityGroupId)) {
-    $expectedGroup = $ExpectedSecurityGroupId.Trim()
-    if ($allowedGroups.Count -ne 1 -or -not [StringComparer]::OrdinalIgnoreCase.Equals($allowedGroups[0], $expectedGroup)) {
-      throw "Refusing to publish report to Web App '$AppName': Easy Auth allowed groups ($($allowedGroups -join ', ')) did not match expected security group '$expectedGroup'."
-    }
+  if ($allowedGroups.Count -ne 1 -or -not [StringComparer]::OrdinalIgnoreCase.Equals($allowedGroups[0], $expectedGroup)) {
+    throw "Refusing to publish report to Web App '$AppName': Easy Auth allowed groups ($($allowedGroups -join ', ')) did not match expected security group '$expectedGroup'."
   }
 }
 
@@ -358,6 +363,14 @@ $hasWebAppName = -not [string]::IsNullOrWhiteSpace($WebAppName)
 $hasWebAppRg = -not [string]::IsNullOrWhiteSpace($WebAppResourceGroupName)
 if ($hasWebAppName -xor $hasWebAppRg) {
   throw 'Incomplete Web App destination configuration: both WEB_APP_NAME and WEB_APP_RESOURCE_GROUP_NAME must be set together.'
+}
+if ($useMaester300 -and $hasWebAppName) {
+  $expectedGroupGuidCheck = [guid]::Empty
+  if ([string]::IsNullOrWhiteSpace($ExpectedSecurityGroupId) -or
+      -not [guid]::TryParse($ExpectedSecurityGroupId, [ref]$expectedGroupGuidCheck) -or
+      $expectedGroupGuidCheck -eq [guid]::Empty) {
+    throw 'Incomplete Web App security configuration: SECURITY_GROUP_OBJECT_ID (or EASY_AUTH_SECURITY_GROUP_OBJECT_ID) GUID is required on the Function App host when WEB_APP_NAME is configured.'
+  }
 }
 $hasMailSender = -not [string]::IsNullOrWhiteSpace($MailSender)
 $hasMailRecipient = -not [string]::IsNullOrWhiteSpace($MailRecipient)
