@@ -31,13 +31,20 @@ Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
      verify timer health only after acceptance or rollback completes.
 4. **Enforce the consent prerequisite.**
    - The `#43` tenant-owned setup client and explicit consent plan is a
-     **prerequisite for any grant-changing lab path**.
-   - A package-only lab against an **already approved managed identity** (zero
-     Graph grant changes, verified by `scripts/FunctionConsentGate.psm1` with
-     `-SkipGraphGrantChanges`) is a narrower exercise.
-   - Keep `MAIL_RECIPIENT` unset unless scoped mailbox delivery (`Mail.Send` +
-     Exchange RBAC for Applications / ApplicationAccessPolicy) is explicitly
-     approved in lab scope.
+     **prerequisite for any grant-changing lab path**. On this branch,
+     `-ApproveGraphGrantChanges` does **not** bypass `#43` onto the Azure CLI
+     token path; any missing Graph grant fails closed before RBAC, Graph, Easy
+     Auth, or code writes.
+   - A package-only lab against an **already approved managed identity** uses
+     `-PackageOnly` / `-SkipGraphGrantChanges`, which performs **zero**
+     permission, RBAC, Graph, or Easy Auth writes (only read-only Graph delta
+     and private Web App `authsettingsV2` verification) before deploying the
+     Function package.
+   - Keep `MAIL_SENDER` and `MAIL_RECIPIENT` unset unless a dedicated authorized
+     sender mailbox (`MAIL_SENDER` distinct from `MAIL_RECIPIENT`) and scoped
+     `Mail.Send` (Exchange RBAC for Applications / ApplicationAccessPolicy) are
+     explicitly reviewed and approved (`-ApproveMailSendGrant`) in lab scope.
+     Existing broad `Mail.Send` grants also fail closed without scope review.
 
 ## Acceptance Gates
 
@@ -145,27 +152,41 @@ next run**):
 ### Gate 7: Hosted Rollback to Retained Actual 2.2.0 Baseline
 
 - Keep `MaesterTimerTrigger` quiesced during rollback.
+- **Note on baseline commit `5d64da0d09bd78e320a71d436d56453273f34273`:**
+  The historical `origin/main` baseline commit's `Deploy-FunctionCode.ps1`
+  deleted temporary ZIPs after deploy, its `MaesterTimerTrigger/run.ps1`
+  declared an extra unbound `$ValidationId` parameter, and its
+  `Invoke-FunctionValidation.ps1` omitted `x-ms-date` on Blob REST requests.
+  Therefore, pre-flight baseline preservation MUST capture the exact prior
+  deployed ZIP bytes (or the `.prev-<timestamp>-<sha8>.zip` rotated by
+  `Deploy-FunctionCode.ps1 -RetainPackagePath`) plus exported Function App
+  application settings JSON, `authsettingsV2` JSON, and Graph
+  `appRoleAssignments` JSON before promoting 3.0.0.
 - Deploy the **retained, previously validated 2.2.0 baseline ZIP bytes** to the
   **same Function App and managed identity** using:
   `scripts/Deploy-FunctionCode.ps1 -PackagePath <retained-220.zip> -ExpectedPackageSha256 <baseline-sha256>`.
-- Restore and compare against the pre-flight baseline snapshot:
+- Restore the exact captured pre-flight application settings JSON and compare
+  against the pre-flight baseline snapshot:
   - Runtime (`functionAppConfig.runtime` / `linuxFxVersion`)
   - Timer schedule and enablement (`AzureWebJobs.MaesterTimerTrigger.Disabled`)
   - Workload and mail settings (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`,
-    `INCLUDE_AZURE`, `MAIL_RECIPIENT`)
+    `INCLUDE_AZURE`, `MAIL_SENDER`, `MAIL_RECIPIENT`)
   - Destinations (`STORAGE_ACCOUNT_NAME`, `WEB_APP_NAME`,
     `WEB_APP_RESOURCE_GROUP_NAME`)
   - Easy Auth (`authsettingsV2`)
   - Complete Graph `appRoleAssignment` IDs (recorded immediately after rollback)
 - Restart the Function App to force a cold start on Maester `2.2.0`.
-- Validate using the **matching `origin/main` 2.2.0 baseline checkout validator**
-  (`Invoke-FunctionValidation.ps1` from `5d64da0d09bd78e320a71d436d56453273f34273`)
-  with a fresh `validationId`, and confirm:
+- Validate using the **fixed validator's legacy baseline mode**:
+  `scripts/Invoke-FunctionValidation.ps1 -LegacyMaester220 ...` (which sends
+  fresh RFC1123 `x-ms-date` headers, verifies the correlated 2.2.0
+  `validation/<validationId>.json` receipt, verifies `authsettingsV2` on the
+  optional Web App, and reads back `latest/latest.html` and Web App
+  `index.html`), and confirm:
   - Worker loads `Maester/2.2.0` and both triggers load cleanly.
   - A fresh correlated `validation/<validationId>.json` receipt reports
     `status: "Succeeded"`.
   - `latest/latest.html` (and Web App `index.html` when enabled) updates to the
-    fresh 2.2.0 report and matches its decompressed archive byte-for-byte.
+    fresh 2.2.0 report and matches byte-for-byte.
   - Historical 3.0.0 archives in `archive/` remain intact.
 - Re-enable `MaesterTimerTrigger` (`AzureWebJobs.MaesterTimerTrigger.Disabled=false`
   or remove override) and verify timer trigger schedule health.

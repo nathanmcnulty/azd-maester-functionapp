@@ -38,39 +38,70 @@ $ErrorActionPreference = 'Stop'
 $isCallerPackage = -not [string]::IsNullOrWhiteSpace($PackagePath)
 $shouldDeleteZip = $false
 $zipPath = $null
+$buildZipPath = $null
+$previousPackagePath = $null
+$previousPackageSha256 = $null
 
-if ($isCallerPackage) {
-  $zipPath = (Resolve-Path -LiteralPath $PackagePath -ErrorAction Stop).Path
-  if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
-    throw "Specified deployment package does not exist: $PackagePath"
-  }
-}
-else {
-  $zipPath = if (-not [string]::IsNullOrWhiteSpace($RetainPackagePath)) {
-    $resolvedRetain = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RetainPackagePath)
-    if (Test-Path -LiteralPath $resolvedRetain) {
-      Remove-Item -LiteralPath $resolvedRetain -Force
+try {
+  if ($isCallerPackage) {
+    $zipPath = (Resolve-Path -LiteralPath $PackagePath -ErrorAction Stop).Path
+    if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+      throw "Specified deployment package does not exist: $PackagePath"
     }
-    $resolvedRetain
   }
   else {
-    $shouldDeleteZip = $true
-    Join-Path ([IO.Path]::GetTempPath()) "function-app-deploy-$([guid]::NewGuid().ToString('N')).zip"
+    if (-not [string]::IsNullOrWhiteSpace($RetainPackagePath)) {
+      $resolvedRetain = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RetainPackagePath)
+      $retainParent = Split-Path -Path $resolvedRetain -Parent
+      if (-not [string]::IsNullOrWhiteSpace($retainParent) -and -not (Test-Path -LiteralPath $retainParent -PathType Container)) {
+        $null = New-Item -ItemType Directory -Path $retainParent -Force
+      }
+      $buildZipPath = "$resolvedRetain.build-$([guid]::NewGuid().ToString('N')).zip"
+      & (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $buildZipPath | Out-Null
+
+      $builtHash = (Get-FileHash -LiteralPath $buildZipPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+      if (-not [string]::IsNullOrWhiteSpace($ExpectedPackageSha256) -and
+          -not [StringComparer]::OrdinalIgnoreCase.Equals($builtHash, $ExpectedPackageSha256.Trim())) {
+        throw "Deployment ZIP SHA-256 ($builtHash) did not match expected ($($ExpectedPackageSha256.Trim()))."
+      }
+
+      if (Test-Path -LiteralPath $resolvedRetain -PathType Leaf) {
+        $previousPackageSha256 = (Get-FileHash -LiteralPath $resolvedRetain -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        $stem = [IO.Path]::GetFileNameWithoutExtension($resolvedRetain)
+        $ext = [IO.Path]::GetExtension($resolvedRetain)
+        $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+        $shortHash = $previousPackageSha256.Substring(0, 8)
+        $candidate = Join-Path $retainParent "$stem.prev-$stamp-$shortHash$ext"
+        $suffix = 1
+        while (Test-Path -LiteralPath $candidate) {
+          $candidate = Join-Path $retainParent "$stem.prev-$stamp-$shortHash-$suffix$ext"
+          $suffix++
+        }
+        [IO.File]::Move($resolvedRetain, $candidate)
+        $previousPackagePath = $candidate
+        Write-Host "Preserved previous retained package at '$previousPackagePath' (SHA-256: $previousPackageSha256)."
+      }
+
+      [IO.File]::Move($buildZipPath, $resolvedRetain)
+      $buildZipPath = $null
+      $zipPath = $resolvedRetain
+    }
+    else {
+      $shouldDeleteZip = $true
+      $zipPath = Join-Path ([IO.Path]::GetTempPath()) "function-app-deploy-$([guid]::NewGuid().ToString('N')).zip"
+      & (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $zipPath | Out-Null
+    }
   }
-  & (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $zipPath
-}
 
-$packageSha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-if (-not [string]::IsNullOrWhiteSpace($ExpectedPackageSha256) -and
-    -not [StringComparer]::OrdinalIgnoreCase.Equals($packageSha256, $ExpectedPackageSha256.Trim())) {
-  if ($shouldDeleteZip) { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue }
-  throw "Deployment ZIP SHA-256 ($packageSha256) did not match expected ($($ExpectedPackageSha256.Trim()))."
-}
+  $packageSha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+  if (-not [string]::IsNullOrWhiteSpace($ExpectedPackageSha256) -and
+      -not [StringComparer]::OrdinalIgnoreCase.Equals($packageSha256, $ExpectedPackageSha256.Trim())) {
+    throw "Deployment ZIP SHA-256 ($packageSha256) did not match expected ($($ExpectedPackageSha256.Trim()))."
+  }
 
-Write-Host "Deploying function code to '$FunctionAppName' (ZIP SHA-256: $packageSha256)..."
-$maxRetries = 3
-$deployed = $false
-try {
+  Write-Host "Deploying function code to '$FunctionAppName' (ZIP SHA-256: $packageSha256)..."
+  $maxRetries = 3
+  $deployed = $false
   for ($attempt = 1; $attempt -le $maxRetries; $attempt++) {
     Write-Host "Zip deploy attempt $attempt of $maxRetries..."
     $deployOutput = & az functionapp deployment source config-zip `
@@ -106,15 +137,20 @@ try {
   Write-Host "Function code deployed successfully to '$FunctionAppName' (ZIP SHA-256: $packageSha256)."
   if ($PassThru) {
     return [pscustomobject]@{
-      FunctionAppName = $FunctionAppName
-      PackagePath     = if ($shouldDeleteZip) { $null } else { $zipPath }
-      PackageSha256   = $packageSha256
-      Retained        = (-not $shouldDeleteZip)
+      FunctionAppName       = $FunctionAppName
+      PackagePath           = if ($shouldDeleteZip) { $null } else { $zipPath }
+      PackageSha256         = $packageSha256
+      Retained              = (-not $shouldDeleteZip)
+      PreviousPackagePath   = $previousPackagePath
+      PreviousPackageSha256 = $previousPackageSha256
     }
   }
 }
 finally {
-  if ($shouldDeleteZip) {
+  if ($buildZipPath -and (Test-Path -LiteralPath $buildZipPath)) {
+    Remove-Item -LiteralPath $buildZipPath -Force -ErrorAction SilentlyContinue
+  }
+  if ($shouldDeleteZip -and $zipPath) {
     try {
       Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
     }

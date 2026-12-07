@@ -60,6 +60,9 @@ function Invoke-WebRequest {
   if ($Method -eq 'GET' -and $Uri -eq "https://sttest.blob.core.windows.net/archive/$($global:archiveBlob)") {
     Assert-BlobHeaders -Headers $Headers -Context "GET archive"
     [byte[]]$bytes = if ($env:VALIDATION_TEST_MODE -eq 'archive-mismatch') { [Text.Encoding]::UTF8.GetBytes('<html>stale-archive</html>') } else { $global:reportBytes }
+    if ($env:VALIDATION_TEST_MODE -eq 'already-decoded-archive') {
+      return [pscustomobject]@{ StatusCode = 200; Content = $bytes }
+    }
     return [pscustomobject]@{ StatusCode = 200; Content = (Compress-BytesGzip -Bytes $bytes) }
   }
   if ($Method -eq 'GET' -and $Uri -eq 'https://sttest.blob.core.windows.net/latest/latest.html') {
@@ -85,28 +88,66 @@ function Invoke-RestMethod {
   if ($Uri -match '/providers/Microsoft.Storage/storageAccounts/sttest\?api-version=') {
     return [pscustomobject]@{ name = 'sttest' }
   }
+  if ($Uri -match '/providers/Microsoft.Web/sites/web-test/config/authsettingsV2\?api-version=') {
+    $isPrivate = ($env:VALIDATION_TEST_MODE -ne 'webapp-unauthenticated')
+    return [pscustomobject]@{
+      properties = [pscustomobject]@{
+        platform          = [pscustomobject]@{ enabled = $isPrivate }
+        globalValidation  = [pscustomobject]@{ requireAuthentication = $isPrivate }
+        httpSettings      = [pscustomobject]@{ requireHttps = $true }
+        identityProviders = [pscustomobject]@{
+          azureActiveDirectory = [pscustomobject]@{
+            enabled    = $isPrivate
+            validation = [pscustomobject]@{
+              defaultAuthorizationPolicy = [pscustomobject]@{
+                allowedPrincipals = [pscustomobject]@{
+                  groups = if ($isPrivate) { @('44444444-4444-4444-8444-444444444444') } else { @() }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
   if ($Uri -like 'https://sttest.blob.core.windows.net/validation/*.json') {
     Assert-BlobHeaders -Headers $Headers -Context "GET receipt"
     if ($env:VALIDATION_TEST_MODE -eq 'missing') { Throw-Http404 }
     $receiptId = if ($env:VALIDATION_TEST_MODE -eq 'stale') { [guid]::NewGuid().ToString('D') } else { $global:requestId }
     $state = if ($env:VALIDATION_TEST_MODE -eq 'failed') { 'Failed' } else { 'Succeeded' }
+    if ($env:VALIDATION_TEST_MODE -eq 'legacy-220') {
+      return [pscustomobject]@{
+        schemaVersion = 1
+        validationId  = $receiptId
+        invocationId  = [guid]::NewGuid().ToString('D')
+        status        = $state
+      }
+    }
     $webAppState = if ($env:VALIDATION_TEST_WEBAPP) { 'Published' } else { 'Disabled' }
+    $assessmentObj = [ordered]@{
+      runId        = $global:runId
+      reportSha256 = $global:reportSha256
+      jsonSha256   = 'b' * 64
+      counts       = [pscustomobject]@{
+        PassedCount = 2; FailedCount = 0; InvestigateCount = 0
+        SkippedCount = 0; NotRunCount = 0; ErrorCount = 0; TotalCount = 2
+      }
+      coreCases    = [pscustomobject]@{ 'MT.1068' = 'Passed'; 'MT.1069' = 'Passed' }
+    }
+    if ($env:VALIDATION_TEST_MODE -ne 'missing-workloads') {
+      $workloadMap = [ordered]@{}
+      if ($env:VALIDATION_TEST_MODE -eq 'expected-workload-present') {
+        $workloadMap['ExchangeOnline'] = [pscustomobject]@{ ExecutedCount = 1; SampleControls = @('CIS.M365.1.3.6') }
+      }
+      $assessmentObj['workloads'] = [pscustomobject]$workloadMap
+    }
     return [pscustomobject]@{
       schemaVersion = 1
       validationId  = $receiptId
       invocationId  = [guid]::NewGuid().ToString('D')
       status        = $state
       runtime       = [pscustomobject]@{ powerShell = '7.4.17'; dotnet = '8.0.28'; maester = '3.0.0' }
-      assessment    = [pscustomobject]@{
-        runId        = $global:runId
-        reportSha256 = $global:reportSha256
-        jsonSha256   = 'b' * 64
-        counts       = [pscustomobject]@{
-          PassedCount = 2; FailedCount = 0; InvestigateCount = 0
-          SkippedCount = 0; NotRunCount = 0; ErrorCount = 0; TotalCount = 2
-        }
-        coreCases    = [pscustomobject]@{ 'MT.1068' = 'Passed'; 'MT.1069' = 'Passed' }
-      }
+      assessment    = [pscustomobject]$assessmentObj
       publication   = [pscustomobject]@{
         archive     = 'Published'
         archiveBlob = $global:archiveBlob
@@ -129,6 +170,12 @@ try {
     PassThru           = $true
   }
   if ($env:VALIDATION_TEST_WEBAPP) { $invokeParams['WebAppName'] = $env:VALIDATION_TEST_WEBAPP }
+  if ($env:VALIDATION_TEST_MODE -in 'expected-workload-missing', 'expected-workload-present') {
+    $invokeParams['ExpectedWorkloads'] = @('ExchangeOnline')
+  }
+  if ($env:VALIDATION_TEST_MODE -eq 'legacy-220') {
+    $invokeParams['LegacyMaester220'] = $true
+  }
   $result = & (Join-Path $root 'scripts/Invoke-FunctionValidation.ps1') @invokeParams
   $result | ConvertTo-Json -Compress
   exit 0

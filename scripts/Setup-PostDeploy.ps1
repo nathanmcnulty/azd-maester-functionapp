@@ -48,6 +48,12 @@ param(
   [switch]$SkipGraphGrantChanges,
 
   [Parameter(Mandatory = $false)]
+  [switch]$PackageOnly,
+
+  [Parameter(Mandatory = $false)]
+  [string]$MailSender,
+
+  [Parameter(Mandatory = $false)]
   [string]$RetainPackagePath
 )
 
@@ -59,6 +65,7 @@ Set-Location $projectRoot
 
 Import-Module (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Maester-SetupHelpers.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'FunctionConsentGate.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'FunctionValidation.Core.psm1') -Force
 
 
 # ──────────────────────────────────────────────
@@ -124,6 +131,13 @@ if (-not $PSBoundParameters.ContainsKey('ApproveMailSendGrant')) {
 if (-not $PSBoundParameters.ContainsKey('SkipGraphGrantChanges')) {
   $SkipGraphGrantChanges = ConvertTo-BoolOrDefault -Value $env:SKIP_GRAPH_GRANT_CHANGES -Default $false
 }
+if (-not $PSBoundParameters.ContainsKey('PackageOnly')) {
+  $PackageOnly = ConvertTo-BoolOrDefault -Value $env:PACKAGE_ONLY -Default $false
+}
+$isPackageOnly = [bool]($PackageOnly -or $SkipGraphGrantChanges)
+if (-not $MailSender -and $env:MAIL_SENDER) {
+  $MailSender = $env:MAIL_SENDER
+}
 if (-not $RetainPackagePath) {
   $RetainPackagePath = Join-Path $projectRoot (Join-Path 'outputs' "$EnvironmentName-function-package.zip")
 }
@@ -184,7 +198,67 @@ $functionApp = Resolve-MaesterMainDeploymentTarget -EnvironmentValues $deploymen
 $functionAppName = [string]$functionApp.name
 $principalId = [string]$functionApp.identity.principalId
 Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'STORAGE_ACCOUNT_NAME' -Value $storageAccount.name
+Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_NAME' -Value $functionAppName
+Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_MI_PRINCIPAL_ID' -Value $principalId
 
+# ──────────────────────────────────────────────
+# Graph API permissions (pre-write consent gate)
+# ──────────────────────────────────────────────
+
+$mailSenderForGraph = if ($MailSender) { $MailSender.Trim() } else { '' }
+$mailRecipientForGraph = if ($env:MAIL_RECIPIENT) { $env:MAIL_RECIPIENT.Trim() } else { '' }
+$hasMailSender = -not [string]::IsNullOrWhiteSpace($mailSenderForGraph)
+$hasMailRecipient = -not [string]::IsNullOrWhiteSpace($mailRecipientForGraph)
+if ($hasMailSender -xor $hasMailRecipient) {
+  throw 'consent.mailSenderSeparationRequired: Both MAIL_SENDER and MAIL_RECIPIENT must be configured separately before enabling mail notifications.'
+}
+if ($hasMailSender -and $hasMailRecipient -and [StringComparer]::OrdinalIgnoreCase.Equals($mailSenderForGraph, $mailRecipientForGraph)) {
+  throw 'consent.mailSenderSeparationRequired: MAIL_SENDER must be a dedicated authorized sender mailbox separate from MAIL_RECIPIENT.'
+}
+$includeMailSend = ($hasMailSender -and $hasMailRecipient)
+
+$graphSpLookup = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'&`$select=id,appId,appRoles" -TenantId $TenantId
+$graphSpMatches = @($graphSpLookup.value)
+if ($graphSpMatches.Count -ne 1) {
+  throw 'Expected exactly one Microsoft Graph service principal while evaluating Graph permission consent plan.'
+}
+$preGrantAssignments = @(Get-MaesterGraphAppRoleAssignments -PrincipalObjectId $principalId -TenantId $TenantId)
+$grantPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principalId -GraphServicePrincipal $graphSpMatches[0] `
+  -CurrentAssignments $preGrantAssignments -PermissionProfile $PermissionProfile -IncludeMailSend $includeMailSend
+
+Write-Host ("Pre-grant Graph appRoleAssignment IDs for '$functionAppName': " + $(if ($grantPlan.CurrentAssignmentIds.Count) { $grantPlan.CurrentAssignmentIds -join ', ' } else { 'none' }))
+# The #43 tenant-owned setup client is not present on this branch, so HasTenantSetupClient is $false.
+# Any grant-changing path fails closed before any RBAC, Graph, Easy Auth, or code deployment writes.
+$consentDecision = Assert-MaesterConsentGate -GrantPlan $grantPlan `
+  -ApproveGraphGrantChanges ([bool]$ApproveGraphGrantChanges) `
+  -ApproveMailSendGrant ([bool]$ApproveMailSendGrant) `
+  -SkipGraphGrantChanges $isPackageOnly `
+  -HasTenantSetupClient $false `
+  -MailSender $mailSenderForGraph `
+  -MailRecipient $mailRecipientForGraph
+Write-Host "Graph consent gate: $($consentDecision.Action) — $($consentDecision.Reason)"
+
+$approvedAddedRoles = @()
+if ($grantPlan.RequiresGrantChanges) {
+  $approvedAddedRoles = @($grantPlan.MissingRoles)
+  & (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Grant-MaesterGraphPermissions.ps1') `
+    -TenantId $TenantId `
+    -PrincipalObjectId $principalId `
+    -PermissionProfile $PermissionProfile `
+    -IncludeMailSend $includeMailSend
+}
+
+$postGrantAssignments = @(Get-MaesterGraphAppRoleAssignments -PrincipalObjectId $principalId -TenantId $TenantId)
+$deltaCheck = Assert-MaesterGraphGrantDelta -GrantPlan $grantPlan `
+  -PreGrantAssignments $preGrantAssignments `
+  -PostGrantAssignments $postGrantAssignments `
+  -ApprovedAddedRoles $approvedAddedRoles
+$postGrantAssignmentIds = @($postGrantAssignments | Where-Object { $_ -and $_.PSObject.Properties['id'] -and $_.id } | ForEach-Object { [string]$_.id } | Sort-Object -Unique)
+Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'GRAPH_APPROLE_ASSIGNMENT_IDS' -Values $postGrantAssignmentIds
+Write-Host ("Verified Graph appRoleAssignment IDs for '$functionAppName' (pre=$($deltaCheck.PreCount), post=$($deltaCheck.PostCount), added=$($deltaCheck.AddedRoleIds.Count)): " + $(if ($postGrantAssignmentIds.Count) { $postGrantAssignmentIds -join ', ' } else { 'none' }))
+Write-Host "Function App '$functionAppName' managed identity is configured for Maester Graph permissions."
+
+if (-not $isPackageOnly) {
 # ──────────────────────────────────────────────
 # Storage Blob Data Reader for signed-in user
 # ──────────────────────────────────────────────
@@ -228,64 +302,25 @@ if ($signedInUser -and $signedInUser.id) {
 else {
   Write-Warning 'Signed-in user object id was not available. Storage Blob Data Reader assignment for user was skipped.'
 }
-
-# ──────────────────────────────────────────────
-# Persist verified Function App identity
-# ──────────────────────────────────────────────
-Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_NAME' -Value $functionAppName
-Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_MI_PRINCIPAL_ID' -Value $principalId
-
-# ──────────────────────────────────────────────
-# Grant Graph API permissions (explicit consent gate)
-# ──────────────────────────────────────────────
-
-$mailRecipientForGraph = if ($env:MAIL_RECIPIENT) { $env:MAIL_RECIPIENT.Trim() } else { '' }
-$includeMailSend = -not [string]::IsNullOrWhiteSpace($mailRecipientForGraph)
-
-$graphSpLookup = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'&`$select=id,appId,appRoles" -TenantId $TenantId
-$graphSpMatches = @($graphSpLookup.value)
-if ($graphSpMatches.Count -ne 1) {
-  throw 'Expected exactly one Microsoft Graph service principal while evaluating Graph permission consent plan.'
 }
-$preGrantAssignments = @(Get-MaesterGraphAppRoleAssignments -PrincipalObjectId $principalId -TenantId $TenantId)
-$grantPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principalId -GraphServicePrincipal $graphSpMatches[0] `
-  -CurrentAssignments $preGrantAssignments -PermissionProfile $PermissionProfile -IncludeMailSend $includeMailSend
-
-Write-Host ("Pre-grant Graph appRoleAssignment IDs for '$functionAppName': " + $(if ($grantPlan.CurrentAssignmentIds.Count) { $grantPlan.CurrentAssignmentIds -join ', ' } else { 'none' }))
-$consentDecision = Assert-MaesterConsentGate -GrantPlan $grantPlan `
-  -ApproveGraphGrantChanges ([bool]$ApproveGraphGrantChanges) `
-  -ApproveMailSendGrant ([bool]$ApproveMailSendGrant) `
-  -SkipGraphGrantChanges ([bool]$SkipGraphGrantChanges)
-Write-Host "Graph consent gate: $($consentDecision.Action) — $($consentDecision.Reason)"
-
-if ($grantPlan.RequiresGrantChanges) {
-  & (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Grant-MaesterGraphPermissions.ps1') `
-    -TenantId $TenantId `
-    -PrincipalObjectId $principalId `
-    -PermissionProfile $PermissionProfile `
-    -IncludeMailSend $includeMailSend
+else {
+  Write-Host 'Package-only mode active: skipping Storage Blob Data Reader, Exchange, Teams, Azure RBAC, and Easy Auth write paths.'
 }
-
-$postGrantAssignments = @(Get-MaesterGraphAppRoleAssignments -PrincipalObjectId $principalId -TenantId $TenantId)
-$postGrantAssignmentIds = @($postGrantAssignments | Where-Object { $_ -and $_.PSObject.Properties['id'] -and $_.id } | ForEach-Object { [string]$_.id } | Sort-Object -Unique)
-Set-MaesterAzdEnvJsonArray -EnvironmentName $EnvironmentName -Name 'GRAPH_APPROLE_ASSIGNMENT_IDS' -Values $postGrantAssignmentIds
-Write-Host ("Verified Graph appRoleAssignment IDs for '$functionAppName': " + $(if ($postGrantAssignmentIds.Count) { $postGrantAssignmentIds -join ', ' } else { 'none' }))
-Write-Host "Function App '$functionAppName' managed identity is configured for Maester Graph permissions."
 
 # ──────────────────────────────────────────────
 # Advanced workload setup (Exchange, Teams, Azure)
 # ──────────────────────────────────────────────
 
-$exchangeSetupStatus = if ($IncludeExchange) { 'pending' } else { 'disabled' }
-$teamsSetupStatus = if ($IncludeTeams) { 'pending' } else { 'disabled' }
-$azureSetupStatus = if ($IncludeAzure) { 'pending' } else { 'disabled' }
+$exchangeSetupStatus = if ($isPackageOnly) { if ($IncludeExchange) { 'preserved-package-only' } else { 'disabled' } } elseif ($IncludeExchange) { 'pending' } else { 'disabled' }
+$teamsSetupStatus = if ($isPackageOnly) { if ($IncludeTeams) { 'preserved-package-only' } else { 'disabled' } } elseif ($IncludeTeams) { 'pending' } else { 'disabled' }
+$azureSetupStatus = if ($isPackageOnly) { if ($IncludeAzure) { 'preserved-package-only' } else { 'disabled' } } elseif ($IncludeAzure) { 'pending' } else { 'disabled' }
 
 $exoAppRoleAssignmentIds = @()
 $teamsRoleAssignmentIds = @()
 $azureRoleAssignmentIds = @()
 $exoServicePrincipalDisplayName = $null
 
-if ($IncludeExchange -or $IncludeTeams) {
+if (-not $isPackageOnly -and ($IncludeExchange -or $IncludeTeams)) {
   try {
     $scopes = @(
       'Application.Read.All',
@@ -333,8 +368,8 @@ if ($IncludeExchange -and $exchangeSetupStatus -eq 'pending') {
 
   try {
     $miSp = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/${principalId}?`$select=id,appId,displayName"
-    if (-not $miSp -or -not $miSp.appId) {
-      throw 'Could not resolve managed identity service principal appId for Exchange setup.'
+    if (-not $miSp -or -not $miSp.appId -or [string]$miSp.id -cne $principalId) {
+      throw 'Could not resolve exact managed identity service principal id/appId for Exchange setup.'
     }
 
     $exoServicePrincipalDisplayName = $miSp.displayName
@@ -369,19 +404,19 @@ if ($IncludeExchange -and $exchangeSetupStatus -eq 'pending') {
     }
 
     try {
-      $roleAssignment = New-ManagementRoleAssignment -Role 'View-Only Configuration' -App $miSp.displayName -ErrorAction Stop
+      $roleAssignment = New-ManagementRoleAssignment -Role 'View-Only Configuration' -App $principalId -ErrorAction Stop
       if ($roleAssignment -and $roleAssignment.Identity) {
-        Write-Host "Assigned Exchange RBAC role 'View-Only Configuration' to '$($miSp.displayName)'."
+        Write-Host "Assigned Exchange RBAC role 'View-Only Configuration' to managed identity '$principalId' ($($miSp.displayName))."
       }
       else {
-        Write-Host "Ensured Exchange RBAC role 'View-Only Configuration' is assigned to '$($miSp.displayName)'."
+        Write-Host "Ensured Exchange RBAC role 'View-Only Configuration' is assigned to managed identity '$principalId' ($($miSp.displayName))."
       }
       $exchangeRbacOk = $true
     }
     catch {
       $message = $_.Exception.Message
       if ($message -match 'already exists') {
-        Write-Host "Exchange RBAC role 'View-Only Configuration' is already assigned to '$($miSp.displayName)'."
+        Write-Host "Exchange RBAC role 'View-Only Configuration' is already assigned to managed identity '$principalId' ($($miSp.displayName))."
         $exchangeRbacOk = $true
       }
       else {
@@ -469,37 +504,18 @@ if ($exoServicePrincipalDisplayName) {
 }
 
 # ──────────────────────────────────────────────
-# Deploy Function App code via zip deploy
-# ──────────────────────────────────────────────
-
-$deployArgs = @{
-  SubscriptionId    = $SubscriptionId
-  ResourceGroupName = $resolvedResourceGroupName
-  FunctionAppName   = $functionAppName
-  Plan              = $Plan
-  RetainPackagePath = $RetainPackagePath
-  PassThru          = $true
-}
-if ($IncludeExchange) {
-  $deployArgs['IncludeExchange'] = $true
-}
-if ($IncludeTeams) {
-  $deployArgs['IncludeTeams'] = $true
-}
-
-$deployResult = & "$PSScriptRoot\Deploy-FunctionCode.ps1" @deployArgs
-if ($deployResult -and $deployResult.PackageSha256) {
-  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'DEPLOYED_FUNCTION_PACKAGE_SHA256' -Value $deployResult.PackageSha256
-  if ($deployResult.PackagePath) {
-    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'DEPLOYED_FUNCTION_PACKAGE_PATH' -Value $deployResult.PackagePath
-  }
-}
-
-# ──────────────────────────────────────────────
-# Easy Auth on optional Web App
+# Easy Auth on optional Web App (configured/verified BEFORE deploying candidate code)
 # ──────────────────────────────────────────────
 
 if ($webApp) {
+  $webAppName = $webApp.name
+  $authPath = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName/providers/Microsoft.Web/sites/$webAppName/config/authsettingsV2?api-version=2023-12-01"
+  if ($isPackageOnly) {
+    $existingAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
+    Assert-WebAppPrivateAuth -AuthSettings $existingAuth -WebAppName $webAppName | Out-Null
+    Write-Host "Package-only mode: verified existing private Easy Auth with Entra ID security group protection on Web App '$webAppName'."
+  }
+  else {
   if (-not $SecurityGroupObjectId -and -not [string]::IsNullOrWhiteSpace($SecurityGroupDisplayName)) {
     Connect-MgGraphSilent -TenantId $TenantId -Scopes 'Group.Read.All','Directory.Read.All'
 
@@ -706,10 +722,11 @@ if ($webApp) {
     }
   } | ConvertTo-Json -Depth 15 -Compress
 
-  $authPath = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName/providers/Microsoft.Web/sites/$webAppName/config/authsettingsV2?api-version=2023-12-01"
   Invoke-RestMethod -Method PUT -Uri "https://management.azure.com$authPath" -Headers $armHeaders -Body $authPayload -ContentType 'application/json' | Out-Null
+  $verifiedAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
+  Assert-WebAppPrivateAuth -AuthSettings $verifiedAuth -WebAppName $webAppName | Out-Null
 
-  Write-Host "Configured Easy Auth for Web App '$webAppName'."
+  Write-Host "Configured and verified private Easy Auth for Web App '$webAppName'."
   Write-Host "Easy Auth Entra app display name: $easyAuthDisplayName"
   Write-Host "Easy Auth Entra app objectId: $($aadApp.id)"
   Write-Host "Easy Auth Entra app clientId: $($aadApp.appId)"
@@ -720,5 +737,39 @@ if ($webApp) {
   }
   Write-Host "Easy Auth admin consent scopes: $consentScope"
   Write-Host "Easy Auth security group: $SecurityGroupObjectId (source: $securityGroupSource)"
+  }
+}
+
+# ──────────────────────────────────────────────
+# Deploy Function App code via zip deploy (after consent gate and private Web App auth)
+# ──────────────────────────────────────────────
+
+$deployArgs = @{
+  SubscriptionId    = $SubscriptionId
+  ResourceGroupName = $resolvedResourceGroupName
+  FunctionAppName   = $functionAppName
+  Plan              = $Plan
+  RetainPackagePath = $RetainPackagePath
+  PassThru          = $true
+}
+if ($IncludeExchange) {
+  $deployArgs['IncludeExchange'] = $true
+}
+if ($IncludeTeams) {
+  $deployArgs['IncludeTeams'] = $true
+}
+
+$deployResult = & "$PSScriptRoot\Deploy-FunctionCode.ps1" @deployArgs
+if ($deployResult -and $deployResult.PackageSha256) {
+  Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'DEPLOYED_FUNCTION_PACKAGE_SHA256' -Value $deployResult.PackageSha256
+  if ($deployResult.PackagePath) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'DEPLOYED_FUNCTION_PACKAGE_PATH' -Value $deployResult.PackagePath
+  }
+  if ($deployResult.PSObject.Properties['PreviousPackageSha256'] -and $deployResult.PreviousPackageSha256) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'PREVIOUS_FUNCTION_PACKAGE_SHA256' -Value $deployResult.PreviousPackageSha256
+  }
+  if ($deployResult.PSObject.Properties['PreviousPackagePath'] -and $deployResult.PreviousPackagePath) {
+    Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'PREVIOUS_FUNCTION_PACKAGE_PATH' -Value $deployResult.PreviousPackagePath
+  }
 }
 

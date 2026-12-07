@@ -12,13 +12,15 @@ $env:MAESTER_PACK_LOCK = $null
 $env:MAESTER_PACK_POLICY = $null
 $env:MAESTER_PACK_HOME = "$Workspace/packs"
 $env:STORAGE_ACCOUNT_NAME = if ($Scenario -eq 'MissingStorageAccount') { '' } else { 'offlinefixture' }
+$env:AZURE_SUBSCRIPTION_ID = '11111111-1111-4111-8111-111111111111'
 $env:WEB_APP_NAME = 'offlinefixture'
 $env:WEB_APP_RESOURCE_GROUP_NAME = if ($Scenario -eq 'IncompleteWebAppConfig') { '' } else { 'offline' }
-$env:INCLUDE_EXCHANGE = if ($Scenario -eq 'ExchangeConnectFailure') { 'true' } else { 'false' }
-$env:INCLUDE_TEAMS = if ($Scenario -eq 'TeamsConnectFailure') { 'true' } else { 'false' }
-$env:INCLUDE_AZURE = 'false'
-$mailScenario = $Scenario -in 'MailNotification', 'MailSendFailure', 'MailSuppressedOnError', 'MailSuppressedOnArchiveFailure', 'MailSuppressedOnLatestFailure', 'MailSuppressedOnWebAppFailure'
-$env:MAIL_RECIPIENT = if ($mailScenario) { 'secops@contoso.example' } else { '' }
+$env:INCLUDE_EXCHANGE = if ($Scenario -in 'ExchangeConnectFailure', 'OptionalWorkloadsScoped') { 'true' } else { 'false' }
+$env:INCLUDE_TEAMS = if ($Scenario -in 'TeamsConnectFailure', 'OptionalWorkloadsScoped') { 'true' } else { 'false' }
+$env:INCLUDE_AZURE = if ($Scenario -eq 'OptionalWorkloadsScoped') { 'true' } else { 'false' }
+$mailScenario = $Scenario -in 'MailNotification', 'MailSendFailure', 'MailSuppressedOnError', 'MailSuppressedOnArchiveFailure', 'MailSuppressedOnLatestFailure', 'MailSuppressedOnWebAppFailure', 'WebAppUnauthenticated'
+$env:MAIL_SENDER = if ($Scenario -eq 'MailSameSenderAndRecipient') { 'secops@contoso.example' } elseif ($mailScenario) { 'maester-sender@contoso.example' } else { '' }
+$env:MAIL_RECIPIENT = if ($mailScenario -or $Scenario -in 'MailMissingSender', 'MailSameSenderAndRecipient') { 'secops@contoso.example' } else { '' }
 
 $transport = [Collections.Generic.List[object]]::new()
 $blockedTransport = [Collections.Generic.List[string]]::new()
@@ -28,7 +30,7 @@ $validationId = [guid]::NewGuid().ToString('D')
 $invocationId = [guid]::NewGuid().ToString('D')
 $tenantGuid = '22222222-3333-4444-8555-666666666666'
 
-function Get-FixtureContext { @{ Account = @{ Id = 'offline' } } }
+function Get-FixtureContext { @{ Account = @{ Id = 'offline' }; Subscription = @{ Id = '11111111-1111-4111-8111-111111111111' } } }
 function Clear-FixtureAzContext {}
 function Get-FixtureToken {
   $token = [Security.SecureString]::new()
@@ -54,8 +56,8 @@ function Invoke-FixtureTeamsConnect {
 }
 function Invoke-FixtureGraphRequest {
   [CmdletBinding()]
-  param($Method, $Uri, $Body, $ContentType)
-  if ($Method -eq 'POST' -and $Uri -eq 'https://graph.microsoft.com/v1.0/users/secops%40contoso.example/sendMail') {
+  param($Method, $Uri, $Body, $ContentType, $OutputType)
+  if ($Method -eq 'POST' -and $Uri -eq 'https://graph.microsoft.com/v1.0/users/maester-sender%40contoso.example/sendMail') {
     if (-not $mailScenario) {
       $blockedTransport.Add("Invoke-MgGraphRequest:$Uri")
       throw 'Unplanned mail transport attempted.'
@@ -70,10 +72,14 @@ function Invoke-FixtureGraphRequest {
     if ($Scenario -eq 'MailSendFailure') {
       throw 'Synthetic HTTP 403 Forbidden from Graph sendMail.'
     }
-    return $null
+    return [pscustomobject]@{ StatusCode = 202; IsSuccessStatusCode = $true }
   }
   if ($Method -eq 'GET' -and $Uri -eq 'https://graph.microsoft.com/v1.0/domains') {
     return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'contoso.onmicrosoft.com'; isInitial = $true }) }
+  }
+  if ($Uri -cin "/v1.0/organization/$tenantGuid/branding/localizations/default/bannerLogo",
+      "https://graph.microsoft.com/v1.0/organization/$tenantGuid/branding/localizations/default/bannerLogo") {
+    return [pscustomobject]@{ IsSuccessStatusCode = $false }
   }
   $blockedTransport.Add("Invoke-MgGraphRequest:$Method $Uri")
   throw "Unexpected Graph request: $Method $Uri"
@@ -85,8 +91,31 @@ function Invoke-UnexpectedTransport {
 function Invoke-FixturePut {
   [CmdletBinding()]
   param($Method, $Uri, $Headers, $InFile, $Body, $ContentType)
-  if ($Method -ne 'Put' -or $Headers.Authorization -cne 'Bearer offline') { throw 'Unexpected report request.' }
   $target = [uri]$Uri
+  if ($Method -eq 'Get' -and $target.Host -ceq 'management.azure.com' -and $target.AbsolutePath -like '*/providers/Microsoft.Web/sites/offlinefixture/config/authsettingsV2') {
+    if ($Headers.Authorization -cne 'Bearer offline') { throw 'Unexpected ARM authsettingsV2 request.' }
+    $isPrivate = ($Scenario -ne 'WebAppUnauthenticated')
+    return [pscustomobject]@{
+      properties = [pscustomobject]@{
+        platform          = [pscustomobject]@{ enabled = $isPrivate }
+        globalValidation  = [pscustomobject]@{ requireAuthentication = $isPrivate }
+        httpSettings      = [pscustomobject]@{ requireHttps = $true }
+        identityProviders = [pscustomobject]@{
+          azureActiveDirectory = [pscustomobject]@{
+            enabled    = $isPrivate
+            validation = [pscustomobject]@{
+              defaultAuthorizationPolicy = [pscustomobject]@{
+                allowedPrincipals = [pscustomobject]@{
+                  groups = if ($isPrivate) { @('44444444-4444-4444-8444-444444444444') } else { @() }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if ($Method -ne 'Put' -or $Headers.Authorization -cne 'Bearer offline') { throw 'Unexpected report request.' }
   if ($target.Host -cnotin 'offlinefixture.blob.core.windows.net', 'offlinefixture.scm.azurewebsites.net') {
     throw "Unexpected fixture destination '$Uri'."
   }
@@ -156,10 +185,12 @@ function Invoke-FixtureAssessment {
     }
   }
 
-  # Protect Maester's internal transport and stub Graph so real shipped MT.1068 and MT.1069 execute offline.
+  # Protect Maester's internal transport and stub Graph so real shipped MT.1068, MT.1069, and optional workload controls execute offline.
+  $enableAllWorkloads = ($Scenario -eq 'OptionalWorkloadsScoped')
   & (Get-Module Maester) {
-    param($Attempts, $TenantId)
+    param($Attempts, $TenantId, $AllWorkloads)
     $script:OfflineAttempts = $Attempts
+    $script:AllWorkloads = $AllWorkloads
     foreach ($command in 'Invoke-WebRequest', 'Invoke-RestMethod', 'Connect-MgGraph', 'Install-MtPack', 'Restore-MtPack') {
       Set-Item "function:script:$command" -Value {
         $script:OfflineAttempts.Add($MyInvocation.MyCommand.Name)
@@ -176,13 +207,25 @@ function Invoke-FixtureAssessment {
     }
     Set-Item -Path 'function:script:Test-MtConnection' -Value {
       param([string]$Service = 'Graph', [switch]$Details)
-      if ($Details) { return [pscustomobject]@{ Graph = $true } }
+      if ($Details) {
+        if ($script:AllWorkloads) {
+          return [pscustomobject]@{ Graph = $true; ExchangeOnline = $true; Teams = $true; Azure = $true }
+        }
+        return [pscustomobject]@{ Graph = $true }
+      }
+      if ($script:AllWorkloads) { return ($Service -in @('Graph', 'ExchangeOnline', 'Teams', 'Azure')) }
       return ($Service -ceq 'Graph')
     }
     Set-Item -Path 'function:script:Get-MgContext' -Value {
       [pscustomobject]@{ TenantId = $TenantId; Account = 'offline-fixture@example.invalid'; Environment = 'Global'; AuthType = 'AppOnly' }
     }
     Set-Item -Path 'function:script:Read-MtTenantContext' -Value {
+      $services = if ($script:AllWorkloads) {
+        [ordered]@{ Graph = $true; ExchangeOnline = $true; Teams = $true; Azure = $true }
+      }
+      else {
+        [ordered]@{ Graph = $true }
+      }
       [pscustomobject]@{
         TenantId         = $TenantId
         TenantName       = 'Offline Fixture Tenant'
@@ -193,10 +236,33 @@ function Invoke-FixtureAssessment {
         TenantTypeSource = 'Config'
         Cloud            = 'Commercial'
         CloudSource      = 'Assumed'
-        Services         = [ordered]@{ Graph = $true }
+        Services         = $services
         Licenses         = [ordered]@{ State = 'Known'; ServicePlanNames = @(); ServicePlanIds = @(); SkuIds = @(); Source = 'Config' }
         Platform         = 'Linux'
       }
+    }
+    Set-Item -Path 'function:script:Get-MtExo' -Value {
+      param([string]$Request)
+      if ($script:AllWorkloads -and $Request -ceq 'SharingPolicy') {
+        return @([pscustomobject]@{ Name = 'Default Sharing Policy'; Enabled = $true; Domains = @('contoso.example:CalendarSharingFreeBusySimple') })
+      }
+      $script:OfflineAttempts.Add("Get-MtExo:$Request")
+      throw "Unexpected Get-MtExo request in offline fixture: $Request"
+    }
+    Set-Item -Path 'function:script:Get-CsTeamsClientConfiguration' -Value {
+      param([string]$Identity)
+      if ($script:AllWorkloads -and $Identity -ceq 'Global') {
+        return [pscustomobject]@{ AllowDropbox = $false; AllowBox = $false; AllowGoogleDrive = $false; AllowShareFile = $false; AllowEgnyte = $false }
+      }
+      $script:OfflineAttempts.Add("Get-CsTeamsClientConfiguration:$Identity")
+      throw "Unexpected Teams request in offline fixture: $Identity"
+    }
+    Set-Item -Path 'function:script:Get-MtFabricTenantSettings' -Value {
+      if ($script:AllWorkloads) {
+        return @([pscustomobject]@{ settingName = 'AllowGuestUserToAccessSharedContent'; enabled = $false })
+      }
+      $script:OfflineAttempts.Add('Get-MtFabricTenantSettings')
+      throw 'Unexpected Fabric/Azure request in offline fixture.'
     }
     Set-Item -Path 'function:script:Invoke-MtGraphRequest' -Value {
       param([string]$RelativeUri, [string]$ApiVersion)
@@ -216,7 +282,7 @@ function Invoke-FixtureAssessment {
       $script:OfflineAttempts.Add("Invoke-MtGraphRequest:$RelativeUri")
       throw "Offline fixture Graph stub only permits core authorizationPolicy query; got '$RelativeUri'."
     }
-  } $blockedTransport $tenantGuid
+  } $blockedTransport $tenantGuid $enableAllWorkloads
 
   if ($Scenario -eq 'Rollback') {
     $custom = Join-Path $Workspace 'Custom'
@@ -261,7 +327,12 @@ Describe 'Offline legacy controls' {
     DisableTelemetry     = $true
     NonInteractive       = $true
     PassThru             = $true
-    TestId               = @('MT.1068', 'MT.1069')
+    TestId               = if ($Scenario -eq 'OptionalWorkloadsScoped') {
+      @('MT.1068', 'MT.1069', 'CIS.M365.1.3.3', 'CIS.M365.8.1.1', 'CIS.M365.9.1.1')
+    }
+    else {
+      @('MT.1068', 'MT.1069')
+    }
   }
   if ($hasNativeError) {
     $customErr = Join-Path $Workspace 'CustomErr'
@@ -294,6 +365,20 @@ function Test-Fixture1002 {
   elseif ($Scenario -eq 'ForgedErrorCount') {
     $assessment.ErrorCount = 0
   }
+  elseif ($Scenario -eq 'MalformedDuplicateId') {
+    $assessment.Tests = [object[]]@($assessment.Tests[0], $assessment.Tests[0])
+    $assessment.PassedCount = 2; $assessment.FailedCount = 0
+  }
+  elseif ($Scenario -eq 'MalformedWrongPassedCount') {
+    $assessment.PassedCount = 99
+  }
+  elseif ($Scenario -eq 'MalformedRankTwoTests') {
+    $assessment.Tests = [object[,]]::new(1, 1)
+  }
+  elseif ($Scenario -eq 'MalformedMissingCoreControl') {
+    $assessment.Tests = [object[]]@($assessment.Tests | Where-Object { $_.Id -cne 'MT.1069' })
+    $assessment.FailedCount = 0; $assessment.TotalCount = $assessment.Tests.Count
+  }
 
   return ,$assessment
 }
@@ -310,11 +395,18 @@ $expectedFailure = switch ($Scenario) {
   'UploadFailure'                  { 'Synthetic latest upload failure' }
   'MailSuppressedOnLatestFailure'  { 'Synthetic latest upload failure' }
   'MailSuppressedOnWebAppFailure'  { 'Synthetic Web App upload failure' }
+  'WebAppUnauthenticated'          { 'private Easy Auth with Entra ID security group protection is not active' }
   'MailSendFailure'                { 'Synthetic HTTP 403 Forbidden from Graph sendMail' }
+  'MailMissingSender'              { 'both MAIL_SENDER and MAIL_RECIPIENT must be configured separately' }
+  'MailSameSenderAndRecipient'     { 'MAIL_SENDER must be a dedicated authorized sender mailbox separate from MAIL_RECIPIENT' }
   'IncompleteWebAppConfig'         { 'Incomplete Web App destination configuration' }
   'MissingStorageAccount'          { 'STORAGE_ACCOUNT_NAME is required for report publication' }
   'ExchangeConnectFailure'         { 'Exchange Online connection failed' }
   'TeamsConnectFailure'            { 'Microsoft Teams connection failed' }
+  'MalformedDuplicateId'           { 'invalid, duplicate, or failed result row' }
+  'MalformedWrongPassedCount'      { 'PassedCount must be an integer matching the decoded rows' }
+  'MalformedRankTwoTests'          { 'Tests must be a rank-one array' }
+  'MalformedMissingCoreControl'    { "missing required shipped core control 'MT.1069'" }
   default                          { $null }
 }
 
@@ -350,7 +442,7 @@ if ($Scenario -eq 'MailNotification') {
 $expectedPaths = @(
   if (-not $expectedFailure) { '/archive/*', '/latest/latest.html', '/api/vfs/site/wwwroot/index.html' }
   elseif ($Scenario -eq 'MailSuppressedOnArchiveFailure') { '/archive/*' }
-  elseif ($Scenario -in 'UploadFailure', 'MailSuppressedOnLatestFailure') { '/archive/*', '/latest/latest.html' }
+  elseif ($Scenario -in 'UploadFailure', 'MailSuppressedOnLatestFailure', 'WebAppUnauthenticated') { '/archive/*', '/latest/latest.html' }
   elseif ($Scenario -in 'MailSuppressedOnWebAppFailure', 'MailSendFailure') { '/archive/*', '/latest/latest.html', '/api/vfs/site/wwwroot/index.html' }
   if ($Scenario -ne 'TimerTrigger' -and $Scenario -ne 'MissingStorageAccount') { "/validation/$validationId.json" }
 )
@@ -390,6 +482,22 @@ if ($Scenario -ne 'TimerTrigger' -and $Scenario -ne 'MissingStorageAccount') {
         $receipt.publication.webApp -cne 'Published' -or
         ("/archive/$($receipt.publication.archiveBlob)" -cne $transport[0].Path)) {
       throw 'Maester 3.0.0 validation receipt is missing expected digest, core control, or archive parity evidence.'
+    }
+    if ($Scenario -eq 'MailNotification') {
+      if ($receipt.publication.mail -cne 'GraphAccepted' -or
+          $receipt.publication.mailHttpStatus -ne 202 -or
+          $receipt.publication.mailSender -cne 'maester-sender@contoso.example' -or
+          $receipt.publication.mailRecipient -cne 'secops@contoso.example') {
+        throw 'Maester 3.0.0 mail receipt must record GraphAccepted (HTTP 202) with separate sender and recipient.'
+      }
+    }
+    if ($Scenario -eq 'OptionalWorkloadsScoped') {
+      foreach ($wl in 'ExchangeOnline', 'Teams', 'Azure') {
+        $wlProp = $receipt.assessment.workloads.PSObject.Properties[$wl]
+        if (-not $wlProp -or $wlProp.Value.ExecutedCount -lt 1) {
+          throw "OptionalWorkloadsScoped receipt is missing executed shipped control evidence for '$wl'."
+        }
+      }
     }
   }
 }

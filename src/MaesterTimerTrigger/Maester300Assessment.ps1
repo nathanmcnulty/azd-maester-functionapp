@@ -339,6 +339,7 @@ function Send-Maester300Mail {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)]$MaesterResults,
+    [Parameter(Mandatory)][string]$Sender,
     [Parameter(Mandatory)][string]$Recipient,
     [string]$Subject = 'Maester Test Results'
   )
@@ -346,27 +347,60 @@ function Send-Maester300Mail {
   Set-StrictMode -Version Latest
   $ErrorActionPreference = 'Stop'
 
+  $trimmedSender = $Sender.Trim()
   $trimmedRecipient = $Recipient.Trim()
+  if ([string]::IsNullOrWhiteSpace($trimmedSender)) {
+    throw 'Dedicated authorized MAIL_SENDER is required.'
+  }
   if ([string]::IsNullOrWhiteSpace($trimmedRecipient)) {
     throw 'Mail recipient is required.'
+  }
+  if ([StringComparer]::OrdinalIgnoreCase.Equals($trimmedSender, $trimmedRecipient)) {
+    throw 'MAIL_SENDER must be a dedicated authorized sender mailbox separate from MAIL_RECIPIENT.'
   }
 
   # Use Maester's own body builder (-CreateBodyOnly) to avoid Test-MtContext -SendMail
   # silently returning on app-only identities that intentionally omit unrelated broad read roles.
-  $mailRequestBody = Maester\Send-MtMail -MaesterResults $MaesterResults -Recipient $trimmedRecipient -UserId $trimmedRecipient -Subject $Subject -CreateBodyOnly -ErrorAction Stop
+  $mailRequestBody = Maester\Send-MtMail -MaesterResults $MaesterResults -Recipient $trimmedRecipient -UserId $trimmedSender -Subject $Subject -CreateBodyOnly -ErrorAction Stop
   if ($mailRequestBody -isnot [Collections.IDictionary] -or
       -not $mailRequestBody.Contains('message') -or
       $mailRequestBody['message'] -isnot [Collections.IDictionary] -or
       [string]::IsNullOrWhiteSpace([string]$mailRequestBody['message']['subject']) -or
       $null -eq $mailRequestBody['message']['body'] -or
-      [string]::IsNullOrWhiteSpace([string]$mailRequestBody['message']['body']['content']) -or
-      @($mailRequestBody['message']['toRecipients']).Count -lt 1) {
+      [string]::IsNullOrWhiteSpace([string]$mailRequestBody['message']['body']['content'])) {
     throw 'Maester 3.0 mail payload builder returned an invalid message body.'
   }
 
-  $escapedUser = [uri]::EscapeDataString($trimmedRecipient)
-  $sendMailUri = "https://graph.microsoft.com/v1.0/users/$escapedUser/sendMail"
-  Invoke-MgGraphRequest -Method POST -Uri $sendMailUri -Body $mailRequestBody -ContentType 'application/json' -ErrorAction Stop | Out-Null
+  $toRecipients = @($mailRequestBody['message']['toRecipients'])
+  if ($toRecipients.Count -ne 1 -or
+      $null -eq $toRecipients[0] -or
+      $null -eq $toRecipients[0]['emailAddress'] -or
+      -not [StringComparer]::OrdinalIgnoreCase.Equals([string]$toRecipients[0]['emailAddress']['address'], $trimmedRecipient)) {
+    throw "Maester 3.0 mail payload recipient did not exactly match intended recipient '$trimmedRecipient'."
+  }
+  foreach ($extraRecipientField in 'ccRecipients', 'bccRecipients') {
+    if ($mailRequestBody['message'].Contains($extraRecipientField) -and @($mailRequestBody['message'][$extraRecipientField]).Count -gt 0) {
+      throw "Maester 3.0 mail payload contained unexpected $extraRecipientField."
+    }
+  }
+
+  $escapedSender = [uri]::EscapeDataString($trimmedSender)
+  $sendMailUri = "https://graph.microsoft.com/v1.0/users/$escapedSender/sendMail"
+  $response = Invoke-MgGraphRequest -Method POST -Uri $sendMailUri -Body $mailRequestBody -ContentType 'application/json' -OutputType HttpResponseMessage -ErrorAction Stop
+  if ($null -eq $response -or -not $response.PSObject.Properties['StatusCode']) {
+    throw 'Graph sendMail returned no HTTP response status; cannot confirm Graph acceptance.'
+  }
+  $statusCode = [int]$response.StatusCode
+  if ($statusCode -ne 202) {
+    throw "Graph sendMail returned unexpected HTTP status $statusCode (expected 202 Accepted)."
+  }
+
+  return [pscustomobject]@{
+    Status         = 'GraphAccepted'
+    HttpStatusCode = $statusCode
+    Sender         = $trimmedSender
+    Recipient      = $trimmedRecipient
+  }
 }
 
 function Invoke-Maester300Assessment {

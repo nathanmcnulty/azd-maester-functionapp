@@ -178,10 +178,52 @@ function Publish-WebAppContent {
     [Parameter(Mandatory = $true)][string]$AppName,
     [Parameter(Mandatory = $true)][string]$AppResourceGroupName,
     [Parameter(Mandatory = $true, ParameterSetName = 'File')][string]$SourcePath,
-    [Parameter(Mandatory = $true, ParameterSetName = 'Bytes')][byte[]]$SourceBytes
+    [Parameter(Mandatory = $true, ParameterSetName = 'Bytes')][byte[]]$SourceBytes,
+    [switch]$VerifyPrivateAuth
   )
 
   $armToken = Get-PlainToken -ResourceUrl 'https://management.azure.com/'
+
+  if ($VerifyPrivateAuth) {
+    $subscriptionId = $null
+    $azCtx = Get-AzContext -ErrorAction SilentlyContinue
+    if ($azCtx -and $azCtx.PSObject.Properties['Subscription'] -and $azCtx.Subscription -and $azCtx.Subscription.Id) {
+      $subscriptionId = [string]$azCtx.Subscription.Id
+    }
+    if ([string]::IsNullOrWhiteSpace($subscriptionId) -and -not [string]::IsNullOrWhiteSpace($env:AZURE_SUBSCRIPTION_ID)) {
+      $subscriptionId = $env:AZURE_SUBSCRIPTION_ID.Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($subscriptionId) -and -not [string]::IsNullOrWhiteSpace($env:WEBSITE_OWNER_NAME) -and $env:WEBSITE_OWNER_NAME.Contains('+')) {
+      $subscriptionId = $env:WEBSITE_OWNER_NAME.Split('+', 2)[0]
+    }
+    if ([string]::IsNullOrWhiteSpace($subscriptionId)) {
+      throw "Cannot verify private Easy Auth on Web App '$AppName': subscription ID could not be resolved."
+    }
+
+    $authUri = "https://management.azure.com/subscriptions/$subscriptionId/resourceGroups/$AppResourceGroupName/providers/Microsoft.Web/sites/$AppName/config/authsettingsV2?api-version=2023-12-01"
+    $authConfig = Invoke-RestMethod -Method Get -Uri $authUri -Headers @{ 'Authorization' = "Bearer $armToken" } -ErrorAction Stop
+    $props = if ($null -ne $authConfig -and $authConfig.PSObject.Properties['properties']) { $authConfig.properties } else { $null }
+    $platformEnabled = ($null -ne $props -and $props.PSObject.Properties['platform'] -and $props.platform -and $props.platform.enabled -eq $true)
+    $requireAuth = ($null -ne $props -and $props.PSObject.Properties['globalValidation'] -and $props.globalValidation -and $props.globalValidation.requireAuthentication -eq $true)
+    $requireHttps = ($null -ne $props -and $props.PSObject.Properties['httpSettings'] -and $props.httpSettings -and $props.httpSettings.requireHttps -eq $true)
+    $aad = if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders -and $props.identityProviders.PSObject.Properties['azureActiveDirectory']) {
+      $props.identityProviders.azureActiveDirectory
+    }
+    else { $null }
+    $aadEnabled = ($null -ne $aad -and $aad.PSObject.Properties['enabled'] -and $aad.enabled -eq $true)
+    $allowedGroups = @()
+    if ($null -ne $aad -and
+        $aad.PSObject.Properties['validation'] -and $aad.validation -and
+        $aad.validation.PSObject.Properties['defaultAuthorizationPolicy'] -and $aad.validation.defaultAuthorizationPolicy -and
+        $aad.validation.defaultAuthorizationPolicy.PSObject.Properties['allowedPrincipals'] -and $aad.validation.defaultAuthorizationPolicy.allowedPrincipals -and
+        $aad.validation.defaultAuthorizationPolicy.allowedPrincipals.PSObject.Properties['groups']) {
+      $allowedGroups = @($aad.validation.defaultAuthorizationPolicy.allowedPrincipals.groups | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    }
+    if (-not ($platformEnabled -and $requireAuth -and $requireHttps -and $aadEnabled -and $allowedGroups.Count -ge 1)) {
+      throw "Refusing to publish report to Web App '$AppName': private Easy Auth with Entra ID security group protection is not active."
+    }
+  }
+
   $kuduHeaders = @{
     'Authorization' = "Bearer $armToken"
     'If-Match'      = '*'
@@ -246,11 +288,15 @@ $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
 $includeExchange = ConvertTo-BoolOrDefault -Value $env:INCLUDE_EXCHANGE -Default $false
 $includeTeams = ConvertTo-BoolOrDefault -Value $env:INCLUDE_TEAMS -Default $false
 $includeAzure = ConvertTo-BoolOrDefault -Value $env:INCLUDE_AZURE -Default $false
+$MailSender = $env:MAIL_SENDER
 $MailRecipient = $env:MAIL_RECIPIENT
 $WebAppName = $env:WEB_APP_NAME
 $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
+
+$maester300Adapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
+$useMaester300 = Test-Path -LiteralPath $maester300Adapter -PathType Leaf
 
 Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$includeAzure, Storage=$StorageAccountName"
 
@@ -263,8 +309,19 @@ $hasWebAppRg = -not [string]::IsNullOrWhiteSpace($WebAppResourceGroupName)
 if ($hasWebAppName -xor $hasWebAppRg) {
   throw 'Incomplete Web App destination configuration: both WEB_APP_NAME and WEB_APP_RESOURCE_GROUP_NAME must be set together.'
 }
+$hasMailSender = -not [string]::IsNullOrWhiteSpace($MailSender)
+$hasMailRecipient = -not [string]::IsNullOrWhiteSpace($MailRecipient)
+if ($useMaester300) {
+  if ($hasMailSender -xor $hasMailRecipient) {
+    throw 'Incomplete mail configuration: both MAIL_SENDER and MAIL_RECIPIENT must be configured separately for Maester 3.0.0 notifications.'
+  }
+  if ($hasMailSender -and $hasMailRecipient -and
+      [StringComparer]::OrdinalIgnoreCase.Equals($MailSender.Trim(), $MailRecipient.Trim())) {
+    throw 'Invalid mail configuration: MAIL_SENDER must be a dedicated authorized sender mailbox separate from MAIL_RECIPIENT.'
+  }
+}
 if ($hasWebAppName) { $publication.webApp = 'Pending' }
-if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) { $publication.mail = 'Pending' }
+if ($hasMailRecipient) { $publication.mail = 'Pending' }
 $publication.archive = 'Pending'
 $publication.latest = 'Pending'
 
@@ -275,8 +332,6 @@ $publication.latest = 'Pending'
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-$maester300Adapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
-$useMaester300 = Test-Path -LiteralPath $maester300Adapter -PathType Leaf
 if ($useMaester300) {
   $maesterVersion = '3.0.0'
   Import-LockedModule -Name 'Maester' -Version '3.0.0'
@@ -603,7 +658,7 @@ if ($hasWebAppName) {
   Write-Step "Publishing report to Web App '$WebAppName'"
   try {
     if ($useMaester300) {
-      Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourceBytes $verifiedReportBytes
+      Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourceBytes $verifiedReportBytes -VerifyPrivateAuth
     }
     else {
       Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourcePath $outputHtmlPath
@@ -620,19 +675,22 @@ if ($hasWebAppName) {
 # Send email notification (only after all destinations succeed)
 # ──────────────────────────────────────────────
 
-if ($useMaester300 -and -not [string]::IsNullOrWhiteSpace($MailRecipient)) {
-  Write-Step "Sending email notification to $MailRecipient"
+if ($useMaester300 -and $hasMailSender -and $hasMailRecipient) {
+  Write-Step "Submitting email notification via sender '$($MailSender.Trim())' to '$($MailRecipient.Trim())'"
   try {
-    Send-Maester300Mail -MaesterResults $maester300Result -Recipient $MailRecipient -ErrorAction Stop
-    $publication.mail = 'Sent'
-    Write-Step 'Email notification sent'
+    $mailResult = Send-Maester300Mail -MaesterResults $maester300Result -Sender $MailSender -Recipient $MailRecipient -ErrorAction Stop
+    $publication.mail = $mailResult.Status
+    $publication['mailHttpStatus'] = $mailResult.HttpStatusCode
+    $publication['mailSender'] = $mailResult.Sender
+    $publication['mailRecipient'] = $mailResult.Recipient
+    Write-Step "Email notification accepted by Microsoft Graph (HTTP $($mailResult.HttpStatusCode)); delivery is asynchronous."
   }
   catch {
     $publication.mail = 'Failed'
     throw "Email notification failed: $($_.Exception.Message)"
   }
 }
-elseif (-not $useMaester300 -and -not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+elseif (-not $useMaester300 -and $hasMailRecipient) {
   $publication.mail = 'UpstreamUnverified'
 }
 

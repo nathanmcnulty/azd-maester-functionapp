@@ -229,8 +229,16 @@ if ($validateOnProvision -and $validateOnProvision.Trim().ToLower() -eq 'true') 
     $testParams['WebAppName'] = $webAppNameFromEnv
   }
   $mailRecipientFromEnv = Get-EnvValue -Lines $envValues -Name 'MAIL_RECIPIENT'
-  if (-not [string]::IsNullOrWhiteSpace($mailRecipientFromEnv)) {
+  $mailSenderFromEnv = Get-EnvValue -Lines $envValues -Name 'MAIL_SENDER'
+  if (-not [string]::IsNullOrWhiteSpace($mailRecipientFromEnv) -and -not [string]::IsNullOrWhiteSpace($mailSenderFromEnv)) {
     $testParams['ExpectMail'] = $true
+  }
+  $expectedWorkloads = @()
+  if ($includeExchangeFromEnv -eq 'true') { $expectedWorkloads += 'ExchangeOnline' }
+  if ($includeTeamsFromEnv -eq 'true') { $expectedWorkloads += 'Teams' }
+  if ($includeAzureFromEnv -eq 'true') { $expectedWorkloads += 'Azure' }
+  if ($expectedWorkloads.Count -gt 0) {
+    $testParams['ExpectedWorkloads'] = $expectedWorkloads
   }
   if ($TenantId) {
     $testParams['TenantId'] = $TenantId

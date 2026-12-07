@@ -203,7 +203,7 @@ $script:captured | ConvertTo-Json -Depth 5 -Compress
     $captured.ByteLength | Should -Be 15
   }
 
-  It 'enforces explicit consent gate before Graph grant changes while allowing already-approved identities' {
+  It 'enforces #43 consent prerequisite, existing broad Mail.Send review, sender separation, and complete grant delta verification' {
     $graphSp = [pscustomobject]@{
       id       = '33333333-3333-4333-8333-333333333333'
       appId    = '00000003-0000-0000-c000-000000000000'
@@ -219,23 +219,341 @@ $script:captured | ConvertTo-Json -Depth 5 -Compress
     $zeroDeltaPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principal -GraphServicePrincipal $graphSp `
       -CurrentAssignments $existingAll -PermissionProfile 'Minimal' -IncludeMailSend $false
     $zeroDeltaPlan.RequiresGrantChanges | Should -BeFalse
+    $zeroDeltaPlan.HasExistingMailSend | Should -BeFalse
     $zeroDeltaPlan.CurrentAssignmentIds.Count | Should -Be 8
     (Assert-MaesterConsentGate -GrantPlan $zeroDeltaPlan -ApproveGraphGrantChanges $false -SkipGraphGrantChanges $true).Action |
       Should -BeExactly 'NoGrantChangesRequired'
 
+    # Existing broad Mail.Send grant MUST NOT pass without explicit mailbox-scope review.
+    $existingWithMail = @($existingAll + @([pscustomobject]@{ id = 'assign-Mail.Send'; principalId = $principal; resourceId = $graphSp.id; appRoleId = 'role-Mail.Send' }))
+    $existingMailPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principal -GraphServicePrincipal $graphSp `
+      -CurrentAssignments $existingWithMail -PermissionProfile 'Minimal' -IncludeMailSend $false
+    $existingMailPlan.RequiresGrantChanges | Should -BeFalse
+    $existingMailPlan.HasExistingMailSend | Should -BeTrue
+    { Assert-MaesterConsentGate -GrantPlan $existingMailPlan -ApproveMailSendGrant $false -SkipGraphGrantChanges $true } |
+      Should -Throw '*consent.mailSendScopeApprovalRequired*'
+    (Assert-MaesterConsentGate -GrantPlan $existingMailPlan -ApproveMailSendGrant $true -SkipGraphGrantChanges $true).Action |
+      Should -BeExactly 'NoGrantChangesRequired'
+
+    # Missing grants MUST NOT bypass #43 via -ApproveGraphGrantChanges when HasTenantSetupClient is $false.
     $mailDeltaPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principal -GraphServicePrincipal $graphSp `
       -CurrentAssignments $existingAll -PermissionProfile 'Minimal' -IncludeMailSend $true
     $mailDeltaPlan.RequiresGrantChanges | Should -BeTrue
     $mailDeltaPlan.MissingRoles | Should -Contain 'Mail.Send'
 
-    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $false } |
-      Should -Throw '*consent.explicitApprovalRequired*'
     { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $false } |
       Should -Throw '*consent.mailSendScopeApprovalRequired*'
-    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -SkipGraphGrantChanges $true } |
+    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -MailSender 'secops@contoso.example' -MailRecipient 'secops@contoso.example' } |
+      Should -Throw '*consent.mailSenderSeparationRequired*'
+    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example' -HasTenantSetupClient $false } |
+      Should -Throw '*consent.setupClientPrerequisiteRequired*'
+    { Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -SkipGraphGrantChanges $true -ApproveMailSendGrant $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example' } |
       Should -Throw '*consent.grantChangesRequiredWhileSkipped*'
-    (Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true).Action |
+    (Assert-MaesterConsentGate -GrantPlan $mailDeltaPlan -ApproveGraphGrantChanges $true -ApproveMailSendGrant $true -HasTenantSetupClient $true -MailSender 'sender@contoso.example' -MailRecipient 'secops@contoso.example').Action |
       Should -BeExactly 'ApplyApprovedGrantChanges'
+
+    # Complete post-grant delta verification.
+    (Assert-MaesterGraphGrantDelta -GrantPlan $zeroDeltaPlan -PreGrantAssignments $existingAll -PostGrantAssignments $existingAll -ApprovedAddedRoles @()).Verified | Should -BeTrue
+    { Assert-MaesterGraphGrantDelta -GrantPlan $zeroDeltaPlan -PreGrantAssignments $existingAll -PostGrantAssignments $existingWithMail -ApprovedAddedRoles @() } |
+      Should -Throw '*consent.unexpectedGrantDelta*'
+    { Assert-MaesterGraphGrantDelta -GrantPlan $zeroDeltaPlan -PreGrantAssignments $existingAll -PostGrantAssignments @($existingAll[0..6]) -ApprovedAddedRoles @() } |
+      Should -Throw '*consent.unexpectedGrantRemoval*'
+  }
+
+  It 'returns a single strict-mode PassThru object and retains previous ZIP instead of deleting it' {
+    $retainDir = Join-Path $TestDrive 'retain-test'
+    New-Item -ItemType Directory -Path $retainDir | Out-Null
+    $retainZip = Join-Path $retainDir 'dev-function-package.zip'
+    Set-Content -LiteralPath $retainZip -Value 'previous-2.2.0-zip-bytes' -NoNewline
+    $oldHash = (Get-FileHash -LiteralPath $retainZip -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # Copy Deploy-FunctionCode.ps1 with a stub New-FunctionPackage.ps1 in the same temp dir that emits a replacement ZIP.
+    $stubDir = Join-Path $TestDrive 'deploy-wrapper-test'
+    New-Item -ItemType Directory -Path $stubDir | Out-Null
+    Copy-Item -LiteralPath $script:deployPath -Destination (Join-Path $stubDir 'Deploy-FunctionCode.ps1')
+    @'
+param([string]$ZipPath, [string]$Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
+Set-Content -LiteralPath $ZipPath -Value 'new-3.0.0-zip-bytes' -NoNewline
+Write-Host "Deployment package created: $ZipPath"
+'@ | Set-Content -LiteralPath (Join-Path $stubDir 'New-FunctionPackage.ps1')
+
+    $harness = @'
+param([string]$DeployScript, [string]$RetainPath)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+function az { $global:LASTEXITCODE = 0 }
+$result = & $DeployScript -SubscriptionId '11111111-1111-4111-8111-111111111111' `
+  -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' `
+  -RetainPackagePath $RetainPath -PassThru
+if ($result -is [array]) { throw "Deploy-FunctionCode.ps1 polluted success stream with $($result.Count) items." }
+[pscustomobject]@{
+  PackageSha256         = $result.PackageSha256
+  PackagePath           = $result.PackagePath
+  PreviousPackageSha256 = $result.PreviousPackageSha256
+  PreviousPackagePath   = $result.PreviousPackagePath
+  Retained              = $result.Retained
+} | ConvertTo-Json -Compress
+'@
+    $harnessPath = Join-Path $TestDrive 'wrapper-output-harness.ps1'
+    Set-Content -LiteralPath $harnessPath -Value $harness
+
+    $raw = & pwsh -NoProfile -File $harnessPath -DeployScript (Join-Path $stubDir 'Deploy-FunctionCode.ps1') -RetainPath $retainZip 2>&1
+    $LASTEXITCODE | Should -Be 0
+    $json = @($raw | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
+    $json.Retained | Should -BeTrue
+    $json.PackagePath | Should -BeExactly $retainZip
+    $json.PreviousPackageSha256 | Should -BeExactly $oldHash
+    (Test-Path -LiteralPath $json.PreviousPackagePath -PathType Leaf) | Should -BeTrue
+    (Get-FileHash -LiteralPath $json.PreviousPackagePath -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $oldHash
+  }
+
+  It 'configures/verifies private Easy Auth before Deploy-FunctionCode.ps1 and uses exact principalId for Exchange RBAC' {
+    $setupSource = Get-Content -LiteralPath (Join-Path $script:repoRoot 'scripts/Setup-PostDeploy.ps1') -Raw
+    $easyAuthIndex = $setupSource.IndexOf('authsettingsV2?api-version=2023-12-01')
+    $deployIndex = $setupSource.IndexOf('Deploy-FunctionCode.ps1')
+    $easyAuthIndex | Should -BeGreaterThan 0
+    $deployIndex | Should -BeGreaterThan $easyAuthIndex
+    $setupSource | Should -Match "New-ManagementRoleAssignment -Role 'View-Only Configuration' -App \`$principalId"
+    $setupSource | Should -Not -Match "New-ManagementRoleAssignment.*-App \`$miSp\.displayName"
+    $setupSource | Should -Match 'HasTenantSetupClient \$false'
+    $setupSource | Should -Match 'Assert-MaesterGraphGrantDelta'
+  }
+
+  It 'executes Setup-PostDeploy.ps1 -PackageOnly with zero RBAC/Graph/EasyAuth writes and preserves existing deployment on missing grants' {
+    $sandbox = Join-Path $TestDrive 'setup-package-only'
+    New-Item -ItemType Directory -Path (Join-Path $sandbox 'scripts/vendor/Azd.MaesterHooks') -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/Setup-PostDeploy.ps1') -Destination (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1')
+    Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/FunctionConsentGate.psm1') -Destination (Join-Path $sandbox 'scripts/FunctionConsentGate.psm1')
+    Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/FunctionValidation.Core.psm1') -Destination (Join-Path $sandbox 'scripts/FunctionValidation.Core.psm1')
+    @'
+function Get-AzCliSubscriptionContext { param($SubscriptionId, $TenantId) return @{ tenantId = '22222222-2222-4222-8222-222222222222' } }
+function ConvertTo-BoolOrDefault { param($Value, $Default) if ([string]::IsNullOrWhiteSpace($Value)) { return $Default }; return ($Value.Trim().ToLower() -eq 'true') }
+function Set-MaesterAzdEnvValue { param($EnvironmentName, $Name, $Value) }
+function Set-MaesterAzdEnvJsonArray { param($EnvironmentName, $Name, $Values) }
+function Invoke-GraphRestRequest {
+  param($Method, $Uri, $TenantId, $Body, $ContentType)
+  if ($Method -ne 'GET') { throw "FORBIDDEN_GRAPH_WRITE:$Method $Uri" }
+  if ($Uri -like '*servicePrincipals?*$filter=appId*') {
+    return [pscustomobject]@{
+      value = @([pscustomobject]@{
+        id = '33333333-3333-4333-8333-333333333333'
+        appId = '00000003-0000-0000-c000-000000000000'
+        appRoles = @(
+          'Directory.Read.All', 'DirectoryRecommendations.Read.All', 'IdentityRiskEvent.Read.All',
+          'Policy.Read.All', 'Policy.Read.ConditionalAccess', 'RoleManagement.Read.All',
+          'Reports.Read.All', 'UserAuthenticationMethod.Read.All', 'Mail.Send'
+        ) | ForEach-Object { [pscustomobject]@{ id = "role-$_"; value = $_; isEnabled = $true; allowedMemberTypes = @('Application') } }
+      })
+    }
+  }
+  if ($Uri -like '*/appRoleAssignments') {
+    $roles = if ($env:SETUP_TEST_MISSING_GRANT -eq '1') { @('Directory.Read.All') } else {
+      @('Directory.Read.All', 'DirectoryRecommendations.Read.All', 'IdentityRiskEvent.Read.All',
+        'Policy.Read.All', 'Policy.Read.ConditionalAccess', 'RoleManagement.Read.All',
+        'Reports.Read.All', 'UserAuthenticationMethod.Read.All')
+    }
+    return [pscustomobject]@{
+      value = @($roles | ForEach-Object {
+        [pscustomobject]@{ id = "assign-$_"; principalId = '44444444-4444-4444-8444-444444444444'; resourceId = '33333333-3333-4333-8333-333333333333'; appRoleId = "role-$_" }
+      })
+    }
+  }
+  throw "UNEXPECTED_GRAPH_GET:$Uri"
+}
+function Connect-MgGraphSilent { throw 'FORBIDDEN_ADVANCED_GRAPH_CONNECT' }
+function Grant-ServicePrincipalAppRoleAssignment { throw 'FORBIDDEN_EXO_GRANT' }
+function Test-DirectoryRoleAssignment { throw 'FORBIDDEN_TEAMS_GRANT' }
+function Test-AzureReaderRoleAssignment { throw 'FORBIDDEN_AZURE_GRANT' }
+Export-ModuleMember -Function *
+'@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1')
+    @'
+function Get-MaesterDeploymentValues { return @{} }
+function Resolve-MaesterDeploymentTargets {
+  return [pscustomobject]@{
+    StorageAccount = [pscustomobject]@{ id = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-test/providers/Microsoft.Storage/storageAccounts/sttest'; name = 'sttest' }
+    WebApp = [pscustomobject]@{ name = 'web-test'; properties = [pscustomobject]@{ defaultHostName = 'web-test.azurewebsites.net' } }
+  }
+}
+function Resolve-MaesterMainDeploymentTarget {
+  return [pscustomobject]@{ name = 'func-test'; identity = [pscustomobject]@{ principalId = '44444444-4444-4444-8444-444444444444' } }
+}
+'@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/Resolve-DeploymentTargets.ps1')
+    @'
+param($SubscriptionId, $ResourceGroupName, $FunctionAppName, $Plan, $RetainPackagePath, [switch]$IncludeExchange, [switch]$IncludeTeams, [switch]$PassThru)
+Set-Content -LiteralPath $env:SETUP_TEST_DEPLOY_MARKER -Value 'deployed'
+return [pscustomobject]@{
+  FunctionAppName = $FunctionAppName
+  PackagePath = $RetainPackagePath
+  PackageSha256 = ('a' * 64)
+  Retained = $true
+  PreviousPackagePath = $null
+  PreviousPackageSha256 = $null
+}
+'@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/Deploy-FunctionCode.ps1')
+
+    $driver = @'
+param([string]$SetupScript)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+function az { $global:LASTEXITCODE = 0; return 'arm-token' }
+function Invoke-RestMethod {
+  param($Method, $Uri, $Headers, $Body, $ContentType, $ErrorAction)
+  if ($Method -ne 'GET') { throw "FORBIDDEN_ARM_WRITE:$Method $Uri" }
+  if ($Uri -like '*config/authsettingsV2*') {
+    return [pscustomobject]@{
+      properties = [pscustomobject]@{
+        platform = [pscustomobject]@{ enabled = $true }
+        globalValidation = [pscustomobject]@{ requireAuthentication = $true }
+        httpSettings = [pscustomobject]@{ requireHttps = $true }
+        identityProviders = [pscustomobject]@{
+          azureActiveDirectory = [pscustomobject]@{
+            enabled = $true
+            validation = [pscustomobject]@{
+              defaultAuthorizationPolicy = [pscustomobject]@{
+                allowedPrincipals = [pscustomobject]@{ groups = @('55555555-5555-4555-8555-555555555555') }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  throw "UNEXPECTED_ARM_GET:$Uri"
+}
+& $SetupScript -SubscriptionId '11111111-1111-4111-8111-111111111111' -EnvironmentName 'dev' `
+  -ResourceGroupName 'rg-test' -PermissionProfile 'Minimal' -IncludeExchange -IncludeTeams -IncludeAzure -PackageOnly
+'@
+    $driverPath = Join-Path $sandbox 'driver.ps1'
+    Set-Content -LiteralPath $driverPath -Value $driver
+
+    # Case 1: Already-approved identity -> succeeds with zero RBAC/Graph/EasyAuth writes and deploys package.
+    $markerOk = Join-Path $sandbox 'deployed-ok'
+    $env:SETUP_TEST_DEPLOY_MARKER = $markerOk
+    $env:SETUP_TEST_MISSING_GRANT = '0'
+    $okOut = & pwsh -NoProfile -File $driverPath -SetupScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') 2>&1
+    $LASTEXITCODE | Should -Be 0 -Because (@($okOut) -join "`n")
+    (Test-Path -LiteralPath $markerOk) | Should -BeTrue
+
+    # Case 2: Missing Graph grant -> fails closed before ANY write or code deployment (preserves existing deployment).
+    $markerBlocked = Join-Path $sandbox 'deployed-blocked'
+    $env:SETUP_TEST_DEPLOY_MARKER = $markerBlocked
+    $env:SETUP_TEST_MISSING_GRANT = '1'
+    $badOut = & pwsh -NoProfile -File $driverPath -SetupScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') 2>&1
+    $LASTEXITCODE | Should -Be 1
+    (@($badOut) -join "`n") | Should -Match 'consent\.grantChangesRequiredWhileSkipped'
+    (Test-Path -LiteralPath $markerBlocked) | Should -BeFalse
+
+    [Environment]::SetEnvironmentVariable('SETUP_TEST_DEPLOY_MARKER', $null, 'Process')
+    [Environment]::SetEnvironmentVariable('SETUP_TEST_MISSING_GRANT', $null, 'Process')
+  }
+
+  It 'rejects strict malformed-evidence matrix mutation: <Mutation>' -TestCases @(
+    @{ Mutation = 'ArrayRoot' }
+    @{ Mutation = 'ScalarRoot' }
+    @{ Mutation = 'ArraySelection' }
+    @{ Mutation = 'ScalarSelection' }
+    @{ Mutation = 'NullSelection' }
+    @{ Mutation = 'NullRunMetadata' }
+    @{ Mutation = 'BadRunId' }
+    @{ Mutation = 'MismatchedRunId' }
+    @{ Mutation = 'ScalarTests' }
+    @{ Mutation = 'NullTests' }
+    @{ Mutation = 'RankTwoTests' }
+    @{ Mutation = 'ArrayRow' }
+    @{ Mutation = 'ScalarRow' }
+    @{ Mutation = 'NullRow' }
+    @{ Mutation = 'BooleanResult' }
+    @{ Mutation = 'ArrayFormat' }
+    @{ Mutation = 'ArrayReasonCode' }
+    @{ Mutation = 'ArraySchemaVersion' }
+    @{ Mutation = 'ArrayCatalogVersion' }
+    @{ Mutation = 'ArrayExecutedAt' }
+    @{ Mutation = 'StringDryRun' }
+    @{ Mutation = 'TrueDryRun' }
+    @{ Mutation = 'StringTotalCount' }
+    @{ Mutation = 'BooleanErrorCount' }
+    @{ Mutation = 'MissingReasonCode' }
+    @{ Mutation = 'MissingReasonDetail' }
+    @{ Mutation = 'NulSchemaVersion' }
+    @{ Mutation = 'NulCatalogVersion' }
+    @{ Mutation = 'NulFormat' }
+    @{ Mutation = 'NulResult' }
+    @{ Mutation = 'NulId' }
+    @{ Mutation = 'FormatCase' }
+    @{ Mutation = 'ResultCase' }
+    @{ Mutation = 'IdCase' }
+    @{ Mutation = 'DuplicateId' }
+    @{ Mutation = 'NoExecutedRows' }
+    @{ Mutation = 'ForgedErrorCount' }
+    @{ Mutation = 'WrongPassedCount' }
+    @{ Mutation = 'WrongFailedCount' }
+    @{ Mutation = 'WrongInvestigateCount' }
+    @{ Mutation = 'WrongSkippedCount' }
+    @{ Mutation = 'WrongNotRunCount' }
+    @{ Mutation = 'WrongTotalCount' }
+    @{ Mutation = 'StringFailedCount' }
+    @{ Mutation = 'MissingFailedCount' }
+    @{ Mutation = 'BadTenantId' }
+    @{ Mutation = 'MismatchedExpectedTenantId' }
+    @{ Mutation = 'SpoofedCoreSource' }
+    @{ Mutation = 'SpoofedCoreFile' }
+  ) {
+    param($Mutation)
+    $ev = New-ValidEvidence
+    $runId = $ev.RunMetadata.RunId
+    $expectedTenants = @()
+    switch ($Mutation) {
+      'ArrayRoot'               { $ev = @($ev) }
+      'ScalarRoot'              { $ev = 'not-an-object' }
+      'ArraySelection'          { $ev.Selection = @([pscustomobject]@{ DryRun = $false }) }
+      'ScalarSelection'         { $ev.Selection = 'false' }
+      'NullSelection'           { $ev.Selection = $null }
+      'NullRunMetadata'         { $ev.RunMetadata = $null }
+      'BadRunId'                { $ev.RunMetadata.RunId = 'not-a-guid' }
+      'MismatchedRunId'         { $runId = [guid]::NewGuid().ToString('D') }
+      'ScalarTests'             { $ev.Tests = 'not-an-array' }
+      'NullTests'               { $ev.Tests = $null }
+      'RankTwoTests'            { $ev.Tests = [object[,]]::new(1, 1); $ev.Tests[0, 0] = $ev.Tests }
+      'ArrayRow'                { $ev.Tests = [object[]]@(, @($ev.Tests[0])) }
+      'ScalarRow'               { $ev.Tests = [object[]]@('scalar-row') }
+      'NullRow'                 { $ev.Tests = [object[]]@($null) }
+      'BooleanResult'           { $ev.Result = $true }
+      'ArrayFormat'             { $ev.Tests[0].Format = @('Native') }
+      'ArrayReasonCode'         { $ev.Tests[0].ReasonCode = @('None') }
+      'ArraySchemaVersion'      { $ev.SchemaVersion = @('2.1') }
+      'ArrayCatalogVersion'     { $ev.CatalogVersion = @('3.0.0') }
+      'ArrayExecutedAt'         { $ev.ExecutedAt = @([datetime]::UtcNow) }
+      'StringDryRun'            { $ev.Selection.DryRun = 'false' }
+      'TrueDryRun'              { $ev.Selection.DryRun = $true }
+      'StringTotalCount'        { $ev.TotalCount = '2' }
+      'BooleanErrorCount'       { $ev.ErrorCount = $false }
+      'MissingReasonCode'       { $ev.Tests[0].PSObject.Properties.Remove('ReasonCode') }
+      'MissingReasonDetail'     { $ev.Tests[0].PSObject.Properties.Remove('ReasonDetail') }
+      'NulSchemaVersion'        { $ev.SchemaVersion = "2.1`0" }
+      'NulCatalogVersion'       { $ev.CatalogVersion = "3.0.0`0" }
+      'NulFormat'               { $ev.Tests[0].Format = "Native`0" }
+      'NulResult'               { $ev.Tests[0].Result = "Passed`0" }
+      'NulId'                   { $ev.Tests[0].Id = "MT.1068`0" }
+      'FormatCase'              { $ev.Tests[0].Format = 'native' }
+      'ResultCase'              { $ev.Tests[0].Result = 'passed' }
+      'IdCase'                  { $ev.Tests[0].Id = 'mt.1068' }
+      'DuplicateId'             { $ev.Tests = [object[]]@($ev.Tests[0], $ev.Tests[0]); $ev.PassedCount = 2; $ev.FailedCount = 0 }
+      'NoExecutedRows'          { $ev.Tests[0].Result = 'Skipped'; $ev.Tests[1].Result = 'Skipped'; $ev.PassedCount = 0; $ev.FailedCount = 0; $ev.SkippedCount = 2 }
+      'ForgedErrorCount'        { $ev.Tests[1].Result = 'Error'; $ev.FailedCount = 0; $ev.ErrorCount = 0 }
+      'WrongPassedCount'        { $ev.PassedCount = 99 }
+      'WrongFailedCount'        { $ev.FailedCount = 99 }
+      'WrongInvestigateCount'   { $ev.InvestigateCount = 1 }
+      'WrongSkippedCount'       { $ev.SkippedCount = 1 }
+      'WrongNotRunCount'        { $ev.NotRunCount = 1 }
+      'WrongTotalCount'         { $ev.TotalCount = 99 }
+      'StringFailedCount'       { $ev.FailedCount = '1' }
+      'MissingFailedCount'      { $ev.PSObject.Properties.Remove('FailedCount') }
+      'BadTenantId'             { $ev.TenantId = 'not-a-tenant-guid' }
+      'MismatchedExpectedTenantId' { $expectedTenants = @('99999999-9999-4999-8999-999999999999') }
+      'SpoofedCoreSource'       { $ev.Tests[0].Source = 'Custom' }
+      'SpoofedCoreFile'         { $ev.Tests[0].ScriptBlockFile = 'custom/Test.MT.1068.ps1' }
+    }
+    { ConvertFrom-Maester300Evidence -Evidence $ev -Source 'pass-through' -RunId $runId -ExpectedTenantIds $expectedTenants } | Should -Throw
   }
 
   It 'verifies retained rollback package SHA-256 before config-zip deployment' {

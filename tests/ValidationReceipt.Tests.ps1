@@ -34,6 +34,7 @@ Describe 'Current invocation receipt' {
           'MT.1068' = 'Passed'
           'MT.1069' = 'Passed'
         }
+        workloads    = [pscustomobject]@{}
       }
       publication   = [pscustomobject]@{
         archive     = 'Published'
@@ -81,5 +82,24 @@ Describe 'Current invocation receipt' {
   It 'rejects a Maester 3.0.0 receipt when archive publication did not succeed' {
     $script:receipt.publication.archive = 'Failed'
     { Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireMaester300 } | Should -Throw '*storage publication*'
+  }
+  It 'rejects a Maester 3.0.0 receipt missing assessment.workloads' {
+    $script:receipt.assessment.PSObject.Properties.Remove('workloads')
+    { Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireMaester300 } | Should -Throw '*missing assessment.workloads*'
+  }
+  It 'validates expected optional workloads on a Maester 3.0.0 receipt' {
+    { Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireMaester300 -ExpectedWorkloads @('ExchangeOnline') } |
+      Should -Throw "*expected workload 'ExchangeOnline'*"
+    $script:receipt.assessment.workloads = [pscustomobject]@{
+      ExchangeOnline = [pscustomobject]@{ ExecutedCount = 1; SampleControls = @('CIS.M365.1.3.6') }
+    }
+    Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireMaester300 -ExpectedWorkloads @('ExchangeOnline') | Should -BeTrue
+  }
+  It 'requires GraphAccepted rather than Sent when mail notification is expected' {
+    $script:receipt.publication.mail = 'Sent'
+    { Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireMaester300 -ExpectMail $true } |
+      Should -Throw "*did not match expected 'GraphAccepted'*"
+    $script:receipt.publication.mail = 'GraphAccepted'
+    Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireMaester300 -ExpectMail $true | Should -BeTrue
   }
 }

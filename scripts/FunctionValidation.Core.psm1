@@ -33,6 +33,67 @@ function Expand-GzipBytes {
   }
 }
 
+function Test-GzipBytes {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
+  return ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0x1F -and $Bytes[1] -eq 0x8B)
+}
+
+function Resolve-MaesterArchiveBytes {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
+
+  if ($Bytes.Length -eq 0) {
+    throw 'Archive readback returned empty content.'
+  }
+
+  if (Test-GzipBytes -Bytes $Bytes) {
+    $plain = Expand-GzipBytes -CompressedBytes $Bytes
+    if ($plain.Length -eq 0) {
+      throw 'Archive readback expanded to empty content.'
+    }
+    if (Test-GzipBytes -Bytes $plain) {
+      throw 'Archive readback remained gzip-compressed after a single decode.'
+    }
+    return ,$plain
+  }
+
+  return ,$Bytes
+}
+
+function Assert-WebAppPrivateAuth {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)]$AuthSettings,
+    [Parameter(Mandatory)][string]$WebAppName
+  )
+
+  $props = if ($null -ne $AuthSettings -and $AuthSettings.PSObject.Properties['properties']) { $AuthSettings.properties } else { $null }
+  $platformEnabled = ($null -ne $props -and $props.PSObject.Properties['platform'] -and $props.platform -and $props.platform.enabled -eq $true)
+  $requireAuth = ($null -ne $props -and $props.PSObject.Properties['globalValidation'] -and $props.globalValidation -and $props.globalValidation.requireAuthentication -eq $true)
+  $requireHttps = ($null -ne $props -and $props.PSObject.Properties['httpSettings'] -and $props.httpSettings -and $props.httpSettings.requireHttps -eq $true)
+  $aad = if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders -and $props.identityProviders.PSObject.Properties['azureActiveDirectory']) {
+    $props.identityProviders.azureActiveDirectory
+  }
+  else {
+    $null
+  }
+  $aadEnabled = ($null -ne $aad -and $aad.PSObject.Properties['enabled'] -and $aad.enabled -eq $true)
+  $allowedGroups = @()
+  if ($null -ne $aad -and
+      $aad.PSObject.Properties['validation'] -and $aad.validation -and
+      $aad.validation.PSObject.Properties['defaultAuthorizationPolicy'] -and $aad.validation.defaultAuthorizationPolicy -and
+      $aad.validation.defaultAuthorizationPolicy.PSObject.Properties['allowedPrincipals'] -and $aad.validation.defaultAuthorizationPolicy.allowedPrincipals -and
+      $aad.validation.defaultAuthorizationPolicy.allowedPrincipals.PSObject.Properties['groups']) {
+    $allowedGroups = @($aad.validation.defaultAuthorizationPolicy.allowedPrincipals.groups | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+  }
+
+  if (-not ($platformEnabled -and $requireAuth -and $requireHttps -and $aadEnabled -and $allowedGroups.Count -ge 1)) {
+    throw "Web App '$WebAppName' is not protected by private Easy Auth with HTTPS, Entra ID authentication, and at least one allowed security group."
+  }
+
+  return $true
+}
+
 function Assert-MaesterValidationReceipt {
   [CmdletBinding()]
   param(
@@ -40,7 +101,8 @@ function Assert-MaesterValidationReceipt {
     [Parameter(Mandatory)][guid]$ValidationId,
     [switch]$RequireMaester300,
     [bool]$ExpectWebApp = $false,
-    [bool]$ExpectMail = $false
+    [bool]$ExpectMail = $false,
+    [string[]]$ExpectedWorkloads = @()
   )
   $expected = $ValidationId.ToString('D')
   $actual = [guid]::Empty
@@ -88,6 +150,28 @@ function Assert-MaesterValidationReceipt {
       }
     }
 
+    $workloadsProp = $assessment.PSObject.Properties['workloads']
+    if (-not $workloadsProp -or $null -eq $workloadsProp.Value) {
+      throw "Validation receipt for '$expected' is missing assessment.workloads evidence."
+    }
+    $workloads = $workloadsProp.Value
+    foreach ($workload in @($ExpectedWorkloads | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)) {
+      $entryProp = if ($workloads -is [Collections.IDictionary]) {
+        if ($workloads.Contains($workload)) { [pscustomobject]@{ Value = $workloads[$workload] } } else { $null }
+      }
+      else {
+        $workloads.PSObject.Properties[$workload]
+      }
+      $entry = if ($entryProp) { $entryProp.Value } else { $null }
+      $executedCount = if ($null -ne $entry -and $entry.PSObject.Properties['ExecutedCount']) { [int]$entry.ExecutedCount } else { 0 }
+      $samples = @(if ($null -ne $entry -and $entry.PSObject.Properties['SampleControls']) {
+        $entry.SampleControls | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }
+      })
+      if ($executedCount -lt 1 -or @($samples).Count -lt 1) {
+        throw "Validation receipt for '$expected' is missing executed shipped control evidence for expected workload '$workload'."
+      }
+    }
+
     $publication = if ($Receipt.PSObject.Properties['publication']) { $Receipt.publication } else { $null }
     if ($null -eq $publication -or
         $publication.archive -cne 'Published' -or
@@ -99,7 +183,7 @@ function Assert-MaesterValidationReceipt {
     if ($publication.webApp -cne $expectedWebAppStatus) {
       throw "Validation receipt for '$expected' webApp status '$($publication.webApp)' did not match expected '$expectedWebAppStatus'."
     }
-    $expectedMailStatus = if ($ExpectMail) { 'Sent' } else { 'Disabled' }
+    $expectedMailStatus = if ($ExpectMail) { 'GraphAccepted' } else { 'Disabled' }
     if ($publication.mail -cne $expectedMailStatus) {
       throw "Validation receipt for '$expected' mail status '$($publication.mail)' did not match expected '$expectedMailStatus'."
     }
@@ -108,4 +192,4 @@ function Assert-MaesterValidationReceipt {
   return $true
 }
 
-Export-ModuleMember -Function New-BlobRequestHeaders, Get-BytesSha256Hex, Expand-GzipBytes, Assert-MaesterValidationReceipt
+Export-ModuleMember -Function New-BlobRequestHeaders, Get-BytesSha256Hex, Expand-GzipBytes, Test-GzipBytes, Resolve-MaesterArchiveBytes, Assert-WebAppPrivateAuth, Assert-MaesterValidationReceipt

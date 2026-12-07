@@ -69,7 +69,7 @@ try {
   [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $temporaryZip)
   [IO.File]::Move($temporaryZip, $zipFullPath)
   $zipHash = (Get-FileHash -LiteralPath $zipFullPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  Write-Output "Deployment package created: $zipFullPath (SHA-256: $zipHash)"
+  Write-Host "Deployment package created: $zipFullPath (SHA-256: $zipHash)"
 }
 finally {
   foreach ($path in $stagingPath, "$stagingPath.lock.json", $temporaryZip) {
