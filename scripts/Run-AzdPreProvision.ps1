@@ -43,94 +43,84 @@ function Get-PreProvisionHttpStatusCode {
   return $null
 }
 
-# Inspect any existing Function App's hosted app settings BEFORE Bicep provisioning runs,
-# so empty operator env settings cannot silently overwrite a live 2.2.0 MAIL_RECIPIENT.
-# Unknown/unreadable host state fails closed without exposing setting values.
-$resolvedSubId = if (-not [string]::IsNullOrWhiteSpace($SubscriptionId)) { $SubscriptionId.Trim() } elseif ($env:AZURE_SUBSCRIPTION_ID) { $env:AZURE_SUBSCRIPTION_ID.Trim() } else { '' }
-$resolvedEnvName = if ($env:AZURE_ENV_NAME) { $env:AZURE_ENV_NAME.Trim() } else { '' }
-$resolvedRgName = if ($env:AZURE_RESOURCE_GROUP) { $env:AZURE_RESOURCE_GROUP.Trim() } elseif ($resolvedEnvName) { "rg-$resolvedEnvName" } else { '' }
-$explicitFunctionName = if ($env:FUNCTION_APP_NAME) { $env:FUNCTION_APP_NAME.Trim() } else { '' }
+# The wizard persists the final azd resource group and provisioning parameters.
+Import-Module (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Maester-PreProvision.psm1') -Force
+Invoke-MaesterPreProvision -SolutionName 'function-app' -SubscriptionId $SubscriptionId -TenantId $TenantId -Location $env:AZURE_LOCATION
 
-if (-not [string]::IsNullOrWhiteSpace($resolvedSubId) -and -not [string]::IsNullOrWhiteSpace($resolvedRgName)) {
-  $armToken = $null
-  try {
-    $armToken = & az account get-access-token --subscription $resolvedSubId --resource https://management.azure.com/ --query accessToken -o tsv 2>$null
-  }
-  catch {
-    $armToken = $null
-  }
-  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$armToken)) {
-    throw 'mail.v3.hostStateUnverifiable: Could not acquire ARM token to verify existing Function App mail settings before provisioning. Aborting safely without modifying the host.'
-  }
-  $armHeaders = @{ Authorization = "Bearer $([string]$armToken)" }
-
-  $sitesToInspect = [Collections.Generic.List[string]]::new()
-  if (-not [string]::IsNullOrWhiteSpace($explicitFunctionName)) {
-    $siteUri = "https://management.azure.com/subscriptions/$resolvedSubId/resourceGroups/$resolvedRgName/providers/Microsoft.Web/sites/${explicitFunctionName}?api-version=2023-12-01"
-    try {
-      $site = Invoke-RestMethod -Method GET -Uri $siteUri -Headers $armHeaders -ErrorAction Stop
-      if ($null -eq $site -or [string]$site.name -ne $explicitFunctionName) {
-        throw 'mail.v3.hostStateUnverifiable: Existing Function App lookup returned an unexpected response.'
-      }
-      $sitesToInspect.Add($explicitFunctionName)
-    }
-    catch {
-      if ((Get-PreProvisionHttpStatusCode $_) -ne 404) {
-        throw 'mail.v3.hostStateUnverifiable: Could not verify existing Function App state before provisioning. Aborting safely without exposing values.'
-      }
-    }
-  }
-  else {
-    $listUri = "https://management.azure.com/subscriptions/$resolvedSubId/resourceGroups/$resolvedRgName/providers/Microsoft.Web/sites?api-version=2023-12-01"
-    try {
-      $listResp = Invoke-RestMethod -Method GET -Uri $listUri -Headers $armHeaders -ErrorAction Stop
-      if ($null -eq $listResp -or -not $listResp.PSObject.Properties['value']) {
-        throw 'mail.v3.hostStateUnverifiable: Existing resource group site listing returned an unexpected response.'
-      }
-      foreach ($candidate in @($listResp.value)) {
-        if ($null -eq $candidate -or [string]$candidate.kind -notlike '*functionapp*') { continue }
-        $tags = if ($candidate.PSObject.Properties['tags']) { $candidate.tags } else { $null }
-        $isMaesterFunc = ($null -ne $tags -and
-          $tags.PSObject.Properties['workload'] -and [string]$tags.workload -eq 'maester' -and
-          $tags.PSObject.Properties['solution'] -and [string]$tags.solution -eq 'function-app')
-        if ($isMaesterFunc -and -not [string]::IsNullOrWhiteSpace([string]$candidate.name)) {
-          $sitesToInspect.Add([string]$candidate.name)
-        }
-      }
-    }
-    catch {
-      if ((Get-PreProvisionHttpStatusCode $_) -ne 404) {
-        throw 'mail.v3.hostStateUnverifiable: Could not inspect existing Function Apps in resource group before provisioning. Aborting safely without exposing values.'
-      }
-    }
-  }
-
-  foreach ($existingSiteName in @($sitesToInspect | Select-Object -Unique)) {
-    $settingsUri = "https://management.azure.com/subscriptions/$resolvedSubId/resourceGroups/$resolvedRgName/providers/Microsoft.Web/sites/$existingSiteName/config/appsettings/list?api-version=2023-12-01"
-    $settingsResp = $null
-    try {
-      $settingsResp = Invoke-RestMethod -Method POST -Uri $settingsUri -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
-    }
-    catch {
-      throw "mail.v3.hostStateUnverifiable: Could not read hosted app settings for existing Function App '$existingSiteName' before provisioning. Aborting safely without exposing values."
-    }
-    if ($null -eq $settingsResp -or -not $settingsResp.PSObject.Properties['properties'] -or $null -eq $settingsResp.properties) {
-      throw "mail.v3.hostStateUnverifiable: Hosted app settings response for existing Function App '$existingSiteName' was incomplete. Aborting safely without exposing values."
-    }
-    $props = $settingsResp.properties
-    $hostMailRecip = if ($props.PSObject.Properties['MAIL_RECIPIENT'] -and $null -ne $props.MAIL_RECIPIENT) { ([string]$props.MAIL_RECIPIENT).Trim() } else { '' }
-    $hostMailSender = if ($props.PSObject.Properties['MAIL_SENDER'] -and $null -ne $props.MAIL_SENDER) { ([string]$props.MAIL_SENDER).Trim() } else { '' }
-    if (-not [string]::IsNullOrWhiteSpace($hostMailRecip) -or -not [string]::IsNullOrWhiteSpace($hostMailSender)) {
-      throw ("mail.v3.existingHostMailBlocked: Existing Function App '$existingSiteName' has mail notification settings configured on the host. " +
-        'Blocking Maester 3.0.0 provisioning so empty operator settings cannot overwrite live 2.2.0 mail configuration. (Setting values intentionally omitted.)')
-    }
-  }
+Import-Module (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Maester-Helpers.psm1') -Force
+$values = Get-AzdEnvironmentValues -EnvironmentName $env:AZURE_ENV_NAME
+$resolvedSubId = [string]$values['AZURE_SUBSCRIPTION_ID']
+$resolvedEnvName = [string]$values['AZURE_ENV_NAME']
+$resolvedRgName = [string]$values['AZURE_RESOURCE_GROUP']
+if ($resolvedSubId -notmatch '^[a-f0-9-]{36}$' -or -not $resolvedEnvName -or $resolvedRgName -notmatch '^[\w.()-]+$' -or
+    ($SubscriptionId -and $SubscriptionId -ine $resolvedSubId) -or
+    ($env:AZURE_SUBSCRIPTION_ID -and $env:AZURE_SUBSCRIPTION_ID -ine $resolvedSubId) -or
+    ($env:AZURE_ENV_NAME -and $env:AZURE_ENV_NAME -cne $resolvedEnvName) -or
+    ($env:AZURE_RESOURCE_GROUP -and $env:AZURE_RESOURCE_GROUP -ine $resolvedRgName)) {
+  throw 'mail.v3.hostStateUnverifiable: Could not resolve the exact azd provisioning scope.'
+}
+if (-not [string]::IsNullOrWhiteSpace($values['MAIL_RECIPIENT']) -or
+    -not [string]::IsNullOrWhiteSpace($values['MAIL_SENDER'])) {
+  throw 'mail.v3.unsupportedBeforeScopeVerification: The azd environment has mail settings configured.'
 }
 
-Import-Module (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Maester-PreProvision.psm1') -Force
+$armToken = & az account get-access-token --subscription $resolvedSubId --resource https://management.azure.com/ --query accessToken -o tsv
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$armToken)) {
+  throw 'mail.v3.hostStateUnverifiable: Could not acquire ARM token to inspect the provisioning target.'
+}
+$armHeaders = @{ Authorization = "Bearer $armToken" }
+$groupPath = "/subscriptions/$resolvedSubId/resourceGroups/$resolvedRgName"
+try {
+  $group = Invoke-RestMethod -Method GET -Uri "https://management.azure.com${groupPath}?api-version=2021-04-01" -Headers $armHeaders
+  if ($group.id -ine $groupPath) { throw 'Unexpected resource group identity.' }
+}
+catch {
+  if ((Get-PreProvisionHttpStatusCode $_) -eq 404) { return }
+  throw 'mail.v3.hostStateUnverifiable: Could not verify the provisioning resource group.'
+}
 
-Invoke-MaesterPreProvision `
-  -SolutionName 'function-app' `
-  -SubscriptionId $SubscriptionId `
-  -TenantId $TenantId `
-  -Location $env:AZURE_LOCATION
+# Use the same Bicep functions and canonical resourceGroup().id as main.bicep.
+# FUNCTION_APP_NAME is an output from an earlier deployment and has no bearing on this target.
+$priorGroupId = $env:MAESTER_PREFLIGHT_RESOURCE_GROUP_ID
+$priorEnvironmentName = $env:MAESTER_PREFLIGHT_ENVIRONMENT_NAME
+try {
+  $env:MAESTER_PREFLIGHT_RESOURCE_GROUP_ID = $group.id
+  $env:MAESTER_PREFLIGHT_ENVIRONMENT_NAME = $resolvedEnvName
+  $preflightParams = Join-Path (Split-Path $PSScriptRoot -Parent) 'infra/preflight-target.bicepparam'
+  $compiled = & az bicep build-params --file $preflightParams --stdout
+  if ($LASTEXITCODE -ne 0) { throw 'Bicep parameter evaluation failed.' }
+  $parameters = ($compiled | ConvertFrom-Json).parametersJson | ConvertFrom-Json
+  $targetName = [string]$parameters.parameters.functionAppName.value
+  if ($targetName -notmatch '^func-maester-[a-z2-7]{12}$') { throw 'Unexpected Function App name.' }
+}
+catch {
+  throw 'mail.v3.hostStateUnverifiable: Could not evaluate the Function App name from the Bicep provisioning scope.'
+}
+finally {
+  $env:MAESTER_PREFLIGHT_RESOURCE_GROUP_ID = $priorGroupId
+  $env:MAESTER_PREFLIGHT_ENVIRONMENT_NAME = $priorEnvironmentName
+}
+
+$siteUri = "https://management.azure.com$groupPath/providers/Microsoft.Web/sites/$targetName"
+try {
+  $site = Invoke-RestMethod -Method GET -Uri "${siteUri}?api-version=2023-12-01" -Headers $armHeaders
+  if ($site.name -ine $targetName -or $site.kind -notlike '*functionapp*') { throw 'Unexpected Function App identity.' }
+}
+catch {
+  if ((Get-PreProvisionHttpStatusCode $_) -eq 404) { return }
+  throw 'mail.v3.hostStateUnverifiable: Could not verify the exact Function App provisioning target.'
+}
+
+try {
+  $settings = Invoke-RestMethod -Method POST -Uri "$siteUri/config/appsettings/list?api-version=2023-12-01" -Headers $armHeaders -Body '{}' -ContentType 'application/json'
+  $props = $settings.properties
+  if ($props -isnot [pscustomobject]) { throw 'Invalid app settings response.' }
+}
+catch {
+  throw "mail.v3.hostStateUnverifiable: Could not read hosted app settings for '$targetName' before provisioning."
+}
+foreach ($setting in 'MAIL_RECIPIENT', 'MAIL_SENDER') {
+  if ($props.PSObject.Properties[$setting] -and -not [string]::IsNullOrWhiteSpace($props.$setting)) {
+    throw "mail.v3.existingHostMailBlocked: Existing Function App '$targetName' has mail notification settings. Provisioning would overwrite those settings."
+  }
+}

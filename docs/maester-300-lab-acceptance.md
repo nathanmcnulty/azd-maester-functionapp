@@ -15,7 +15,10 @@ Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
      `scripts/New-FunctionPackage.ps1 -Maester220Baseline` for hosted rollback
      (that switch is an offline legacy-branch test helper only and cannot restore
      locally customized timers or exact prior deployment bytes).
-   - Record the retained 2.2.0 ZIP's exact SHA-256 digest and file path.
+   - Record the retained 2.2.0 ZIP's exact SHA-256 digest and file path. If using
+     `-RetainPackagePath` to preserve it during promotion, put the verified ZIP
+     at that path before promotion. Keep the generated `.baseline.json` and
+     its referenced ZIP together. Promotion verifies both on retry.
 2. **Capture a complete baseline configuration snapshot on the same app and identity.**
    - Record the Function App hosting plan (`FC1`, `B1`, or `Y1`),
      `functionAppConfig.runtime` / `linuxFxVersion`, `host.json` timeout,
@@ -27,9 +30,18 @@ Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
      `appRoleAssignment` IDs** (plus any Exchange/Teams/Azure assignment IDs).
 3. **Quiesce the scheduled timer during the isolated upgrade and rollback window.**
    - Set `AzureWebJobs.MaesterTimerTrigger.Disabled=true` before starting the
-     upgrade so scheduled runs cannot race validation readbacks. Re-enable and
-     verify timer health only after acceptance or rollback completes.
-4. **Enforce the consent and mail prerequisites.**
+     upgrade so scheduled runs cannot race validation readbacks. Keep the
+     override in place through acceptance or rollback, then restore the
+     original timer state and verify schedule health.
+4. **Verify exact ZIP readback is available before promotion.**
+   - For mounted `B1`, require `WEBSITE_RUN_FROM_PACKAGE=1` and verify the
+     active Kudu SitePackages pointer and ZIP. For Linux `Y1`, verify the
+     hosted `WEBSITE_RUN_FROM_PACKAGE` release URL in the expected storage
+     account's `function-releases` container. In either case, compare the
+     independently read ZIP with the retained baseline SHA-256.
+   - Leave rollback acceptance open and defer lab promotion on `FC1` or
+     extracted `B1` until an authoritative active ZIP readback is available.
+5. **Enforce the consent and mail prerequisites.**
    - The `#43` tenant-owned setup client and explicit consent plan is a
      **prerequisite for any grant-changing lab path**. On this branch,
      `-ApproveGraphGrantChanges` does **not** bypass `#43` onto the Azure CLI
@@ -59,7 +71,9 @@ Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
   retaining the **actual ZIP bytes and SHA-256 digest submitted to `config-zip`**
   (recorded in `DEPLOYED_FUNCTION_PACKAGE_SHA256` and `outputs/<env>-setup-summary.md`).
 - Compare the recorded SHA-256 digest against active deployment readback on each
-  claimed hosting plan (`FC1`, `B1`, `Y1`).
+  hosting layout being accepted. The exact ZIP readback limitations in Gate 7
+  also apply here. The offline FC1, B1 and Y1 package builds establish ZIP
+  contents and configuration. Hosted activation for each plan remains open.
 - Verify hosted activation:
   - `host.json` has `managedDependency.enabled = false` and plan-appropriate
     `functionTimeout` (`00:30:00` for FC1/B1, `00:10:00` for Y1).
@@ -159,38 +173,53 @@ next run**):
 - **Note on baseline commit `5d64da0d09bd78e320a71d436d56453273f34273`:**
   The historical `origin/main` baseline commit's `Deploy-FunctionCode.ps1`
   deleted temporary ZIPs after deploy, its `MaesterTimerTrigger/run.ps1`
-  declared an extra unbound `$ValidationId` parameter, and its
-  `Invoke-FunctionValidation.ps1` omitted `x-ms-date` on Blob REST requests.
-  Therefore, pre-flight baseline preservation MUST capture the exact prior
-  deployed ZIP bytes (or the `.prev-<timestamp>-<sha8>.zip` rotated by
-  `Deploy-FunctionCode.ps1 -RetainPackagePath`) plus exported Function App
-  application settings JSON, `authsettingsV2` JSON, and Graph
-  `appRoleAssignments` JSON before promoting 3.0.0.
+  declared an extra unbound `$ValidationId` parameter, and both its validator and
+  worker omitted `x-ms-date` on Blob REST requests. The current validator fixes
+  readback requests. The retained worker still has its original binding and
+  publication behavior, which can block hosted rollback acceptance. The
+  offline 2.2.0 compatibility build exercises the current wrappers and does
+  not establish that the original retained worker can publish a fresh receipt.
+  Capture the exact deployed ZIP and exported Function App settings,
+  `authsettingsV2`, and assignment IDs before promotion.
 - Deploy the **retained, previously validated 2.2.0 baseline ZIP bytes** to the
   **same Function App and managed identity** using:
-  `scripts/Deploy-FunctionCode.ps1 -PackagePath <retained-220.zip> -ExpectedPackageSha256 <baseline-sha256>`.
-- Restore the exact captured pre-flight application settings JSON and compare
-  against the pre-flight baseline snapshot:
+  `scripts/Deploy-FunctionCode.ps1 -PackagePath <retained-220.zip> -ExpectedPackageSha256 <baseline-sha256> -Plan <plan>`.
+- Restore the captured pre-flight application settings and compare them with
+  the baseline snapshot. Keep `AzureWebJobs.MaesterTimerTrigger.Disabled=true`
+  through report readback and keep the package activation setting as described
+  below. Run only the dedicated validation trigger in this window.
   - Runtime (`functionAppConfig.runtime` / `linuxFxVersion`)
-  - Timer schedule and enablement (`AzureWebJobs.MaesterTimerTrigger.Disabled`)
+  - Timer schedule
   - Workload and mail settings (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`,
     `INCLUDE_AZURE`, `MAIL_SENDER`, `MAIL_RECIPIENT`)
   - Destinations (`STORAGE_ACCOUNT_NAME`, `WEB_APP_NAME`,
     `WEB_APP_RESOURCE_GROUP_NAME`)
   - Easy Auth (`authsettingsV2`)
   - Complete Graph `appRoleAssignment` IDs (recorded immediately after rollback)
+- Confirm the active package location before restarting. On `Y1`, Linux
+  `config-zip` sets `WEBSITE_RUN_FROM_PACKAGE` to the uploaded release blob.
+  Preserve that activation setting during settings restore, or reuse the captured
+  pre-flight URL only if it still resolves to the exact baseline bytes. Treat
+  package URLs containing SAS tokens as secrets.
 - Restart the Function App to force a cold start on Maester `2.2.0`.
-- Validate using the **fixed validator's legacy baseline mode**:
-  `scripts/Invoke-FunctionValidation.ps1 -LegacyMaester220 ...` (which sends
-  fresh RFC1123 `x-ms-date` headers, verifies the correlated 2.2.0
-  `validation/<validationId>.json` receipt, verifies `authsettingsV2` on the
-  optional Web App, and reads back `latest/latest.html` and Web App
-  `index.html`), and confirm:
+- Run `scripts/Invoke-FunctionValidation.ps1 -LegacyMaester220 ...` with the
+  pre-flight `-ExpectedBaselinePackageSha256`. The validator checks actual hosted
+  destinations and verifies Entra-only Easy Auth against the independently
+  supplied viewer group before triggering. A legacy host that sends mail also
+  requires an explicit `-ExpectedLegacyMailRecipient` matching its hosted
+  `MAIL_RECIPIENT`.
+- Repeat the independent package readback described in pre-flight. The validator
+  supports mounted `B1` and the Linux `Y1` release-blob URL. It stops before the
+  trigger on `FC1` and extracted `B1`, whose exact-byte rollback gates remain
+  open. The supported layouts have been tested with mocked endpoints.
+- For a supported layout, confirm:
   - Worker loads `Maester/2.2.0` and both triggers load cleanly.
   - A fresh correlated `validation/<validationId>.json` receipt reports
     `status: "Succeeded"`.
   - `latest/latest.html` (and Web App `index.html` when enabled) updates to the
-    fresh 2.2.0 report and matches byte-for-byte.
+    fresh 2.2.0 report and matches byte-for-byte. An existing latest blob must
+    return a readable pre-trigger ETag. The post-trigger report must have a new
+    ETag and a Last-Modified timestamp consistent with the trigger time.
   - Historical 3.0.0 archives in `archive/` remain intact.
-- Re-enable `MaesterTimerTrigger` (`AzureWebJobs.MaesterTimerTrigger.Disabled=false`
-  or remove override) and verify timer trigger schedule health.
+- After successful readback, restore the original value or absence of
+  `AzureWebJobs.MaesterTimerTrigger.Disabled` and verify timer schedule health.

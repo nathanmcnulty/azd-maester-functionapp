@@ -207,12 +207,15 @@ Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_MI_
 
 $hostedAppSettingsPath = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName/providers/Microsoft.Web/sites/$functionAppName/config/appsettings/list?api-version=2023-12-01"
 $hostedAppSettingsResp = Invoke-RestMethod -Method POST -Uri "https://management.azure.com$hostedAppSettingsPath" -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
-$hostedProps = if ($null -ne $hostedAppSettingsResp -and $hostedAppSettingsResp.PSObject.Properties['properties']) { $hostedAppSettingsResp.properties } else { $null }
-$hostedMailRecipient = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['MAIL_RECIPIENT'] -and $hostedProps.MAIL_RECIPIENT) { ([string]$hostedProps.MAIL_RECIPIENT).Trim() } else { '' }
-$hostedMailSender = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['MAIL_SENDER'] -and $hostedProps.MAIL_SENDER) { ([string]$hostedProps.MAIL_SENDER).Trim() } else { '' }
-$hostedIncludeExchange = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['INCLUDE_EXCHANGE']) { ConvertTo-BoolOrDefault -Value ([string]$hostedProps.INCLUDE_EXCHANGE) -Default $false } else { $false }
-$hostedIncludeTeams = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['INCLUDE_TEAMS']) { ConvertTo-BoolOrDefault -Value ([string]$hostedProps.INCLUDE_TEAMS) -Default $false } else { $false }
-$hostedIncludeAzure = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['INCLUDE_AZURE']) { ConvertTo-BoolOrDefault -Value ([string]$hostedProps.INCLUDE_AZURE) -Default $false } else { $false }
+if ($null -eq $hostedAppSettingsResp -or -not $hostedAppSettingsResp.PSObject.Properties['properties'] -or
+    $hostedAppSettingsResp.properties -isnot [pscustomobject]) {
+  throw 'Function App app settings could not be read.'
+}
+$hostedProps = $hostedAppSettingsResp.properties
+$expectedWebAppName = if ($webApp) { [string]$webApp.name } else { '' }
+Assert-FunctionHostedReportDestinations -Settings $hostedProps -StorageAccountName $storageAccount.name -WebAppName $expectedWebAppName -ResourceGroupName $resolvedResourceGroupName
+$hostedMailRecipient = if ($hostedProps.PSObject.Properties['MAIL_RECIPIENT']) { ([string]$hostedProps.MAIL_RECIPIENT).Trim() } else { '' }
+$hostedMailSender = if ($hostedProps.PSObject.Properties['MAIL_SENDER']) { ([string]$hostedProps.MAIL_SENDER).Trim() } else { '' }
 $hostedSecurityGroupId = if ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['SECURITY_GROUP_OBJECT_ID'] -and $hostedProps.SECURITY_GROUP_OBJECT_ID) {
   ([string]$hostedProps.SECURITY_GROUP_OBJECT_ID).Trim()
 }
@@ -221,25 +224,20 @@ elseif ($null -ne $hostedProps -and $hostedProps.PSObject.Properties['EASY_AUTH_
 }
 else { '' }
 
-# In package-only mode, verify/adopt actual hosted workload flags before building the ZIP so a fresh
-# operator shell cannot drop ExchangeOnlineManagement or MicrosoftTeams when the host enables them.
+# Package-only promotion cannot change hosted workload settings. Explicit switches
+# assert what is already configured. Otherwise the host determines the package contents.
 if ($isPackageOnly) {
-  if ($PSBoundParameters.ContainsKey('IncludeExchange') -and -not $IncludeExchange -and $hostedIncludeExchange) {
-    throw 'packageOnly.hostedWorkloadMismatch: Hosted Function App has INCLUDE_EXCHANGE=true, but -IncludeExchange:$false was passed. Refusing to deploy a package without ExchangeOnlineManagement.'
-  }
-  if ($PSBoundParameters.ContainsKey('IncludeTeams') -and -not $IncludeTeams -and $hostedIncludeTeams) {
-    throw 'packageOnly.hostedWorkloadMismatch: Hosted Function App has INCLUDE_TEAMS=true, but -IncludeTeams:$false was passed. Refusing to deploy a package without MicrosoftTeams.'
-  }
-  if ($hostedIncludeExchange -and -not $IncludeExchange) {
-    Write-Host 'Package-only mode: detected INCLUDE_EXCHANGE=true on hosted Function App; enabling Exchange module packaging.'
-    $IncludeExchange = $true
-  }
-  if ($hostedIncludeTeams -and -not $IncludeTeams) {
-    Write-Host 'Package-only mode: detected INCLUDE_TEAMS=true on hosted Function App; enabling Teams module packaging.'
-    $IncludeTeams = $true
-  }
-  if ($hostedIncludeAzure -and -not $IncludeAzure) {
-    $IncludeAzure = $true
+  foreach ($workload in @{ IncludeExchange = 'INCLUDE_EXCHANGE'; IncludeTeams = 'INCLUDE_TEAMS'; IncludeAzure = 'INCLUDE_AZURE' }.GetEnumerator()) {
+    $property = $hostedProps.PSObject.Properties[$workload.Value]
+    $setting = if ($property) { ([string]$property.Value).Trim() } else { '' }
+    if ($setting -and $setting -notin 'true', 'false') {
+      throw "packageOnly.hostedWorkloadUnverifiable: Hosted $($workload.Value) is not a boolean."
+    }
+    $enabled = $setting -ieq 'true'
+    if ($PSBoundParameters.ContainsKey($workload.Key) -and [bool]$PSBoundParameters[$workload.Key] -ne $enabled) {
+      throw "packageOnly.hostedWorkloadMismatch: -$($workload.Key) disagrees with hosted $($workload.Value)."
+    }
+    Set-Variable -Name $workload.Key -Value $enabled
   }
 }
 

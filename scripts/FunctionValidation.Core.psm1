@@ -147,6 +147,28 @@ function Assert-WebAppPrivateAuth {
   }
 
   $requireHttps = ($null -ne $props -and $props.PSObject.Properties['httpSettings'] -and $props.httpSettings -and $props.httpSettings.requireHttps -eq $true)
+  if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders) {
+    foreach ($provider in $props.identityProviders.PSObject.Properties) {
+      if ($provider.Name -ieq 'azureActiveDirectory' -or $null -eq $provider.Value) { continue }
+      if ($provider.Name -ieq 'customOpenIdConnectProviders') {
+        foreach ($customProvider in $provider.Value.PSObject.Properties) {
+          $enabled = $customProvider.Value.PSObject.Properties['enabled']
+          if (-not $enabled -or $enabled.Value -isnot [bool] -or $enabled.Value) {
+            throw "Web App '$WebAppName' has a custom OpenID Connect provider that is not explicitly disabled."
+          }
+        }
+        continue
+      }
+      $enabled = $provider.Value.PSObject.Properties['enabled']
+      if ($enabled -and $enabled.Value -is [bool] -and -not $enabled.Value) { continue }
+      $registration = $provider.Value.PSObject.Properties['registration']
+      $isRegistered = $registration -and $registration.Value -and
+        @($registration.Value.PSObject.Properties | Where-Object Value).Count -gt 0
+      if (($enabled -and $enabled.Value -eq $true) -or $isRegistered) {
+        throw "Web App '$WebAppName' has a non-Entra identity provider that is enabled or registered without an explicit disable setting."
+      }
+    }
+  }
   $aad = if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders -and $props.identityProviders.PSObject.Properties['azureActiveDirectory']) {
     $props.identityProviders.azureActiveDirectory
   }
@@ -300,4 +322,44 @@ function Assert-MaesterValidationReceipt {
   return $true
 }
 
-Export-ModuleMember -Function New-BlobRequestHeaders, Get-BytesSha256Hex, Expand-GzipBytes, Test-GzipBytes, Invoke-RawHttpGet, Resolve-MaesterArchiveBytes, Assert-WebAppPrivateAuth, Assert-MaesterValidationReceipt
+function Assert-FunctionHostedReportDestinations {
+  param([pscustomobject]$Settings, [string]$StorageAccountName, [AllowEmptyString()][string]$WebAppName, [string]$ResourceGroupName)
+
+  if (-not $Settings.PSObject.Properties['STORAGE_ACCOUNT_NAME'] -or $Settings.STORAGE_ACCOUNT_NAME -ine $StorageAccountName) {
+    throw 'Hosted Function App storage destination differs from the expected account.'
+  }
+
+  $name = $Settings.PSObject.Properties['WEB_APP_NAME']
+  $group = $Settings.PSObject.Properties['WEB_APP_RESOURCE_GROUP_NAME']
+  $hostedName = if ($name) { [string]$name.Value } else { '' }
+  $hostedGroup = if ($group) { [string]$group.Value } else { '' }
+  $expectViewer = -not [string]::IsNullOrWhiteSpace($WebAppName)
+  $destinationMatches = if ($expectViewer) {
+    $hostedName -ieq $WebAppName -and $hostedGroup -ieq $ResourceGroupName
+  }
+  else {
+    [string]::IsNullOrWhiteSpace($hostedName) -and [string]::IsNullOrWhiteSpace($hostedGroup)
+  }
+  if (-not $destinationMatches) {
+    throw 'Hosted Function App Web App destination differs from the expected name or resource group.'
+  }
+}
+
+function Get-MaesterFunctionPackageVersion {
+  param([Parameter(Mandatory)][IO.Stream]$ZipStream)
+
+  $archive = [IO.Compression.ZipArchive]::new($ZipStream, [IO.Compression.ZipArchiveMode]::Read, $true)
+  try {
+    $paths = @($archive.Entries.FullName.Replace('\', '/'))
+    if ('host.json' -notin $paths) { throw 'The ZIP is missing host.json.' }
+    $hasLegacy = 'Modules/Maester/2.2.0/Maester.psd1' -in $paths
+    $hasAdapter = 'MaesterTimerTrigger/Maester300Assessment.ps1' -in $paths
+    $hasCandidate = @($paths -like 'Modules/Maester/3.0.0/*').Count -gt 0
+    if ($hasLegacy -and -not ($hasAdapter -or $hasCandidate)) { return '2.2.0' }
+    if ($hasCandidate -and $hasAdapter -and -not $hasLegacy) { return '3.0.0' }
+    throw 'The ZIP does not identify an unambiguous Maester 2.2.0 or 3.0.0 Function package.'
+  }
+  finally { $archive.Dispose() }
+}
+
+Export-ModuleMember -Function New-BlobRequestHeaders, Get-BytesSha256Hex, Expand-GzipBytes, Test-GzipBytes, Invoke-RawHttpGet, Resolve-MaesterArchiveBytes, Assert-WebAppPrivateAuth, Assert-MaesterValidationReceipt, Assert-FunctionHostedReportDestinations, Get-MaesterFunctionPackageVersion

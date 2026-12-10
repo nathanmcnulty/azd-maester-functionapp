@@ -8,6 +8,33 @@ Describe 'Maester 3.0.0 promoted package, worker binding, evidence decoder, mail
     . $adapterPath
     Import-Module (Join-Path $script:repoRoot 'scripts/FunctionConsentGate.psm1') -Force
 
+    $script:buildCandidateZip = @'
+param([string]$ZipPath, [string]$Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
+$zip = [IO.Compression.ZipFile]::Open($ZipPath, [IO.Compression.ZipArchiveMode]::Create)
+try {
+  foreach ($file in 'host.json', 'MaesterTimerTrigger/Maester300Assessment.ps1', 'Modules/Maester/3.0.0/Maester.psd1', "exo=$([bool]$IncludeExchange);teams=$([bool]$IncludeTeams)") {
+    $writer = [IO.StreamWriter]::new($zip.CreateEntry($file).Open())
+    $writer.Write('@{}')
+    $writer.Dispose()
+  }
+}
+finally { $zip.Dispose() }
+Write-Host "Deployment package created: $ZipPath"
+'@
+
+    function script:New-BaselineZip {
+      param([string]$Path)
+      $zip = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
+      try {
+        foreach ($file in 'host.json', 'Modules/Maester/2.2.0/Maester.psd1') {
+          $writer = [IO.StreamWriter]::new($zip.CreateEntry($file).Open())
+          $writer.Write('@{}')
+          $writer.Dispose()
+        }
+      }
+      finally { $zip.Dispose() }
+    }
+
     function script:New-ValidEvidence {
       param([object[]]$ExtraTests = @())
       $runId = [guid]::NewGuid().ToString('D')
@@ -302,16 +329,48 @@ $env:MAIL_SENDER = ''
 $env:PACKAGE_ONLY = ''
 $env:SKIP_GRAPH_GRANT_CHANGES = ''
 $env:AZURE_SUBSCRIPTION_ID = '11111111-1111-4111-8111-111111111111'
-$env:AZURE_RESOURCE_GROUP = 'rg-live'
-$env:FUNCTION_APP_NAME = 'func-live'
-function az { $global:LASTEXITCODE = 0; return 'arm-token' }
+$env:AZURE_ENV_NAME = 'test'
+$env:AZURE_RESOURCE_GROUP = $null
+$env:FUNCTION_APP_NAME = 'func-stale'
+$groupPath = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/Rg-Live'
+$targetName = 'func-maester-abcdefghijkl'
+function Import-Module { param($Name, [switch]$Force) }
+function Invoke-MaesterPreProvision {
+  param($SolutionName, $SubscriptionId, $TenantId, $Location)
+  $script:wizardFinished = $true
+}
+function Get-AzdEnvironmentValues {
+  param($EnvironmentName)
+  if (-not $script:wizardFinished -or $EnvironmentName -cne 'test') { throw 'Incorrect azd environment context' }
+  return @{ AZURE_ENV_NAME = 'test'; AZURE_SUBSCRIPTION_ID = $env:AZURE_SUBSCRIPTION_ID; AZURE_RESOURCE_GROUP = 'rg-live' }
+}
+function az {
+  $global:LASTEXITCODE = 0
+  if ($args[0] -eq 'account') { return 'arm-token' }
+  if ($args[0] -eq 'bicep' -and $args[1] -eq 'build-params' -and $args[3] -like '*preflight-target.bicepparam' -and
+      $env:MAESTER_PREFLIGHT_RESOURCE_GROUP_ID -ceq $groupPath -and $env:MAESTER_PREFLIGHT_ENVIRONMENT_NAME -ceq 'test') {
+    return (@{ parametersJson = (@{ parameters = @{ functionAppName = @{ value = $targetName } } } | ConvertTo-Json -Depth 6) } | ConvertTo-Json)
+  }
+  throw 'Unexpected az call'
+}
+function Throw-NotFound {
+  $exception = [Exception]::new('synthetic 404')
+  $exception | Add-Member -MemberType NoteProperty -Name Response -Value ([pscustomobject]@{ StatusCode = 404 })
+  throw $exception
+}
 function Invoke-RestMethod {
   param($Method, $Uri, $Headers, $Body, $ContentType, $ErrorAction)
-  if ($Method -eq 'GET' -and $Uri -like '*/sites/func-live*') {
-    if ($Mode -eq 'arm-error') { throw 'Simulated ARM 500 error' }
-    return [pscustomobject]@{ name = 'func-live'; kind = 'functionapp,linux' }
+  if ($Method -eq 'GET' -and $Uri -ieq "https://management.azure.com${groupPath}?api-version=2021-04-01") {
+    return [pscustomobject]@{ id = $groupPath }
   }
-  if ($Method -eq 'POST' -and $Uri -like '*/config/appsettings/list*') {
+  if ($Method -eq 'GET' -and $Uri -like '*/sites/func-stale?*') { Throw-NotFound }
+  if ($Method -eq 'GET' -and $Uri -like "*/sites/$targetName`?*") {
+    if ($Mode -eq 'arm-error') { throw 'Simulated ARM 500 error' }
+    if ($Mode -eq 'greenfield') { Throw-NotFound }
+    return [pscustomobject]@{ name = $targetName; kind = 'functionapp,linux' }
+  }
+  if ($Method -eq 'POST' -and $Uri -like "*/sites/$targetName/config/appsettings/list?*") {
+    if ($Mode -eq 'unreadable-settings') { return [pscustomobject]@{ properties = 'malformed' } }
     return [pscustomobject]@{ properties = [pscustomobject]@{ MAIL_RECIPIENT = 'secret-live-220@contoso.example'; MAIL_SENDER = '' } }
   }
   throw "Unexpected ARM call: $Method $Uri"
@@ -330,24 +389,28 @@ function Invoke-RestMethod {
     $armErrOut = & pwsh -NoProfile -File $preDriverPath -PreProvScript $preProv -Mode 'arm-error' 2>&1
     $LASTEXITCODE | Should -Be 1
     (@($armErrOut) -join "`n") | Should -Match 'mail\.v3\.hostStateUnverifiable'
+
+    $unreadable = & pwsh -NoProfile -File $preDriverPath -PreProvScript $preProv -Mode 'unreadable-settings' 2>&1
+    $LASTEXITCODE | Should -Be 1
+    (@($unreadable) -join "`n") | Should -Match 'Could not read hosted app settings'
+
+    $greenfield = & pwsh -NoProfile -File $preDriverPath -PreProvScript $preProv -Mode 'greenfield' 2>&1
+    $LASTEXITCODE | Should -Be 0 -Because (@($greenfield) -join "`n")
   }
 
   It 'returns a single strict-mode PassThru object and retains previous ZIP instead of deleting it' {
     $retainDir = Join-Path $TestDrive 'retain-test'
     New-Item -ItemType Directory -Path $retainDir | Out-Null
     $retainZip = Join-Path $retainDir 'dev-function-package.zip'
-    Set-Content -LiteralPath $retainZip -Value 'previous-2.2.0-zip-bytes' -NoNewline
+    New-BaselineZip -Path $retainZip
     $oldHash = (Get-FileHash -LiteralPath $retainZip -Algorithm SHA256).Hash.ToLowerInvariant()
 
     # Copy Deploy-FunctionCode.ps1 with a stub New-FunctionPackage.ps1 in the same temp dir that emits a replacement ZIP.
     $stubDir = Join-Path $TestDrive 'deploy-wrapper-test'
     New-Item -ItemType Directory -Path $stubDir | Out-Null
     Copy-Item -LiteralPath $script:deployPath -Destination (Join-Path $stubDir 'Deploy-FunctionCode.ps1')
-    @'
-param([string]$ZipPath, [string]$Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
-Set-Content -LiteralPath $ZipPath -Value 'new-3.0.0-zip-bytes' -NoNewline
-Write-Host "Deployment package created: $ZipPath"
-'@ | Set-Content -LiteralPath (Join-Path $stubDir 'New-FunctionPackage.ps1')
+    Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/FunctionValidation.Core.psm1') -Destination $stubDir
+    Set-Content -LiteralPath (Join-Path $stubDir 'New-FunctionPackage.ps1') -Value $script:buildCandidateZip
 
     $harness = @'
 param([string]$DeployScript, [string]$RetainPath)
@@ -394,7 +457,7 @@ if ($result -is [array]) { throw "Deploy-FunctionCode.ps1 polluted success strea
     $failDir = Join-Path $TestDrive 'retain-fail-test'
     New-Item -ItemType Directory -Path $failDir | Out-Null
     $failRetainZip = Join-Path $failDir 'dev-function-package.zip'
-    Set-Content -LiteralPath $failRetainZip -Value 'last-good-2.2.0-bytes' -NoNewline
+    New-BaselineZip -Path $failRetainZip
     $lastGoodHash = (Get-FileHash -LiteralPath $failRetainZip -Algorithm SHA256).Hash.ToLowerInvariant()
     $failHarness = @'
 param([string]$DeployScript, [string]$RetainPath)
@@ -411,6 +474,28 @@ function az { $global:LASTEXITCODE = 1; Write-Output 'synthetic config-zip failu
     (Get-FileHash -LiteralPath $failRetainZip -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $lastGoodHash
     @(Get-ChildItem -LiteralPath $failDir -Filter '*.prev-*.zip').Count | Should -Be 0
     @(Get-ChildItem -LiteralPath $failDir -Filter '*.build-*.zip').Count | Should -Be 0
+    $failJournal = Get-Content -LiteralPath (Join-Path $failDir 'dev-function-package.baseline.json') -Raw | ConvertFrom-Json
+    (Get-FileHash -LiteralPath $failJournal.baselinePackagePath).Hash | Should -Be $lastGoodHash
+
+    Set-Content -LiteralPath $failJournal.baselinePackagePath -Value 'damaged ZIP'
+    $corrupt = & pwsh -NoProfile -File $failHarnessPath -DeployScript (Join-Path $stubDir 'Deploy-FunctionCode.ps1') -RetainPath $failRetainZip 2>&1
+    $LASTEXITCODE | Should -Be 1
+    (@($corrupt) -join "`n") | Should -Match 'does not identify an intact retained Maester'
+    (@($corrupt) -join "`n") | Should -Not -Match 'config-zip failure'
+
+    Remove-Item -LiteralPath $failJournal.baselinePackagePath
+    $missing = & pwsh -NoProfile -File $failHarnessPath -DeployScript (Join-Path $stubDir 'Deploy-FunctionCode.ps1') -RetainPath $failRetainZip 2>&1
+    $LASTEXITCODE | Should -Be 1
+    (@($missing) -join "`n") | Should -Match 'does not identify an intact retained Maester'
+    (@($missing) -join "`n") | Should -Not -Match 'config-zip failure'
+
+    $invalidZip = Join-Path $failDir 'invalid.zip'
+    Set-Content -LiteralPath $invalidZip -Value 'invalid ZIP'
+    $invalid = & pwsh -NoProfile -File $failHarnessPath -DeployScript (Join-Path $stubDir 'Deploy-FunctionCode.ps1') -RetainPath $invalidZip 2>&1
+    $LASTEXITCODE | Should -Be 1
+    (@($invalid) -join "`n") | Should -Match 'not a valid Maester'
+    (@($invalid) -join "`n") | Should -Not -Match 'config-zip failure'
+
   }
 
   It 'configures/verifies private Easy Auth before Deploy-FunctionCode.ps1 and uses exact principalId for Exchange RBAC' {
@@ -437,18 +522,6 @@ function az { $global:LASTEXITCODE = 1; Write-Output 'synthetic config-zip failu
     @'
 function Get-AzCliSubscriptionContext { param($SubscriptionId, $TenantId) return @{ tenantId = '22222222-2222-4222-8222-222222222222' } }
 function ConvertTo-BoolOrDefault { param($Value, $Default) if ([string]::IsNullOrWhiteSpace($Value)) { return $Default }; return ($Value.Trim().ToLower() -eq 'true') }
-function Set-MaesterAzdEnvValue {
-  param($EnvironmentName, $Name, $Value)
-  if ($Name -in @('SETUP_EXCHANGE_STATUS', 'SETUP_TEAMS_STATUS', 'SETUP_AZURE_STATUS', 'EXO_SERVICE_PRINCIPAL_DISPLAY_NAME')) {
-    throw "FORBIDDEN_JOURNAL_OVERWRITE:$Name"
-  }
-}
-function Set-MaesterAzdEnvJsonArray {
-  param($EnvironmentName, $Name, $Values)
-  if ($Name -in @('EXO_APPROLE_ASSIGNMENT_IDS', 'TEAMS_READER_ROLE_ASSIGNMENT_IDS', 'AZURE_ROLE_ASSIGNMENT_IDS')) {
-    throw "FORBIDDEN_JOURNAL_OVERWRITE:$Name"
-  }
-}
 function Invoke-GraphRestRequest {
   param($Method, $Uri, $TenantId, $Body, $ContentType)
   if ($Method -ne 'GET') { throw "FORBIDDEN_GRAPH_WRITE:$Method $Uri" }
@@ -485,41 +558,69 @@ function Test-DirectoryRoleAssignment { throw 'FORBIDDEN_TEAMS_GRANT' }
 function Test-AzureReaderRoleAssignment { throw 'FORBIDDEN_AZURE_GRANT' }
 Export-ModuleMember -Function *
 '@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1')
-    @'
-function Get-MaesterDeploymentValues { return @{} }
-function Resolve-MaesterDeploymentTargets {
-  return [pscustomobject]@{
-    StorageAccount = [pscustomobject]@{ id = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-test/providers/Microsoft.Storage/storageAccounts/sttest'; name = 'sttest' }
-    WebApp = [pscustomobject]@{ name = 'web-test'; properties = [pscustomobject]@{ defaultHostName = 'web-test.azurewebsites.net' } }
-  }
-}
-function Resolve-MaesterMainDeploymentTarget {
-  return [pscustomobject]@{ name = 'func-test'; identity = [pscustomobject]@{ principalId = '44444444-4444-4444-8444-444444444444' } }
-}
-'@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/Resolve-DeploymentTargets.ps1')
-    @'
-param($SubscriptionId, $ResourceGroupName, $FunctionAppName, $Plan, $RetainPackagePath, [switch]$IncludeExchange, [switch]$IncludeTeams, [switch]$PassThru)
-Set-Content -LiteralPath $env:SETUP_TEST_DEPLOY_MARKER -Value "deployed:exo=$([bool]$IncludeExchange);teams=$([bool]$IncludeTeams)"
-return [pscustomobject]@{
-  FunctionAppName = $FunctionAppName
-  PackagePath = $RetainPackagePath
-  PackageSha256 = ('a' * 64)
-  Retained = $true
-  PreviousPackagePath = $null
-  PreviousPackageSha256 = $null
-  BaselinePackagePath = $null
-  BaselinePackageSha256 = $null
-}
-'@ | Set-Content -LiteralPath (Join-Path $sandbox 'scripts/Deploy-FunctionCode.ps1')
+    Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/Resolve-DeploymentTargets.ps1'), $script:deployPath -Destination (Join-Path $sandbox 'scripts')
+    Set-Content -LiteralPath (Join-Path $sandbox 'scripts/New-FunctionPackage.ps1') -Value $script:buildCandidateZip
 
     $driver = @'
-param([string]$EntryScript, [switch]$NormalMode)
+param([string]$EntryScript, [string]$DisableWorkload, [string]$RetainPackagePath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-function az { $global:LASTEXITCODE = 0; return 'arm-token' }
+$env:AZURE_ENV_NAME = 'dev'
+$env:INCLUDE_EXCHANGE = if ($env:SETUP_TEST_STALE_LOCAL_FLAGS -eq '1') { 'true' } else { 'false' }
+$env:INCLUDE_TEAMS = $env:INCLUDE_EXCHANGE
+$env:INCLUDE_AZURE = 'false'
+$subscriptionId = '11111111-1111-4111-8111-111111111111'
+$resourceGroup = 'rg-test'
+$principalId = '44444444-4444-4444-8444-444444444444'
+$scope = "/subscriptions/$subscriptionId/resourceGroups/$resourceGroup"
+$tags = @{ workload = 'maester'; solution = 'function-app'; environment = 'dev'; managedBy = 'azd' }
+function azd {
+  $global:LASTEXITCODE = 0
+  if ($args[0] -eq 'env' -and $args[1] -eq 'get-values') {
+    return (@{
+      AZURE_SUBSCRIPTION_ID = $subscriptionId
+      AZURE_ENV_NAME = 'dev'
+      AZURE_RESOURCE_GROUP = $resourceGroup
+      functionAppName = 'func-test'
+      functionAppPrincipalId = $principalId
+      STORAGE_ACCOUNT_NAME = 'sttest'
+      WEB_APP_NAME = if ($env:SETUP_TEST_VIEWERLESS -eq '1') { '' } else { 'web-test' }
+      WEB_APP_ENABLED = if ($env:SETUP_TEST_VIEWERLESS -eq '1') { 'false' } else { 'true' }
+    } | ConvertTo-Json)
+  }
+  if ($args[0] -eq 'env' -and $args[1] -eq 'set') {
+    $name = $args[4]
+    if ($name -in 'SETUP_EXCHANGE_STATUS', 'SETUP_TEAMS_STATUS', 'SETUP_AZURE_STATUS', 'EXO_SERVICE_PRINCIPAL_DISPLAY_NAME',
+        'EXO_APPROLE_ASSIGNMENT_IDS', 'TEAMS_READER_ROLE_ASSIGNMENT_IDS', 'AZURE_ROLE_ASSIGNMENT_IDS') {
+      throw "FORBIDDEN_JOURNAL_OVERWRITE:$name"
+    }
+    if ($name -eq 'BASELINE_FUNCTION_PACKAGE_SHA256' -and $env:SETUP_TEST_METADATA_FAILURE -eq '1') {
+      $global:LASTEXITCODE = 1
+    }
+    return
+  }
+  throw "UNEXPECTED_AZD:$args"
+}
+function az {
+  $global:LASTEXITCODE = 0
+  if ($args[0] -eq 'account') { return 'arm-token' }
+  if (($args[0..3] -join ' ') -eq 'functionapp deployment source config-zip') {
+    $zipPath = $args[[array]::IndexOf($args, '--src') + 1]
+    $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+      $flags = $zip.Entries.FullName -like 'exo=*'
+      Set-Content -LiteralPath $env:SETUP_TEST_DEPLOY_MARKER -Value "deployed:$flags"
+    }
+    finally { $zip.Dispose() }
+    return
+  }
+  throw "UNEXPECTED_AZ:$args"
+}
 function Invoke-RestMethod {
   param($Method, $Uri, $Headers, $Body, $ContentType, $ErrorAction)
   if ($Method -eq 'POST' -and $Uri -like '*config/appsettings/list*') {
+    if ($env:SETUP_TEST_UNREADABLE_SETTINGS -eq '1') { return [pscustomobject]@{ id = 'settings-without-properties' } }
+    $viewerName = if ($env:SETUP_TEST_VIEWERLESS -eq '1') { '' } else { 'web-test' }
     $mailRecip = if ($env:SETUP_TEST_HOSTED_MAIL -eq '1') { 'secops@contoso.example' } else { '' }
     $hostGroup = if ($env:SETUP_TEST_MISSING_HOST_GROUP -eq '1') { '' } else { '55555555-5555-4555-8555-555555555555' }
     $hostTeams = if ($env:SETUP_TEST_HOSTED_TEAMS -eq '1') { 'true' } else { 'false' }
@@ -527,14 +628,26 @@ function Invoke-RestMethod {
       properties = [pscustomobject]@{
         MAIL_RECIPIENT           = $mailRecip
         MAIL_SENDER              = ''
-        INCLUDE_EXCHANGE         = 'false'
+        INCLUDE_EXCHANGE         = if ($env:SETUP_TEST_HOSTED_TEAMS -eq '1') { 'true' } else { 'false' }
         INCLUDE_TEAMS            = $hostTeams
+        WEB_APP_NAME             = $viewerName
+        WEB_APP_RESOURCE_GROUP_NAME = if ($viewerName) { $resourceGroup } else { '' }
         INCLUDE_AZURE            = 'false'
+        STORAGE_ACCOUNT_NAME     = if ($env:SETUP_TEST_WRONG_STORAGE -eq '1') { 'stother' } elseif ($env:SETUP_TEST_WRONG_STORAGE -ne '2') { 'sttest' }
         SECURITY_GROUP_OBJECT_ID = $hostGroup
       }
     }
   }
   if ($Method -ne 'GET') { throw "FORBIDDEN_ARM_WRITE:$Method $Uri" }
+  if ($Uri -like '*/storageAccounts/sttest?api-version=*') {
+    return [pscustomobject]@{ id = "$scope/providers/Microsoft.Storage/storageAccounts/sttest"; name = 'sttest'; type = 'Microsoft.Storage/storageAccounts'; tags = $tags }
+  }
+  if ($Uri -like '*/sites/func-test?api-version=*') {
+    return [pscustomobject]@{ id = "$scope/providers/Microsoft.Web/sites/func-test"; name = 'func-test'; type = 'Microsoft.Web/sites'; kind = 'functionapp,linux'; tags = $tags; identity = @{ type = 'SystemAssigned'; principalId = $principalId } }
+  }
+  if ($Uri -like '*/sites/web-test?api-version=*') {
+    return [pscustomobject]@{ id = "$scope/providers/Microsoft.Web/sites/web-test"; name = 'web-test'; type = 'Microsoft.Web/sites'; kind = 'app'; tags = $tags; properties = @{ defaultHostName = 'web-test.azurewebsites.net' } }
+  }
   if ($Uri -like '*roleAssignments*') {
     return [pscustomobject]@{ value = @() }
   }
@@ -560,17 +673,15 @@ function Invoke-RestMethod {
   }
   throw "UNEXPECTED_ARM_GET:$Uri"
 }
-if ($NormalMode) {
-  & $EntryScript -SubscriptionId '11111111-1111-4111-8111-111111111111' -EnvironmentName 'dev' `
-    -ResourceGroupName 'rg-test' -SecurityGroupObjectId '55555555-5555-4555-8555-555555555555' `
-    -PermissionProfile 'Minimal'
+$params = @{
+  SubscriptionId = $subscriptionId; EnvironmentName = 'dev'; ResourceGroupName = $resourceGroup
+  SecurityGroupObjectId = '55555555-5555-4555-8555-555555555555'; PermissionProfile = 'Minimal'
 }
-else {
-  & $EntryScript -SubscriptionId '11111111-1111-4111-8111-111111111111' -EnvironmentName 'dev' `
-    -ResourceGroupName 'rg-test' -SecurityGroupObjectId '55555555-5555-4555-8555-555555555555' `
-    -PermissionProfile 'Minimal'
-}
+if ($RetainPackagePath) { $params['RetainPackagePath'] = $RetainPackagePath }
+if ($DisableWorkload) { $params[$DisableWorkload] = $false }
+& $EntryScript @params
 '@
+    $promote = Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1'
     $driverPath = Join-Path $sandbox 'driver.ps1'
     Set-Content -LiteralPath $driverPath -Value $driver
 
@@ -584,15 +695,67 @@ else {
       $env:SETUP_TEST_HOSTED_TEAMS = '1'
       $env:SETUP_TEST_MISSING_HOST_GROUP = '0'
       $env:SETUP_TEST_UNAUTH_WEBAPP = '0'
-      $okOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $okOut = & pwsh -NoProfile -File $driverPath -EntryScript $promote 2>&1
       $LASTEXITCODE | Should -Be 0 -Because (@($okOut) -join "`n")
-      (Get-Content -LiteralPath $markerOk -Raw).Trim() | Should -BeExactly 'deployed:exo=False;teams=True'
+      (Get-Content -LiteralPath $markerOk -Raw).Trim() | Should -BeExactly 'deployed:exo=True;teams=True'
+
+      $noDeploy = Join-Path $sandbox 'must-not-deploy'
+      $env:SETUP_TEST_DEPLOY_MARKER = $noDeploy
+      foreach ($workload in 'IncludeExchange', 'IncludeTeams') {
+        $mismatch = & pwsh -NoProfile -File $driverPath -EntryScript $promote -DisableWorkload $workload 2>&1
+        $LASTEXITCODE | Should -Be 1
+        (@($mismatch) -join "`n") | Should -Match "packageOnly.hostedWorkloadMismatch: -$workload"
+        (Test-Path -LiteralPath $noDeploy) | Should -BeFalse
+      }
+      foreach ($storageFailure in '1', '2') {
+        $env:SETUP_TEST_WRONG_STORAGE = $storageFailure
+        $wrongStorage = & pwsh -NoProfile -File $driverPath -EntryScript $promote 2>&1
+        $LASTEXITCODE | Should -Be 1
+        (@($wrongStorage) -join "`n") | Should -Match 'storage destination differs'
+        (Test-Path -LiteralPath $noDeploy) | Should -BeFalse
+      }
+      $env:SETUP_TEST_WRONG_STORAGE = $null
+
+      $env:SETUP_TEST_UNREADABLE_SETTINGS = '1'
+      $env:SETUP_TEST_VIEWERLESS = '1'
+      $unreadable = & pwsh -NoProfile -File $driverPath -EntryScript $promote 2>&1
+      $LASTEXITCODE | Should -Be 1
+      (@($unreadable) -join "`n") | Should -Match 'app settings could not be read'
+      (Test-Path -LiteralPath $noDeploy) | Should -BeFalse
+      $env:SETUP_TEST_UNREADABLE_SETTINGS = $null
+      $env:SETUP_TEST_VIEWERLESS = $null
+
+      $env:SETUP_TEST_HOSTED_TEAMS = '0'
+      $env:SETUP_TEST_STALE_LOCAL_FLAGS = '1'
+      $staleFlags = & pwsh -NoProfile -File $driverPath -EntryScript $promote 2>&1
+      $LASTEXITCODE | Should -Be 0 -Because (@($staleFlags) -join "`n")
+      (Get-Content -LiteralPath $noDeploy -Raw).Trim() | Should -BeExactly 'deployed:exo=False;teams=False'
+      $env:SETUP_TEST_STALE_LOCAL_FLAGS = $null
+
+      $retainZip = Join-Path $sandbox 'metadata-failure.zip'
+      New-BaselineZip -Path $retainZip
+      $baselineHash = (Get-FileHash -LiteralPath $retainZip).Hash
+      $env:SETUP_TEST_METADATA_FAILURE = '1'
+      $metadataError = & pwsh -NoProfile -File $driverPath -EntryScript $promote -RetainPackagePath $retainZip 2>&1
+      $LASTEXITCODE | Should -Be 1
+      (@($metadataError) -join "`n") | Should -Match 'Failed to persist BASELINE_FUNCTION_PACKAGE_SHA256'
+      $journalPath = Join-Path $sandbox 'metadata-failure.baseline.json'
+      $baselineJournal = Get-Content -LiteralPath $journalPath -Raw
+      $baseline = $baselineJournal | ConvertFrom-Json
+      $baseline.baselinePackageSha256 | Should -Be $baselineHash
+      (Get-FileHash -LiteralPath $baseline.baselinePackagePath).Hash | Should -Be $baselineHash
+      (Get-FileHash -LiteralPath $retainZip).Hash | Should -Not -Be $baselineHash
+      $env:SETUP_TEST_METADATA_FAILURE = $null
+      $retry = & pwsh -NoProfile -File $driverPath -EntryScript $promote -RetainPackagePath $retainZip 2>&1
+      $LASTEXITCODE | Should -Be 0 -Because (@($retry) -join "`n")
+      (Get-Content -LiteralPath $journalPath -Raw) | Should -BeExactly $baselineJournal
+      (Get-FileHash -LiteralPath $baseline.baselinePackagePath).Hash | Should -Be $baselineHash
 
       # Case 2: Hosted Function App missing SECURITY_GROUP_OBJECT_ID -> fails closed before deployment.
       $markerNoHostGrp = Join-Path $sandbox 'deployed-no-host-group'
       $env:SETUP_TEST_DEPLOY_MARKER = $markerNoHostGrp
       $env:SETUP_TEST_MISSING_HOST_GROUP = '1'
-      $noGrpOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $noGrpOut = & pwsh -NoProfile -File $driverPath -EntryScript $promote 2>&1
       $LASTEXITCODE | Should -Be 1
       (@($noGrpOut) -join "`n") | Should -Match 'webapp\.hostedSecurityGroupMissing'
       (Test-Path -LiteralPath $markerNoHostGrp) | Should -BeFalse
@@ -602,7 +765,7 @@ else {
       $env:SETUP_TEST_DEPLOY_MARKER = $markerMail
       $env:SETUP_TEST_MISSING_HOST_GROUP = '0'
       $env:SETUP_TEST_HOSTED_MAIL = '1'
-      $mailOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $mailOut = & pwsh -NoProfile -File $driverPath -EntryScript $promote 2>&1
       $LASTEXITCODE | Should -Be 1
       (@($mailOut) -join "`n") | Should -Match 'mail\.v3\.unsupportedBeforeScopeVerification'
       (Test-Path -LiteralPath $markerMail) | Should -BeFalse
@@ -612,7 +775,7 @@ else {
       $env:SETUP_TEST_DEPLOY_MARKER = $markerBlocked
       $env:SETUP_TEST_HOSTED_MAIL = '0'
       $env:SETUP_TEST_MISSING_GRANT = '1'
-      $badOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Promote-FunctionPackageOnly.ps1') 2>&1
+      $badOut = & pwsh -NoProfile -File $driverPath -EntryScript $promote 2>&1
       $LASTEXITCODE | Should -Be 1
       (@($badOut) -join "`n") | Should -Match 'consent\.grantChangesRequiredWhileSkipped'
       (Test-Path -LiteralPath $markerBlocked) | Should -BeFalse
@@ -622,7 +785,7 @@ else {
       $env:SETUP_TEST_DEPLOY_MARKER = $markerNoEasyAuth
       $env:SETUP_TEST_MISSING_GRANT = '0'
       $env:SETUP_TEST_UNAUTH_WEBAPP = '1'
-      $noEasyOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') -NormalMode 2>&1
+      $noEasyOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') 2>&1
       $LASTEXITCODE | Should -Be 1
       (@($noEasyOut) -join "`n") | Should -Match 'consent\.easyAuthConsentRequiresSetupClient'
       (Test-Path -LiteralPath $markerNoEasyAuth) | Should -BeFalse
@@ -631,12 +794,12 @@ else {
       $markerNormal = Join-Path $sandbox 'deployed-normal'
       $env:SETUP_TEST_DEPLOY_MARKER = $markerNormal
       $env:SETUP_TEST_UNAUTH_WEBAPP = '0'
-      $normalOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') -NormalMode 2>&1
+      $normalOut = & pwsh -NoProfile -File $driverPath -EntryScript (Join-Path $sandbox 'scripts/Setup-PostDeploy.ps1') 2>&1
       $LASTEXITCODE | Should -Be 0 -Because (@($normalOut) -join "`n")
       (Test-Path -LiteralPath $markerNormal) | Should -BeTrue
     }
     finally {
-      foreach ($v in 'SETUP_TEST_DEPLOY_MARKER', 'SETUP_TEST_MISSING_GRANT', 'SETUP_TEST_HOSTED_MAIL', 'SETUP_TEST_HOSTED_TEAMS', 'SETUP_TEST_MISSING_HOST_GROUP', 'SETUP_TEST_UNAUTH_WEBAPP') {
+      foreach ($v in 'SETUP_TEST_DEPLOY_MARKER', 'SETUP_TEST_MISSING_GRANT', 'SETUP_TEST_HOSTED_MAIL', 'SETUP_TEST_HOSTED_TEAMS', 'SETUP_TEST_MISSING_HOST_GROUP', 'SETUP_TEST_UNAUTH_WEBAPP', 'SETUP_TEST_STALE_LOCAL_FLAGS', 'SETUP_TEST_UNREADABLE_SETTINGS', 'SETUP_TEST_VIEWERLESS', 'SETUP_TEST_METADATA_FAILURE', 'SETUP_TEST_WRONG_STORAGE') {
         [Environment]::SetEnvironmentVariable($v, $null, 'Process')
       }
     }

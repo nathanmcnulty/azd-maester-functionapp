@@ -61,10 +61,14 @@ matching the reviewed Container Apps Job evidence-gate and promotion patterns
   `index.html`, and asserts SHA-256 parity with the receipt digest.
 - **Private authenticated Web App verified before triggering, before storage writes, and at publication:**
   `scripts/Setup-PostDeploy.ps1` configures and verifies Easy Auth
-  (`authsettingsV2` with HTTPS, Entra ID authentication, strict unauthenticated
-  denial, empty `excludedPaths`, no unexpected `identities`, and exact expected
+  (`authsettingsV2` with HTTPS, Entra ID as the sole enabled provider, strict
+  unauthenticated denial, empty `excludedPaths`, no unexpected `identities`, and exact expected
   security group) **before** deploying Function App code. `scripts/Invoke-FunctionValidation.ps1`
-  verifies `authsettingsV2` **before** triggering validation and rechecks at readback.
+  checks the worker's hosted destinations and verifies `authsettingsV2` against
+  the expected group **before** triggering validation and rechecks at readback.
+  The ordinary azd flow passes the wizard's `SECURITY_GROUP_OBJECT_ID` into the
+  Function App settings through Bicep. Existing private Easy Auth remains a
+  prerequisite until the setup client lands.
   At runtime, `Invoke-MaesterRun.ps1` verifies `authsettingsV2` **before**
   running assessment or writing `archive`/`latest`, and rechecks inside
   `Publish-WebAppContent -VerifyPrivateAuth` before any Kudu `PUT`.
@@ -74,7 +78,11 @@ matching the reviewed Container Apps Job evidence-gate and promotion patterns
   this candidate, `scripts/Run-AzdPreProvision.ps1`, `scripts/Setup-PostDeploy.ps1`
   (checking both operator environment and hosted Function App `appsettings/list`),
   and `scripts/FunctionConsentGate.psm1` block mail-enabled 3.0.0 promotion
-  before provisioning or deployment. Mail-enabled deployments should remain on
+  before provisioning or deployment. The standalone validator also blocks
+  mail-enabled 3.0.0 before triggering. The preprovision hook uses the current azd
+  scope and evaluates the same name expression as the deployment template with
+  Azure CLI's Bicep `build-params`, even if `FUNCTION_APP_NAME` is stale.
+  Mail-enabled deployments should remain on
   the retained Maester `2.2.0` baseline until effective mailbox scope
   verification lands. (The runtime `Send-Maester300Mail` path retains strict
   sender/recipient separation, exact single-recipient validation, and HTTP 202
@@ -100,9 +108,13 @@ matching the reviewed Container Apps Job evidence-gate and promotion patterns
   `<name>.prev-<timestamp>-<sha8>.zip` **only after** `config-zip` succeeds, so
   a failed promotion never overwrites the last known-good retained package.
   Rollback validation (`scripts/Invoke-FunctionValidation.ps1 -LegacyMaester220`)
-  rejects 3.0.0 receipts, verifies `Maester300Assessment.ps1` is absent (404)
-  and `Modules/Maester/2.2.0/Maester.psd1` is present (200), and requires a
-  freshly updated `latest/latest.html` (`ETag` / `Last-Modified`).
+  rehashes the independently read active ZIP on mounted B1 and Linux Y1
+  remote-package layouts. It rejects 3.0.0 receipts and requires a fresh
+  `latest/latest.html` with a new ETag and current Last-Modified header.
+  The local baseline ZIP and hash journal are preserved before activation and
+  checked again on retry. Offline tests cover these readbacks and recovery from
+  a failed metadata write. Exact-byte validation on FC1 and extracted B1
+  remains open as described in the hosted lab runbook.
 
 ## Open Dependency Analysis (`#43`–`#48`)
 

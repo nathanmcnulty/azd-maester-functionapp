@@ -35,27 +35,18 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Test-ZipContainsMaester300 {
+Import-Module (Join-Path $PSScriptRoot 'FunctionValidation.Core.psm1') -Force
+
+function Get-RetainedPackageVersion {
   param([Parameter(Mandatory)][string]$Path)
+
   try {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
-    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
-    try {
-      foreach ($entry in $archive.Entries) {
-        $norm = $entry.FullName.Replace('\', '/')
-        if ($norm -ieq 'MaesterTimerTrigger/Maester300Assessment.ps1' -or $norm -ilike 'Modules/Maester/3.0.0/*') {
-          return $true
-        }
-      }
-      return $false
-    }
-    finally {
-      $archive.Dispose()
-    }
+    $stream = [IO.File]::OpenRead($Path)
+    try { Get-MaesterFunctionPackageVersion -ZipStream $stream }
+    finally { $stream.Dispose() }
   }
   catch {
-    # Non-ZIP test artifacts (e.g. stub bytes in unit tests) are treated as non-3.0.0 baseline bytes.
-    return $false
+    throw "Retained Function package '$Path' is missing or is not a valid Maester 2.2.0 or 3.0.0 ZIP."
   }
 }
 
@@ -91,33 +82,48 @@ try {
       $retainStem = [IO.Path]::GetFileNameWithoutExtension($resolvedRetain)
       $retainExt = [IO.Path]::GetExtension($resolvedRetain)
       $baselineJournalPath = Join-Path $retainParent "$retainStem.baseline.json"
-      if (Test-Path -LiteralPath $baselineJournalPath -PathType Leaf) {
-        $journal = Get-Content -LiteralPath $baselineJournalPath -Raw | ConvertFrom-Json
-        if ($journal -and $journal.baselinePackagePath -and $journal.baselinePackageSha256 -and
-            (Test-Path -LiteralPath ([string]$journal.baselinePackagePath) -PathType Leaf)) {
-          $baselinePackagePath = [string]$journal.baselinePackagePath
-          $baselinePackageSha256 = [string]$journal.baselinePackageSha256
+      if (Test-Path -LiteralPath $baselineJournalPath) {
+        $journal = Get-Content -LiteralPath $baselineJournalPath -Raw | ConvertFrom-Json -AsHashtable
+        $baselinePackagePath = [string]$journal['baselinePackagePath']
+        $baselinePackageSha256 = ([string]$journal['baselinePackageSha256']).ToLowerInvariant()
+        if (-not $baselinePackagePath -or $baselinePackageSha256 -cnotmatch '^[a-f0-9]{64}\z' -or
+            -not (Test-Path -LiteralPath $baselinePackagePath -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $baselinePackagePath -Algorithm SHA256).Hash -ine $baselinePackageSha256 -or
+            (Get-RetainedPackageVersion -Path $baselinePackagePath) -ne '2.2.0') {
+          throw "Baseline package journal '$baselineJournalPath' does not identify an intact retained Maester 2.2.0 ZIP."
         }
       }
-      elseif (Test-Path -LiteralPath $resolvedRetain -PathType Leaf) {
-        if (-not (Test-ZipContainsMaester300 -Path $resolvedRetain)) {
-          $baselinePackageSha256 = (Get-FileHash -LiteralPath $resolvedRetain -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-          $baseShort = $baselinePackageSha256.Substring(0, 8)
-          $baselinePackagePath = Join-Path $retainParent "$retainStem.baseline-$baseShort$retainExt"
+      elseif ((Test-Path -LiteralPath $resolvedRetain -PathType Leaf) -and
+          (Get-RetainedPackageVersion -Path $resolvedRetain) -eq '2.2.0') {
+        $baselinePackageSha256 = (Get-FileHash -LiteralPath $resolvedRetain -Algorithm SHA256).Hash.ToLowerInvariant()
+        $baseShort = $baselinePackageSha256.Substring(0, 8)
+        $baselinePackagePath = Join-Path $retainParent "$retainStem.baseline-$baseShort$retainExt"
+        $tempSuffix = [guid]::NewGuid().ToString('N')
+        $tmpBaseCopy = "$baselinePackagePath.$tempSuffix.tmp"
+        $tmpJournal = "$baselineJournalPath.$tempSuffix.tmp"
+        try {
           if (-not (Test-Path -LiteralPath $baselinePackagePath -PathType Leaf)) {
-            $tmpBaseCopy = "$baselinePackagePath.$([guid]::NewGuid().ToString('N')).tmp"
-            Copy-Item -LiteralPath $resolvedRetain -Destination $tmpBaseCopy -Force
+            Copy-Item -LiteralPath $resolvedRetain -Destination $tmpBaseCopy
+            if ((Get-FileHash -LiteralPath $tmpBaseCopy -Algorithm SHA256).Hash -ine $baselinePackageSha256) {
+              throw 'The retained ZIP changed while it was being copied.'
+            }
             [IO.File]::Move($tmpBaseCopy, $baselinePackagePath)
           }
-          $tmpJournal = "$baselineJournalPath.$([guid]::NewGuid().ToString('N')).tmp"
+          if ((Get-FileHash -LiteralPath $baselinePackagePath -Algorithm SHA256).Hash -ine $baselinePackageSha256 -or
+              (Get-RetainedPackageVersion -Path $baselinePackagePath) -ne '2.2.0') {
+            throw "Existing baseline ZIP '$baselinePackagePath' is not the expected Maester 2.2.0 package."
+          }
           [ordered]@{
             baselinePackagePath   = $baselinePackagePath
             baselinePackageSha256 = $baselinePackageSha256
             recordedAt            = (Get-Date).ToUniversalTime().ToString('o')
-          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $tmpJournal -Encoding utf8
+          } | ConvertTo-Json | Set-Content -LiteralPath $tmpJournal -Encoding utf8
           [IO.File]::Move($tmpJournal, $baselineJournalPath)
-          Write-Host "Durably recorded baseline package at '$baselinePackagePath' (SHA-256: $baselinePackageSha256)."
         }
+        finally {
+          Remove-Item -LiteralPath $tmpBaseCopy, $tmpJournal -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "Recorded baseline package at '$baselinePackagePath' (SHA-256: $baselinePackageSha256)."
       }
 
       $buildZipPath = "$resolvedRetain.build-$([guid]::NewGuid().ToString('N')).zip"
@@ -187,11 +193,11 @@ try {
         $candidate = Join-Path $retainParent "$stem.prev-$stamp-$shortHash-$suffix$ext"
         $suffix++
       }
-      [IO.File]::Move($resolvedRetain, $candidate)
+      [IO.File]::Copy($resolvedRetain, $candidate)
       $previousPackagePath = $candidate
       Write-Host "Preserved previous retained package at '$previousPackagePath' (SHA-256: $previousPackageSha256)."
     }
-    [IO.File]::Move($buildZipPath, $resolvedRetain)
+    [IO.File]::Move($buildZipPath, $resolvedRetain, $true)
     $buildZipPath = $null
     $zipPath = $resolvedRetain
   }

@@ -224,9 +224,9 @@ if ($validateOnProvision -and $validateOnProvision.Trim().ToLower() -eq 'true') 
   }
   $testParams['FunctionAppName'] = Get-EnvValue -Lines $envValues -Name 'FUNCTION_APP_NAME'
   $testParams['StorageAccountName'] = Get-EnvValue -Lines $envValues -Name 'STORAGE_ACCOUNT_NAME'
-  $webAppNameFromEnv = Get-EnvValue -Lines $envValues -Name 'WEB_APP_NAME'
-  if (-not [string]::IsNullOrWhiteSpace($webAppNameFromEnv)) {
-    $testParams['WebAppName'] = $webAppNameFromEnv
+  $testParams['WebAppName'] = Get-EnvValue -Lines $envValues -Name 'WEB_APP_NAME'
+  if ($SecurityGroupObjectId) {
+    $testParams['ExpectedSecurityGroupId'] = $SecurityGroupObjectId
   }
   $mailRecipientFromEnv = Get-EnvValue -Lines $envValues -Name 'MAIL_RECIPIENT'
   $mailSenderFromEnv = Get-EnvValue -Lines $envValues -Name 'MAIL_SENDER'

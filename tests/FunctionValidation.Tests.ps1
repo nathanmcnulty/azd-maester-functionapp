@@ -20,6 +20,21 @@ Describe 'Function validation result correlation' {
     $result.ArchiveBlob | Should -Match '^maester-report-.*\.html\.gz$'
   }
 
+  It 'honors an explicit viewerless target when the shell contains a stale viewer name' {
+    $env:VALIDATION_TEST_MODE = 'explicit-no-viewer'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 0 -Because (@($output) -join "`n")
+    $result = @($output | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
+    $result.ValidationPassed | Should -BeTrue
+  }
+
+  It 'accepts a registered secondary viewer provider with an explicit boolean disabled setting' {
+    $env:VALIDATION_TEST_MODE = 'webapp-registered-provider-disabled'
+    $env:VALIDATION_TEST_WEBAPP = 'web-test'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 0 -Because (@($output) -join "`n")
+  }
+
   It 'fails on a reported invocation error' {
     $env:VALIDATION_TEST_MODE = 'failed'
     $output = & pwsh -NoProfile -File $harness 2>&1
@@ -75,6 +90,14 @@ Describe 'Function validation result correlation' {
     @{ Mode = 'webapp-excluded-path';          Pattern = 'excludedPaths \(/index\.html\)' }
     @{ Mode = 'webapp-wrong-group';            Pattern = 'did not match expected security group' }
     @{ Mode = 'webapp-missing-expected-group'; Pattern = 'independently configured security group GUID' }
+    @{ Mode = 'webapp-other-hosted-viewer';    Pattern = 'Web App destination differs' }
+    @{ Mode = 'webapp-other-hosted-group';     Pattern = 'Web App destination differs' }
+    @{ Mode = 'legacy-220-other-hosted-viewer'; Pattern = 'Web App destination differs' }
+    @{ Mode = 'webapp-other-provider';        Pattern = 'non-Entra identity provider' }
+    @{ Mode = 'legacy-220-webapp-other-provider'; Pattern = 'non-Entra identity provider' }
+    @{ Mode = 'webapp-registered-provider';   Pattern = 'registered without an explicit disable setting' }
+    @{ Mode = 'legacy-220-webapp-registered-provider'; Pattern = 'registered without an explicit disable setting' }
+    @{ Mode = 'webapp-custom-provider';       Pattern = 'custom OpenID Connect provider' }
     @{ Mode = 'webapp-missing-host-group';     Pattern = 'hosted Function App .* is missing SECURITY_GROUP_OBJECT_ID' }
   ) {
     param($Mode, $Pattern)
@@ -118,28 +141,46 @@ Describe 'Function validation result correlation' {
     $result.ValidationPassed | Should -BeTrue
   }
 
-  It 'validates a rolled-back Maester 2.2.0 baseline and rejects active 3.0.0 receipts, active 3.0.0 adapters, mismatched retained ZIP SHA, and unchanged ETag even with fresh Last-Modified' {
-    $env:VALIDATION_TEST_MODE = 'legacy-220'
-    $env:VALIDATION_TEST_WEBAPP = 'web-test'
+  It 'verifies the active baseline on mounted B1 and remote-package Y1, and accepts creation after a confirmed 404' -TestCases @(
+    @{ Mode = 'legacy-220';               WebApp = 'web-test' }
+    @{ Mode = 'legacy-220-y1';            WebApp = $null }
+    @{ Mode = 'legacy-220-create-latest'; WebApp = $null }
+    @{ Mode = 'legacy-220-hosted-mail-approved'; WebApp = $null }
+  ) {
+    param($Mode, $WebApp)
+    $env:VALIDATION_TEST_MODE = $Mode
+    $env:VALIDATION_TEST_WEBAPP = $WebApp
     $output = & pwsh -NoProfile -File $harness 2>&1
-    $LASTEXITCODE | Should -Be 0
+    $LASTEXITCODE | Should -Be 0 -Because (@($output) -join "`n")
     $result = @($output | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
     $result.ValidationPassed | Should -BeTrue
     $result.MaesterVersion | Should -BeExactly '2.2.0'
+  }
 
-    foreach ($badCase in @(
-      @{ Mode = 'legacy-220-still-300-receipt';         Pattern = 'Legacy Maester 2\.2\.0 validation rejected receipt' }
-      @{ Mode = 'legacy-220-still-300-adapter';         Pattern = 'Maester 3\.0\.0 adapter is still active' }
-      @{ Mode = 'legacy-220-wrong-zip-sha';             Pattern = 'active SitePackages ZIP .* disagreed with expected retained baseline' }
-      @{ Mode = 'legacy-220-stale-latest';              Pattern = 'ETag was unchanged' }
-      @{ Mode = 'legacy-220-unchanged-etag-fresh-time'; Pattern = 'ETag was unchanged' }
-    )) {
-      $env:VALIDATION_TEST_MODE = $badCase.Mode
-      $env:VALIDATION_TEST_WEBAPP = $null
-      $bad = & pwsh -NoProfile -File $harness 2>&1
-      $LASTEXITCODE | Should -Be 1
-      @($bad) -join "`n" | Should -Match $badCase.Pattern
-    }
+  It 'rejects invalid validation evidence for <Mode>' -TestCases @(
+    @{ Mode = 'legacy-220-still-300-receipt';         Pattern = 'Legacy Maester 2\.2\.0 validation rejected receipt'; Trigger = $true }
+    @{ Mode = 'legacy-220-still-300-adapter';         Pattern = 'Maester 3\.0\.0 adapter is still active'; Trigger = $false }
+    @{ Mode = 'legacy-220-wrong-zip-sha';             Pattern = 'active package ZIP .* disagreed with expected retained baseline'; Trigger = $false }
+    @{ Mode = 'legacy-220-y1-wrong-zip-sha';          Pattern = 'active package ZIP .* disagreed with expected retained baseline'; Trigger = $false }
+    @{ Mode = 'legacy-220-y1-wrong-account';          Pattern = 'requires the hosted WEBSITE_RUN_FROM_PACKAGE URL'; Trigger = $false }
+    @{ Mode = 'legacy-220-flex';                      Pattern = "unsupported on hosted plan 'FC1'"; Trigger = $false }
+    @{ Mode = 'legacy-220-extracted';                 Pattern = 'requires an active WEBSITE_RUN_FROM_PACKAGE=1 mount'; Trigger = $false }
+    @{ Mode = 'legacy-220-stale-latest';              Pattern = 'ETag was unchanged'; Trigger = $true }
+    @{ Mode = 'legacy-220-unchanged-etag-fresh-time'; Pattern = 'ETag was unchanged'; Trigger = $true }
+    @{ Mode = 'legacy-220-unreadable-etag';           Pattern = 'could not read an ETag'; Trigger = $false }
+    @{ Mode = 'legacy-220-changed-etag-old-time';      Pattern = 'was not freshly updated'; Trigger = $true }
+    @{ Mode = 'candidate-hosted-mail';         Pattern = 'cannot trigger mail-enabled'; Trigger = $false }
+    @{ Mode = 'legacy-220-hosted-mail';        Pattern = 'requires -ExpectedLegacyMailRecipient'; Trigger = $false }
+    @{ Mode = 'legacy-220-hosted-mail-wrong';  Pattern = 'requires -ExpectedLegacyMailRecipient'; Trigger = $false }
+    @{ Mode = 'webapp-unexpected-viewer';             Pattern = 'Web App destination differs'; Trigger = $false }
+  ) {
+    param($Mode, $Pattern, $Trigger)
+    $env:VALIDATION_TEST_MODE = $Mode
+    $bad = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    $text = @($bad) -join "`n"
+    $text | Should -Match $Pattern
+    $text | Should -Match "\[TriggerCalled=$Trigger\]"
   }
 
   It 'validates raw stored single-gzip HTTP representation over real loopback and rejects double-gzipped or uncompressed payloads even with Content-Encoding gzip' {

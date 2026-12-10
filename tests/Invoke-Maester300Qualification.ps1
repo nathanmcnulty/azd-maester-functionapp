@@ -71,6 +71,8 @@ try {
         'WebAppUnauthenticated'
         'WebAppExcludedPath'
         'WebAppWrongGroup'
+        'WebAppOtherProvider'
+        'WebAppRegisteredProvider'
         'WebAppMissingSecurityGroup'
         'IncompleteWebAppConfig'
         'MissingStorageAccount'

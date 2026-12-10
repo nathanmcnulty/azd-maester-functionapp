@@ -10,6 +10,7 @@ param(
   [switch]$ExpectMail,
   [string[]]$ExpectedWorkloads = @(),
   [switch]$LegacyMaester220,
+  [string]$ExpectedLegacyMailRecipient,
   [string]$ExpectedBaselinePackageSha256,
   [ValidateRange(1, 120)][int]$TimeoutMinutes = 15,
   [switch]$PassThru
@@ -23,7 +24,7 @@ Import-Module (Join-Path $PSScriptRoot 'FunctionValidation.Core.psm1') -Force
 
 if (-not $FunctionAppName) { $FunctionAppName = $env:FUNCTION_APP_NAME }
 if (-not $StorageAccountName) { $StorageAccountName = $env:STORAGE_ACCOUNT_NAME }
-if (-not $WebAppName -and $env:WEB_APP_NAME) { $WebAppName = $env:WEB_APP_NAME }
+if (-not $PSBoundParameters.ContainsKey('WebAppName') -and $env:WEB_APP_NAME) { $WebAppName = $env:WEB_APP_NAME }
 if (-not $ExpectedSecurityGroupId) {
   if ($env:SECURITY_GROUP_OBJECT_ID) { $ExpectedSecurityGroupId = $env:SECURITY_GROUP_OBJECT_ID }
   elseif ($env:EASY_AUTH_SECURITY_GROUP_OBJECT_ID) { $ExpectedSecurityGroupId = $env:EASY_AUTH_SECURITY_GROUP_OBJECT_ID }
@@ -122,87 +123,141 @@ function Get-ResponseHeaderValue {
   return $null
 }
 
-# Verify optional Web App private Easy Auth AND hosted Function App security group binding
-# BEFORE triggering any validation run so an unprotected report route can never be populated.
+# Read the worker's actual destinations before triggering, including on the legacy path.
+$hostSettingsPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName/config/appsettings/list?api-version=2023-12-01"
+$hostSettings = Invoke-RestMethod -Method POST -Uri "https://management.azure.com$hostSettingsPath" -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
+if ($null -eq $hostSettings -or -not $hostSettings.PSObject.Properties['properties'] -or
+    $hostSettings.properties -isnot [pscustomobject]) {
+  throw 'Function App app settings could not be read.'
+}
+$hostProps = $hostSettings.properties
+Assert-FunctionHostedReportDestinations -Settings $hostProps -StorageAccountName $StorageAccountName -WebAppName $WebAppName -ResourceGroupName $ResourceGroupName
+
+$recipientSetting = $hostProps.PSObject.Properties['MAIL_RECIPIENT']
+$senderSetting = $hostProps.PSObject.Properties['MAIL_SENDER']
+$hostMailRecipient = if ($recipientSetting) { [string]$recipientSetting.Value } else { '' }
+$hostMailSender = if ($senderSetting) { [string]$senderSetting.Value } else { '' }
+$hasHostedMail = -not [string]::IsNullOrWhiteSpace($hostMailRecipient) -or -not [string]::IsNullOrWhiteSpace($hostMailSender)
+if (-not $LegacyMaester220 -and ($hasHostedMail -or $ExpectMail)) {
+  throw 'mail.v3.unsupportedBeforeScopeVerification: Validation cannot trigger mail-enabled Maester 3.0.0.'
+}
+if ($LegacyMaester220 -and ($hasHostedMail -or $ExpectMail -or $ExpectedLegacyMailRecipient)) {
+  $mailAddress = $null
+  if (-not [Net.Mail.MailAddress]::TryCreate($hostMailRecipient, [ref]$mailAddress) -or
+      $mailAddress.Address -ine $hostMailRecipient -or $hostMailRecipient -ine $ExpectedLegacyMailRecipient) {
+    throw 'Legacy validation requires -ExpectedLegacyMailRecipient to match the single hosted MAIL_RECIPIENT exactly before enabling a mail-capable run.'
+  }
+}
+
 if ($expectWebApp) {
   $expectedGroupGuid = [guid]::Empty
-  if ([string]::IsNullOrWhiteSpace($ExpectedSecurityGroupId) -or
-      -not [guid]::TryParse($ExpectedSecurityGroupId.Trim(), [ref]$expectedGroupGuid) -or
-      $expectedGroupGuid -eq [guid]::Empty) {
+  if (-not [guid]::TryParse($ExpectedSecurityGroupId, [ref]$expectedGroupGuid) -or $expectedGroupGuid -eq [guid]::Empty) {
     throw "Web App '$WebAppName' validation requires an independently configured security group GUID (-ExpectedSecurityGroupId / SECURITY_GROUP_OBJECT_ID / EASY_AUTH_SECURITY_GROUP_OBJECT_ID)."
   }
   $ExpectedSecurityGroupId = $expectedGroupGuid.ToString('D')
 
-  $preAuthPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$WebAppName/config/authsettingsV2?api-version=2023-12-01"
-  $preWebAppAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$preAuthPath" -Headers $armHeaders -ErrorAction Stop
-  Assert-WebAppPrivateAuth -AuthSettings $preWebAppAuth -WebAppName $WebAppName -ExpectedSecurityGroupId $ExpectedSecurityGroupId | Out-Null
-
-  # Verify the hosted Function App actually received the same expected security group ID.
-  $hostSettingsPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName/config/appsettings/list?api-version=2023-12-01"
-  $hostSettingsResp = Invoke-RestMethod -Method POST -Uri "https://management.azure.com$hostSettingsPath" -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
-  $hostProps = if ($null -ne $hostSettingsResp -and $hostSettingsResp.PSObject.Properties['properties']) { $hostSettingsResp.properties } else { $null }
-  $hostGroupId = if ($null -ne $hostProps -and $hostProps.PSObject.Properties['SECURITY_GROUP_OBJECT_ID'] -and $hostProps.SECURITY_GROUP_OBJECT_ID) {
-    ([string]$hostProps.SECURITY_GROUP_OBJECT_ID).Trim()
+  $hostGroupId = foreach ($key in 'SECURITY_GROUP_OBJECT_ID', 'EASY_AUTH_SECURITY_GROUP_OBJECT_ID') {
+    $setting = $hostProps.PSObject.Properties[$key]
+    if ($setting -and -not [string]::IsNullOrWhiteSpace($setting.Value)) {
+      ([string]$setting.Value).Trim()
+      break
+    }
   }
-  elseif ($null -ne $hostProps -and $hostProps.PSObject.Properties['EASY_AUTH_SECURITY_GROUP_OBJECT_ID'] -and $hostProps.EASY_AUTH_SECURITY_GROUP_OBJECT_ID) {
-    ([string]$hostProps.EASY_AUTH_SECURITY_GROUP_OBJECT_ID).Trim()
-  }
-  else { '' }
-  if ([string]::IsNullOrWhiteSpace($hostGroupId) -or -not [StringComparer]::OrdinalIgnoreCase.Equals($hostGroupId, $ExpectedSecurityGroupId)) {
+  # Historical 2.2.0 packages rely on the viewer's Easy Auth and may have no group setting.
+  if (($hostGroupId -or -not $LegacyMaester220) -and $hostGroupId -ine $ExpectedSecurityGroupId) {
     throw "Validation refused: hosted Function App '$FunctionAppName' is missing SECURITY_GROUP_OBJECT_ID='$ExpectedSecurityGroupId' (or EASY_AUTH_SECURITY_GROUP_OBJECT_ID)."
   }
+
+  $authPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$WebAppName/config/authsettingsV2?api-version=2023-12-01"
+  $preWebAppAuth = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$authPath" -Headers $armHeaders -ErrorAction Stop
+  Assert-WebAppPrivateAuth -AuthSettings $preWebAppAuth -WebAppName $WebAppName -ExpectedSecurityGroupId $ExpectedSecurityGroupId | Out-Null
 }
 
-# For legacy Maester 2.2.0 rollback validation, independently verify:
-#   1. Exact retained baseline ZIP SHA-256 is active in Kudu data/SitePackages,
-#   2. Maester 3.0.0 adapter is absent (404) and Maester 2.2.0 manifest is present (200),
-#   3. Snapshot latest.html ETag before triggering.
 $preLatestEtag = $null
 if ($LegacyMaester220) {
-  if ([string]::IsNullOrWhiteSpace($ExpectedBaselinePackageSha256) -or
-      $ExpectedBaselinePackageSha256.Trim() -cnotmatch '^[0-9a-fA-F]{64}\z') {
+  $expectedBaselineHex = $ExpectedBaselinePackageSha256.Trim().ToLowerInvariant()
+  if ($expectedBaselineHex -notmatch '^[0-9a-fA-F]{64}\z') {
     throw 'Legacy Maester 2.2.0 validation requires -ExpectedBaselinePackageSha256 (or BASELINE_FUNCTION_PACKAGE_SHA256) to verify exact retained baseline ZIP activation.'
   }
-  $expectedBaselineHex = $ExpectedBaselinePackageSha256.Trim().ToLowerInvariant()
 
-  $v3AdapterUrl = "https://$FunctionAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/MaesterTimerTrigger/Maester300Assessment.ps1"
-  try {
-    Invoke-WebRequest -Method GET -Uri $v3AdapterUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop | Out-Null
-    throw "Legacy Maester 2.2.0 validation refused: Maester 3.0.0 adapter is still active on Function App '$FunctionAppName'."
+  . (Join-Path $PSScriptRoot 'Resolve-DeploymentTargets.ps1')
+  $plan = Resolve-MaesterHostingPlan -Site $site -Label 'Function App' -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -GetResource {
+    param($path)
+    Invoke-RestMethod -Method GET -Uri "https://management.azure.com$path" -Headers $armHeaders -ErrorAction Stop
   }
-  catch {
-    if ((Get-HttpStatusCode $_) -ne 404) { throw }
-  }
-  $v2ManifestUrl = "https://$FunctionAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/Modules/Maester/2.2.0/Maester.psd1"
-  $v2ManifestResp = Invoke-WebRequest -Method GET -Uri $v2ManifestUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop
-  if ([int]$v2ManifestResp.StatusCode -ne 200) {
-    throw "Legacy Maester 2.2.0 validation refused: Maester 2.2.0 module manifest was not found on Function App '$FunctionAppName'."
+  $packageSetting = $hostProps.PSObject.Properties['WEBSITE_RUN_FROM_PACKAGE']
+  $runFromPackage = if ($packageSetting) { [string]$packageSetting.Value } else { '' }
+
+  switch ($plan.sku.name) {
+    'B1' {
+      if ($runFromPackage -cne '1') { throw 'Exact baseline ZIP readback on B1 requires an active WEBSITE_RUN_FROM_PACKAGE=1 mount.' }
+      $kuduRoot = "https://$FunctionAppName.scm.azurewebsites.net/api/vfs"
+      $pointerUrl = "$kuduRoot/data/SitePackages/packagename.txt"
+      $pointer = Invoke-WebRequest -Method GET -Uri $pointerUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop
+      $activePkgName = [Text.Encoding]::UTF8.GetString((Get-ResponseBytes -Response $pointer)).Trim()
+      if ([int]$pointer.StatusCode -ne 200 -or $activePkgName -notmatch '^[a-z0-9_-][a-z0-9_.-]*\.zip$') {
+        throw 'Legacy validation could not read a valid active SitePackages pointer.'
+      }
+      $activeZipRaw = Invoke-RawHttpGet -Uri "$kuduRoot/data/SitePackages/$activePkgName" -Headers $armHeaders
+
+      try {
+        Invoke-WebRequest -Method GET -Uri "$kuduRoot/site/wwwroot/MaesterTimerTrigger/Maester300Assessment.ps1" -Headers $armHeaders -UseBasicParsing -ErrorAction Stop | Out-Null
+        throw 'Legacy Maester 2.2.0 validation refused: Maester 3.0.0 adapter is still active.'
+      }
+      catch {
+        if ((Get-HttpStatusCode $_) -ne 404) { throw }
+      }
+      $manifest = Invoke-WebRequest -Method GET -Uri "$kuduRoot/site/wwwroot/Modules/Maester/2.2.0/Maester.psd1" -Headers $armHeaders -UseBasicParsing -ErrorAction Stop
+      if ([int]$manifest.StatusCode -ne 200) { throw 'Legacy validation could not read the active Maester 2.2.0 module manifest.' }
+    }
+    'Y1' {
+      # Linux Consumption config-zip sets WEBSITE_RUN_FROM_PACKAGE to the uploaded release blob.
+      $packageUri = $null
+      if (-not [uri]::TryCreate($runFromPackage, [UriKind]::Absolute, [ref]$packageUri) -or
+          $packageUri.Scheme -cne 'https' -or $packageUri.Host -ine "$StorageAccountName.blob.core.windows.net" -or
+          -not $packageUri.IsDefaultPort -or $packageUri.UserInfo -or $packageUri.Fragment -or
+          $packageUri.AbsolutePath -notmatch '^/function-releases/[a-z0-9_-]+\.zip$') {
+        throw 'Exact baseline ZIP readback on Y1 requires the hosted WEBSITE_RUN_FROM_PACKAGE URL for a function-releases blob in the expected storage account.'
+      }
+      $readHeaders = if ($packageUri.Query) { @{} } else { New-BlobRequestHeaders -StorageToken $storageToken }
+      try {
+        $activeZipRaw = Invoke-RawHttpGet -Uri $packageUri.AbsoluteUri -Headers $readHeaders
+      }
+      catch {
+        # The hosted pointer can contain a SAS. Keep it out of error output.
+        throw 'Legacy validation could not read the active Y1 release blob.'
+      }
+    }
+    default {
+      throw "Exact active baseline ZIP readback is unsupported on hosted plan '$($plan.sku.name)'."
+    }
   }
 
-  $pkgPointerUrl = "https://$FunctionAppName.scm.azurewebsites.net/api/vfs/data/SitePackages/packagename.txt"
-  $pkgPointerResp = Invoke-WebRequest -Method GET -Uri $pkgPointerUrl -Headers $armHeaders -UseBasicParsing -ErrorAction Stop
-  $activePkgName = ([Text.Encoding]::UTF8.GetString((Get-ResponseBytes -Response $pkgPointerResp))).Trim()
-  if ([string]::IsNullOrWhiteSpace($activePkgName) -or $activePkgName -match '[/\\]' -or $activePkgName -notlike '*.zip') {
-    throw "Legacy Maester 2.2.0 validation refused: invalid active SitePackages pointer '$activePkgName'."
-  }
-  $activeZipUrl = "https://$FunctionAppName.scm.azurewebsites.net/api/vfs/data/SitePackages/$activePkgName"
-  $activeZipRaw = Invoke-RawHttpGet -Uri $activeZipUrl -Headers $armHeaders
   $activeZipSha = Get-BytesSha256Hex -Bytes $activeZipRaw.Bytes
-  if ($activeZipSha -cne $expectedBaselineHex) {
-    throw "Legacy Maester 2.2.0 validation refused: active SitePackages ZIP '$activePkgName' SHA-256 ($activeZipSha) disagreed with expected retained baseline ($expectedBaselineHex)."
+  if ($activeZipRaw.StatusCode -ne 200 -or $activeZipSha -cne $expectedBaselineHex) {
+    throw "Legacy Maester 2.2.0 validation refused: active package ZIP SHA-256 ($activeZipSha) disagreed with expected retained baseline ($expectedBaselineHex)."
   }
-
-  $latestHeadUrl = "https://$StorageAccountName.blob.core.windows.net/latest/latest.html"
+  $activeZipStream = [IO.MemoryStream]::new($activeZipRaw.Bytes, $false)
   try {
-    $preLatestHead = Invoke-WebRequest -Method HEAD -Uri $latestHeadUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken) -UseBasicParsing -ErrorAction Stop
+    if ((Get-MaesterFunctionPackageVersion -ZipStream $activeZipStream) -ne '2.2.0') {
+      throw 'The active package ZIP is not a Maester 2.2.0 Function package.'
+    }
+  }
+  finally { $activeZipStream.Dispose() }
+
+  $latestUrl = "https://$StorageAccountName.blob.core.windows.net/latest/latest.html"
+  try {
+    $preLatestHead = Invoke-WebRequest -Method HEAD -Uri $latestUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken) -UseBasicParsing -ErrorAction Stop
     $preLatestEtag = Get-ResponseHeaderValue -Response $preLatestHead -HeaderName 'ETag'
+    if ([int]$preLatestHead.StatusCode -ne 200 -or [string]::IsNullOrWhiteSpace($preLatestEtag)) {
+      throw 'Legacy validation could not read an ETag for the existing latest/latest.html blob.'
+    }
   }
   catch {
     if ((Get-HttpStatusCode $_) -ne 404) { throw }
   }
 }
 
-$triggerStartedAtUtc = [datetimeoffset]::UtcNow
 $validationId = [guid]::NewGuid()
 $receiptUrl = "https://$StorageAccountName.blob.core.windows.net/validation/$($validationId.ToString('D')).json"
 try {
@@ -218,6 +273,7 @@ $triggerUrl = "https://$FunctionAppName.azurewebsites.net/admin/functions/Maeste
 $body = @{ input = $validationId.ToString('D') } | ConvertTo-Json -Compress
 $triggerDeadline = (Get-Date).AddMinutes(10)
 $accepted = $false
+$triggerStartedAtUtc = [datetimeoffset]::UtcNow
 while ((Get-Date) -lt $triggerDeadline) {
   try {
     $response = Invoke-WebRequest -Uri $triggerUrl -Method POST -Headers @{
@@ -245,34 +301,21 @@ while ((Get-Date) -lt $deadline) {
     if ($LegacyMaester220) {
       Assert-MaesterValidationReceipt -Receipt $receipt -ValidationId $validationId -RequireLegacyMaester220 | Out-Null
 
-      $latestUrl = "https://$StorageAccountName.blob.core.windows.net/latest/latest.html"
       $latestResp = Invoke-WebRequest -Method GET -Uri $latestUrl -Headers (New-BlobRequestHeaders -StorageToken $storageToken) -UseBasicParsing -ErrorAction Stop
       $latestBytes = Get-ResponseBytes -Response $latestResp
       if ($latestBytes.Length -le 0) {
         throw 'Legacy baseline latest/latest.html readback returned empty content.'
       }
       $postLatestEtag = Get-ResponseHeaderValue -Response $latestResp -HeaderName 'ETag'
-      $postLatestModifiedRaw = Get-ResponseHeaderValue -Response $latestResp -HeaderName 'Last-Modified'
-      $isFresh = $false
-      if (-not [string]::IsNullOrWhiteSpace($preLatestEtag)) {
-        # When a prior ETag existed, an unchanged (or missing) ETag NEVER qualifies by time fallback.
-        if ([string]::IsNullOrWhiteSpace($postLatestEtag) -or $postLatestEtag -ceq $preLatestEtag) {
-          throw 'Legacy Maester 2.2.0 validation refused: latest/latest.html ETag was unchanged after triggering validation.'
-        }
-        $isFresh = $true
+      if ([int]$latestResp.StatusCode -ne 200 -or [string]::IsNullOrWhiteSpace($postLatestEtag) -or $postLatestEtag -ceq $preLatestEtag) {
+        throw 'Legacy Maester 2.2.0 validation refused: latest/latest.html ETag was unchanged or missing after triggering validation.'
       }
-      else {
-        if (-not [string]::IsNullOrWhiteSpace($postLatestEtag)) {
-          $isFresh = $true
-        }
-        elseif (-not [string]::IsNullOrWhiteSpace($postLatestModifiedRaw)) {
-          $parsedMod = [datetimeoffset]::MinValue
-          if ([datetimeoffset]::TryParse($postLatestModifiedRaw, [ref]$parsedMod)) {
-            $isFresh = ($parsedMod -ge $triggerStartedAtUtc.AddSeconds(-5))
-          }
-        }
-      }
-      if (-not $isFresh) {
+      $modifiedAt = [datetimeoffset]::MinValue
+      $lastModified = Get-ResponseHeaderValue -Response $latestResp -HeaderName 'Last-Modified'
+      # Azure Blob Last-Modified has one-second resolution.
+      $triggerSecond = [datetimeoffset]::FromUnixTimeSeconds($triggerStartedAtUtc.ToUnixTimeSeconds())
+      if (-not [datetimeoffset]::TryParseExact($lastModified, 'r', [Globalization.CultureInfo]::InvariantCulture,
+          [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$modifiedAt) -or $modifiedAt -lt $triggerSecond) {
         throw 'Legacy Maester 2.2.0 validation refused: latest/latest.html was not freshly updated after triggering validation.'
       }
       $latestDigest = Get-BytesSha256Hex -Bytes $latestBytes

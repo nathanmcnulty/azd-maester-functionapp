@@ -52,9 +52,9 @@ if ($EnvironmentName) { $setupArgs['EnvironmentName'] = $EnvironmentName }
 if ($ResourceGroupName) { $setupArgs['ResourceGroupName'] = $ResourceGroupName }
 if ($TenantId) { $setupArgs['TenantId'] = $TenantId }
 if ($SecurityGroupObjectId) { $setupArgs['SecurityGroupObjectId'] = $SecurityGroupObjectId }
-if ($IncludeExchange) { $setupArgs['IncludeExchange'] = $true }
-if ($IncludeTeams) { $setupArgs['IncludeTeams'] = $true }
-if ($IncludeAzure) { $setupArgs['IncludeAzure'] = $true }
+if ($PSBoundParameters.ContainsKey('IncludeExchange')) { $setupArgs['IncludeExchange'] = $IncludeExchange }
+if ($PSBoundParameters.ContainsKey('IncludeTeams')) { $setupArgs['IncludeTeams'] = $IncludeTeams }
+if ($PSBoundParameters.ContainsKey('IncludeAzure')) { $setupArgs['IncludeAzure'] = $IncludeAzure }
 if ($Plan) { $setupArgs['Plan'] = $Plan }
 if ($RetainPackagePath) { $setupArgs['RetainPackagePath'] = $RetainPackagePath }
 

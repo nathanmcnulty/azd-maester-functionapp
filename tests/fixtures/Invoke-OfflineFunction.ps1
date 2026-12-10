@@ -98,7 +98,7 @@ function Invoke-FixturePut {
     $isPrivate = ($Scenario -ne 'WebAppUnauthenticated')
     $excluded = if ($Scenario -eq 'WebAppExcludedPath') { @('/index.html') } else { @() }
     $groups = if (-not $isPrivate) { @() } elseif ($Scenario -eq 'WebAppWrongGroup') { @('99999999-9999-4999-8999-999999999999') } else { @('44444444-4444-4444-8444-444444444444') }
-    return [pscustomobject]@{
+    $auth = [pscustomobject]@{
       properties = [pscustomobject]@{
         platform          = [pscustomobject]@{ enabled = $isPrivate }
         globalValidation  = [pscustomobject]@{
@@ -121,6 +121,14 @@ function Invoke-FixturePut {
         }
       }
     }
+    if ($Scenario -eq 'WebAppOtherProvider') {
+      $auth.properties.identityProviders | Add-Member -NotePropertyName google -NotePropertyValue ([pscustomobject]@{ enabled = $true })
+    }
+    if ($Scenario -eq 'WebAppRegisteredProvider') {
+      $google = [pscustomobject]@{ registration = [pscustomobject]@{ clientId = 'synthetic-id'; clientSecretSettingName = 'GOOGLE_SECRET' } }
+      $auth.properties.identityProviders | Add-Member -NotePropertyName google -NotePropertyValue $google
+    }
+    return $auth
   }
   if ($Method -ne 'Put' -or $Headers.Authorization -cne 'Bearer offline') { throw 'Unexpected report request.' }
   if ($target.Host -cnotin 'offlinefixture.blob.core.windows.net', 'offlinefixture.scm.azurewebsites.net') {
@@ -405,6 +413,8 @@ $expectedFailure = switch ($Scenario) {
   'WebAppUnauthenticated'          { 'private Easy Auth with Entra ID security group protection is not active' }
   'WebAppExcludedPath'             { 'Easy Auth excludedPaths (/index.html) can expose report routes' }
   'WebAppWrongGroup'               { 'did not match expected security group' }
+  'WebAppOtherProvider'            { 'non-Entra identity provider' }
+  'WebAppRegisteredProvider'       { 'registered without an explicit disable setting' }
   'WebAppMissingSecurityGroup'     { 'SECURITY_GROUP_OBJECT_ID (or EASY_AUTH_SECURITY_GROUP_OBJECT_ID) GUID is required' }
   'MailSendFailure'                { 'Synthetic HTTP 403 Forbidden from Graph sendMail' }
   'MailMissingSender'              { 'both MAIL_SENDER and MAIL_RECIPIENT must be configured separately' }

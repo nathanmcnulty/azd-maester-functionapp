@@ -224,6 +224,28 @@ function Assert-RuntimeWebAppPrivateAuth {
   }
 
   $requireHttps = ($null -ne $props -and $props.PSObject.Properties['httpSettings'] -and $props.httpSettings -and $props.httpSettings.requireHttps -eq $true)
+  if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders) {
+    foreach ($provider in $props.identityProviders.PSObject.Properties) {
+      if ($provider.Name -ieq 'azureActiveDirectory' -or $null -eq $provider.Value) { continue }
+      if ($provider.Name -ieq 'customOpenIdConnectProviders') {
+        foreach ($customProvider in $provider.Value.PSObject.Properties) {
+          $enabled = $customProvider.Value.PSObject.Properties['enabled']
+          if (-not $enabled -or $enabled.Value -isnot [bool] -or $enabled.Value) {
+            throw "Web App '$AppName' has a custom OpenID Connect provider that is not explicitly disabled."
+          }
+        }
+        continue
+      }
+      $enabled = $provider.Value.PSObject.Properties['enabled']
+      if ($enabled -and $enabled.Value -is [bool] -and -not $enabled.Value) { continue }
+      $registration = $provider.Value.PSObject.Properties['registration']
+      $isRegistered = $registration -and $registration.Value -and
+        @($registration.Value.PSObject.Properties | Where-Object Value).Count -gt 0
+      if (($enabled -and $enabled.Value -eq $true) -or $isRegistered) {
+        throw "Web App '$AppName' has a non-Entra identity provider that is enabled or registered without an explicit disable setting."
+      }
+    }
+  }
   $aad = if ($null -ne $props -and $props.PSObject.Properties['identityProviders'] -and $props.identityProviders -and $props.identityProviders.PSObject.Properties['azureActiveDirectory']) {
     $props.identityProviders.azureActiveDirectory
   }

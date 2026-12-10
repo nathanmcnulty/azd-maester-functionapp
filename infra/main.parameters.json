@@ -8,6 +8,9 @@
     "includeWebAppOption": {
       "value": "${INCLUDE_WEB_APP}"
     },
+    "securityGroupObjectId": {
+      "value": "${SECURITY_GROUP_OBJECT_ID}"
+    },
     "includeExchangeOption": {
       "value": "${INCLUDE_EXCHANGE}"
     },
