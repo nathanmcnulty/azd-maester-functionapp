@@ -141,6 +141,8 @@ function Invoke-RestMethod {
       -not $Uri.EndsWith("/validation/approved-drift-$ValidationId.claim.json")) {
     throw 'Claim must use a create-only write to the exact validation path.'
   }
+  $sentAt = [datetimeoffset]::ParseExact($Headers['x-ms-date'], 'R', [Globalization.CultureInfo]::InvariantCulture)
+  if ([math]::Abs(([datetimeoffset]::UtcNow - $sentAt).TotalSeconds) -gt 30) { throw 'Claim request timestamp is stale.' }
   $output = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
   try {
     $inputStream = [IO.File]::OpenRead($InFile)
