@@ -11,7 +11,7 @@ Use Linux and PowerShell 7.6 or later, a clean export of the reviewed source rev
 ```powershell
 Import-Module ./src/Maester.CustomTests.psm1
 $package = New-MaesterCustomPackage -SourcePath $reviewedExport -Destination $privatePackagePath `
-  -PackageId 'Example' -SourceRepository $repositoryHttpsUrl -SourceRevision $reviewedCommitSha `
+  -PackageId 'EXAMPLE' -SourceRepository $repositoryHttpsUrl -SourceRevision $reviewedCommitSha `
   -TenantId $approvedTenantId -SubscriptionId $approvedSubscriptionId `
   -PermissionRequirements $reviewedRequirements -PermissionGaps $unresolvedRequirements
 ```

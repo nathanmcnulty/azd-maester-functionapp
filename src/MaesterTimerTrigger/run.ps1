@@ -145,7 +145,7 @@ function Publish-WebAppContent {
 }
 
 function Import-LockedModule {
-  param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Version)
+  param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Version, [switch]$PassThru)
   $moduleRoot = Join-Path (Split-Path $PSScriptRoot -Parent) 'Modules'
   $manifest = Join-Path (Join-Path (Join-Path $moduleRoot $Name) $Version) "$Name.psd1"
   if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
@@ -155,6 +155,7 @@ function Import-LockedModule {
     Where-Object { $_.Name -eq $Name -and $_.Version -eq [version]$Version } |
     Select-Object -First 1
   if (-not $loaded) { throw "Required locked module '$Name/$Version' did not import at its locked version." }
+  if ($PassThru) { $loaded }
 }
 
 # ──────────────────────────────────────────────
@@ -211,7 +212,7 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-Import-LockedModule -Name 'Maester' -Version '2.2.0'
+$maesterModule = Import-LockedModule -Name 'Maester' -Version '2.2.0' -PassThru
 Import-LockedModule -Name 'Pester' -Version '6.2.0'
 Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
 if ($includeExchange) {
@@ -394,22 +395,9 @@ if ($customPackage) {
 }
 Write-Step "Temp output folder: $tempRoot"
 
-$maesterModule = if ($customPackage) {
-  $lockedModuleRoot = Join-Path (Split-Path $PSScriptRoot -Parent) 'Modules/Maester/2.2.0'
-  Get-Module -Name Maester |
-    Where-Object { $_.Version -eq [version]'2.2.0' -and $_.ModuleBase -ceq $lockedModuleRoot } |
-    Select-Object -First 1
-} else {
-  Get-Module -Name Maester -ListAvailable |
-    Where-Object { $_.Version -eq [version]'2.2.0' } |
-    Select-Object -First 1
-}
-if (-not $maesterModule) {
-  throw 'Maester module version 2.2.0 was not found after import.'
-}
-Write-Step "Maester module version: $($maesterModule.Version) at $($maesterModule.ModuleBase)"
+$moduleRoot = $maesterModule.ModuleBase
+Write-Step "Maester module version: $($maesterModule.Version) at $moduleRoot"
 
-$moduleRoot = Split-Path -Path $maesterModule.Path -Parent
 $testsCandidates = @(
   (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
   (Join-Path -Path $moduleRoot -ChildPath 'tests')

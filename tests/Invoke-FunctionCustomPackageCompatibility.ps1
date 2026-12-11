@@ -61,9 +61,51 @@ Describe 'Inert reviewed package' {
     throw 'Packaged activation did not distinguish default-off and selected content.'
   }
 
+  $ambientRoot = Join-Path $work 'ambient-modules'
+  $ambientMaester = Join-Path $ambientRoot 'Maester/2.2.0'
+  $null = New-Item -ItemType Directory -Path (Join-Path $ambientMaester 'maester-tests')
+  New-ModuleManifest -Path (Join-Path $ambientMaester 'Maester.psd1') -ModuleVersion '2.2.0'
+  '# This file must never be selected.' | Set-Content (Join-Path $ambientMaester 'maester-tests/Ambient.Tests.ps1')
+  $savedModulePath = $env:PSModulePath
+  try {
+    $env:PSModulePath = $ambientRoot + [IO.Path]::PathSeparator + $savedModulePath
+    $discoverable = Get-Module -Name Maester -ListAvailable |
+      Where-Object Version -EQ ([version]'2.2.0') | Select-Object -First 1
+    if ($discoverable.ModuleBase -cne $ambientMaester) { throw 'Same-version ambient Maester was not first in module discovery.' }
+
+    # Exercise the packaged timer's actual bundled import and test path selection without authenticating.
+    $baselineTimer = Get-Content -LiteralPath (Join-Path $baselineRoot $timerRelative) -Raw
+    $import = [regex]::Match($baselineTimer, "(?m)^.*Import-LockedModule -Name 'Maester' -Version '2\.2\.0'.*$")
+    $selectionStart = $baselineTimer.IndexOf('Write-Step "Temp output folder:', [StringComparison]::Ordinal)
+    $selectionStart = $baselineTimer.IndexOf([char]10, $selectionStart) + 1
+    $selectionEnd = $baselineTimer.IndexOf('Write-Step "Using Maester test path:', $selectionStart)
+    if (-not $import.Success -or $selectionStart -le 0 -or $selectionEnd -le $selectionStart) {
+      throw 'Could not isolate the packaged timer import and test selection.'
+    }
+    $discovery = Join-Path $baselineRoot 'MaesterTimerTrigger/OfflineDiscovery.ps1'
+    $prefix = Get-Content -LiteralPath (Join-Path $baselineRoot 'MaesterTimerTrigger/OfflineActivation.ps1') -Raw
+    @(
+      $prefix
+      "Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'"
+      $import.Value
+      $baselineTimer.Substring($selectionStart, $selectionEnd - $selectionStart)
+      '$testsPath'
+    ) | Set-Content -LiteralPath $discovery
+    $sourceSelection = @(& $discovery)[-1]
+    if ($sourceSelection -cne (Join-Path $baselineRoot 'Modules/Maester/2.2.0/maester-tests')) {
+      throw "Default-off runner did not select the bundled locked Maester tests: $sourceSelection"
+    }
+  }
+  finally { $env:PSModulePath = $savedModulePath }
+
+  Get-Module Maester | Where-Object ModuleBase -EQ (Join-Path $baselineRoot 'Modules/Maester/2.2.0') | Remove-Module
   $moduleRoot = Join-Path $customRoot 'Modules'
   foreach ($module in 'Pester/6.2.0/Pester.psd1', 'Microsoft.Graph.Authentication/2.41.0/Microsoft.Graph.Authentication.psd1', 'Maester/2.2.0/Maester.psd1') {
     Import-Module (Join-Path $moduleRoot $module) -Force
+  }
+  $runtimeMaester = (Get-Command Invoke-Maester -ErrorAction Stop).Module
+  if ($runtimeMaester.ModuleBase -cne (Join-Path $moduleRoot 'Maester/2.2.0') -or $runtimeMaester.Version -ne [version]'2.2.0') {
+    throw 'The real compatibility assessment would not use the selected packed Maester module.'
   }
   Set-TransportTripwires
   Import-Module (Join-Path $customRoot 'Maester.CustomTests.psm1') -Force
@@ -128,19 +170,33 @@ Describe 'Inert reviewed package' {
   if ($failure -cnotin @('custom.assessmentExecutionFailed','custom.assessmentInvalid')) {
     throw "Unexpected failure classification: $failure"
   }
+  'function Get-FixtureNumber { Write-Error "offline synthetic nonterminating error" -ErrorAction Continue; 42 }' |
+    Set-Content (Join-Path $source 'Arithmetic.ps1')
+  $nonterminating = New-MaesterCustomPackage $source (Join-Path $work 'nonterminating') FIXTURE https://example.org/synthetic ('d' * 40) $tenant $subscription
+  $options.OutputFolder = Join-Path $work 'nonterminating-reports'
+  $nonterminatingFailure = $null
+  try {
+    $null = Invoke-MaesterFunctionCustomAssessment (Read-MaesterCustomPackage $nonterminating.Path $nonterminating.ManifestSha256) $synthetic $options
+  }
+  catch { $nonterminatingFailure = $_.Exception.Message }
+  if ($nonterminatingFailure -cne 'custom.assessmentExecutionFailed') {
+    throw "Nonterminating test error escaped rejection: $nonterminatingFailure"
+  }
   $privateAfter = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'maester-function-custom-*' | Sort-Object Name | ForEach-Object Name)
   if (($privateBefore -join ',') -cne ($privateAfter -join ',') -or $global:FunctionCustomTransportAttempts -ne 0) {
     throw 'Offline transport or private staging cleanup failed.'
   }
   [ordered]@{
-    Maester = (Get-Module Maester).Version.ToString()
+    Maester = $runtimeMaester.Version.ToString()
     BuiltInTestsPreserved = $lockedCount
     BaselineActivation = $activationStates[0]
+    AmbientSameVersionModuleIgnored = $true
     CustomActivation = $activationStates[1]
     Passed = $counts.PassedCount
     Custom = $assessment.Evidence
     PolicyFinding = $policyAssessment.Evidence.Cases['CUSTOM.FIXTURE.1']
     ExecutionFailure = $failure
+    NonterminatingFailure = $nonterminatingFailure
     TransportAttempts = $global:FunctionCustomTransportAttempts
     CleanedPrivateStaging = $true
   } | ConvertTo-Json -Depth 7
