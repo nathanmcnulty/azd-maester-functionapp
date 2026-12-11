@@ -7,6 +7,11 @@ param($Timer, $TriggerMetadata, [string]$ValidationId)
 $ErrorActionPreference = 'Continue'
 $ConfirmPreference = 'None'
 
+# The offline Function package builder binds an approved digest here.
+$approvedCustomManifestSha256 = $null
+$customAssessment = $null
+$tempRoot = $null
+
 # Global stopwatch for timing diagnostics
 $script:sw = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -187,6 +192,16 @@ $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
+$customPackage = $null
+if ($approvedCustomManifestSha256) {
+  if ($env:MAESTER_FOLDER_DRIFT) { throw 'custom.ambientDriftNotAllowed' }
+  if ($MailRecipient) { throw 'Custom assessment requires mail to be disabled before result verification.' }
+  $appRoot = Split-Path $PSScriptRoot -Parent
+  Import-Module (Join-Path $appRoot 'Maester.CustomTests.psm1') -Force -ErrorAction Stop
+  $customPackage = Read-MaesterCustomPackage (Join-Path $appRoot '_maester-custom') $approvedCustomManifestSha256
+  if ($customPackage.Manifest.PermissionGaps.Count) { throw 'custom.unresolvedPermissions' }
+}
+
 Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$includeAzure, Storage=$StorageAccountName"
 
 # ──────────────────────────────────────────────
@@ -233,6 +248,11 @@ try {
   }
 }
 catch {
+}
+
+if ($customPackage) {
+  $customAzContext = Get-AzContext -ErrorAction Stop
+  Assert-MaesterCustomTarget $customPackage $tenantId $customAzContext.Tenant.Id $customAzContext.Subscription.Id
 }
 
 $moera = $null
@@ -365,14 +385,25 @@ if ($includeAzure) {
 # Run Maester tests
 # ──────────────────────────────────────────────
 
-$tempBase = [System.IO.Path]::GetTempPath()
-$tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
-New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
+if ($customPackage) {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-function-output-').FullName
+} else {
+  $tempBase = [IO.Path]::GetTempPath()
+  $tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
+  New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
+}
 Write-Step "Temp output folder: $tempRoot"
 
-$maesterModule = Get-Module -Name Maester -ListAvailable |
-  Where-Object { $_.Version -eq [version]'2.2.0' } |
-  Select-Object -First 1
+$maesterModule = if ($customPackage) {
+  $lockedModuleRoot = Join-Path (Split-Path $PSScriptRoot -Parent) 'Modules/Maester/2.2.0'
+  Get-Module -Name Maester |
+    Where-Object { $_.Version -eq [version]'2.2.0' -and $_.ModuleBase -ceq $lockedModuleRoot } |
+    Select-Object -First 1
+} else {
+  Get-Module -Name Maester -ListAvailable |
+    Where-Object { $_.Version -eq [version]'2.2.0' } |
+    Select-Object -First 1
+}
 if (-not $maesterModule) {
   throw 'Maester module version 2.2.0 was not found after import.'
 }
@@ -427,7 +458,12 @@ if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
 
 Write-Step "Running Invoke-Maester from test path '$testsPath'"
 try {
-  Invoke-Maester @maesterInvokeParameters
+  if ($customPackage) {
+    $customAssessment = Invoke-MaesterFunctionCustomAssessment $customPackage $testsPath $maesterInvokeParameters
+    Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
+  } else {
+    Invoke-Maester @maesterInvokeParameters
+  }
 }
 catch {
   throw "Invoke-Maester failed: $($_.Exception.Message)"
@@ -438,7 +474,11 @@ Write-Step 'Invoke-Maester execution completed'
 # Locate generated report
 # ──────────────────────────────────────────────
 
-$generatedHtml = Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$generatedHtml = if ($customAssessment) {
+  Get-Item -LiteralPath $customAssessment.ReportPath -ErrorAction Stop
+} else {
+  Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
 if ($generatedHtml -and $generatedHtml.Length -gt 0) {
   $outputHtmlPath = $generatedHtml.FullName
   Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
@@ -505,4 +545,9 @@ catch {
   Write-Step "FATAL ERROR: $($runError.Exception.Message)"
   Write-Step "Error details: $($runError.ScriptStackTrace)"
   throw $runError
+}
+finally {
+  if ($approvedCustomManifestSha256 -and $tempRoot) {
+    Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }

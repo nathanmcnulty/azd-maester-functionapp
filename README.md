@@ -135,6 +135,7 @@ The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked
 - All plans bundle exact modules from `runtime-packages.lock.json`; `scripts/Deploy-FunctionCode.ps1` verifies package SHA-256 before zip deployment. Managed dependencies are disabled. Update the lock only after reviewing and testing the exact new packages.
 - The Azure Functions extension bundle is constrained to the available 4.32.0 release; the Functions host obtains this platform bundle from Microsoft's CDN.
 - Runner script: `src/MaesterTimerTrigger/run.ps1`
+- Custom tests are off by default. See [Custom test packages](docs/custom-test-packages.md) for offline package approval, build and validation.
 - On-demand validation invokes `src/MaesterValidationTrigger` with a new request ID and waits for its private `validation/<request ID>.json` completion receipt. A timeout, failed invocation, or missing receipt fails validation; a scheduled run or a fresh `latest.html` cannot satisfy it.
 - Outputs:
   - `archive/maester-report-<timestamp>.html.gz`
