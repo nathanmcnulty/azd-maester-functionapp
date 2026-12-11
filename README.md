@@ -125,6 +125,7 @@ The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked
 
 - azd hooks: `scripts/Run-AzdPreUp.ps1`, `scripts/Run-AzdPreProvision.ps1`, `scripts/Run-AzdPostProvision.ps1`, `scripts/Run-AzdPreDown.ps1`
 - Internal setup/validation: `scripts/Setup-PostDeploy.ps1`, `scripts/Invoke-FunctionValidation.ps1`
+- [Historical B1 deployment and Exchange connection evidence](docs/historical-function-target-qualification.md)
 - Function deployment: `scripts/Deploy-FunctionCode.ps1`
 
 ## Runtime behavior
