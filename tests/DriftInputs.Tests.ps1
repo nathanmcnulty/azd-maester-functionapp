@@ -272,3 +272,81 @@ Describe 'Approved data-only drift input preparation' {
         $p=$f.Args; { Initialize-MaesterDriftInput @p } | Should -Throw '*drift.manifestShape*'
     }
 }
+
+Describe 'Function package approval and validation request binding' {
+    BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot '../src/MaesterDrift/Maester.FunctionDrift.psm1') -Force
+
+        function New-FunctionApprovalFixture {
+            $fixture = New-DriftFixture
+            $fixture.Current.capturedAt = [datetimeoffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+            Update-Fixture $fixture
+            $approvalPath = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).json"
+            $packageRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $packageRoot | Out-Null
+            Write-FixtureJson $approvalPath @{
+                schemaVersion = '1.0'
+                tenantId = $fixture.Args.TenantId
+                environment = $fixture.Args.Environment
+                runId = $fixture.Args.RunId
+                baselineManifestSha256 = $fixture.Args.ExpectedBaselineManifestSha256
+                currentManifestSha256 = (Get-FileHash (Join-Path $fixture.Args.InputRoot 'current-manifest.json')).Hash.ToLowerInvariant()
+                producerId = $fixture.Args.ProducerId
+                producerRevision = $fixture.Args.ProducerRevision
+                functionAppName = 'fixture-function'
+                maxAgeMinutes = 30
+            }
+            @{
+                Fixture = $fixture
+                Arguments = @{
+                    PackageRoot = $packageRoot
+                    FunctionAppName = 'fixture-function'
+                    ApprovalPath = $approvalPath
+                    ExpectedApprovalSha256 = (Get-FileHash $approvalPath).Hash.ToLowerInvariant()
+                    InputRoot = $fixture.Args.InputRoot
+                }
+            }
+        }
+    }
+
+    It 'copies only checked bytes and requires the exact validation request and host' {
+        $f = New-FunctionApprovalFixture
+        $parameters = $f.Arguments
+        Add-FunctionDriftPackage @parameters
+        $packaged = Join-Path $parameters.PackageRoot 'ApprovedDrift'
+        (Get-FileHash (Join-Path $packaged 'approval.json')).Hash.ToLowerInvariant() | Should -BeExactly $parameters.ExpectedApprovalSha256
+        $expected = Get-ChildItem -LiteralPath $parameters.InputRoot -File | Sort-Object Name | Get-FileHash | Select-Object -ExpandProperty Hash
+        $actual = Get-ChildItem -LiteralPath (Join-Path $packaged 'inputs') -File | Sort-Object Name | Get-FileHash | Select-Object -ExpandProperty Hash
+        $actual | Should -BeExactly $expected
+
+        Get-FunctionDriftRequest -PackageRoot $parameters.PackageRoot | Should -BeNullOrEmpty
+        $request = @{
+            PackageRoot = $parameters.PackageRoot
+            ValidationId = $f.Fixture.Args.RunId
+            FunctionAppName = $parameters.FunctionAppName
+            EnvironmentName = $f.Fixture.Args.Environment
+        }
+        (Get-FunctionDriftRequest @request).Parameters.RunId | Should -BeExactly $request.ValidationId
+        $request.FunctionAppName = 'foreign-function'
+        { Get-FunctionDriftRequest @request } | Should -Throw '*drift.functionTargetMismatch*'
+        $request.FunctionAppName = $parameters.FunctionAppName
+        $request.EnvironmentName = 'foreign-environment'
+        { Get-FunctionDriftRequest @request } | Should -Throw '*drift.functionTargetMismatch*'
+        $request.EnvironmentName = $f.Fixture.Args.Environment
+        $request.ValidationId = '00000000-0000-0000-0000-000000000099'
+        { Get-FunctionDriftRequest @request } | Should -Throw '*drift.validationRequestMismatch*'
+    }
+
+    It 'publishes no package when the independent approval or selected current manifest changes' {
+        $f = New-FunctionApprovalFixture
+        $parameters = $f.Arguments
+        $original = $parameters.ExpectedApprovalSha256
+        $parameters.ExpectedApprovalSha256 = 'a' * 64
+        { Add-FunctionDriftPackage @parameters } | Should -Throw '*drift.approvalHashMismatch*'
+        $parameters.ExpectedApprovalSha256 = $original
+        $f.Fixture.Current.capturedAt = [datetimeoffset]::UtcNow.AddSeconds(-5).ToString('yyyy-MM-ddTHH:mm:ssZ')
+        Update-Fixture $f.Fixture
+        { Add-FunctionDriftPackage @parameters } | Should -Throw '*drift.currentApprovalMismatch*'
+        Test-Path -LiteralPath (Join-Path $parameters.PackageRoot 'ApprovedDrift') | Should -BeFalse
+    }
+}

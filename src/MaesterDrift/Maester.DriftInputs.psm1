@@ -134,19 +134,71 @@ function Assert-DriftSchema {
     if ($Schema.Contains('enum') -and ($Schema.enum -isnot [array] -or $Schema.enum.Count -lt 1 -or $Schema.enum.Count -gt 64)) { throw 'drift.schemaEnum' }
 }
 
+function Read-FunctionDriftApproval {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$ExpectedSha256
+    )
+    try {
+        $total = 0L
+        $record = Read-DriftJson $Path ([ref]$total)
+        if ($record.Length -gt 8192) { throw 'drift.approvalSize' }
+        if ($PSBoundParameters.ContainsKey('ExpectedSha256')) {
+            Assert-DriftDigest $ExpectedSha256
+            if ($record.Hash -cne $ExpectedSha256) { throw 'drift.approvalHashMismatch' }
+        }
+        $approval = $record.Value
+        $fields = @('schemaVersion','tenantId','environment','runId','baselineManifestSha256','currentManifestSha256','producerId','producerRevision','functionAppName','maxAgeMinutes')
+        Assert-DriftShape $approval $fields
+        Assert-DriftTextFields $approval $fields[0..8]
+        if ($approval.schemaVersion -cne '1.0') { throw 'drift.approvalVersion' }
+        Assert-DriftGuid $approval.tenantId
+        Assert-DriftGuid $approval.runId
+        Assert-DriftLabel $approval.environment
+        Assert-DriftLabel $approval.producerId
+        if ($approval.functionAppName -cnotmatch '^[a-z0-9][a-z0-9-]{0,58}[a-z0-9]\z') { throw 'drift.functionAppName' }
+        Assert-DriftDigest $approval.baselineManifestSha256
+        Assert-DriftDigest $approval.currentManifestSha256
+        if ($approval.producerRevision -cnotmatch '^[0-9a-f]{40}\z') { throw 'drift.producerRevision' }
+        if ($approval.maxAgeMinutes -isnot [long] -or $approval.maxAgeMinutes -lt 1 -or $approval.maxAgeMinutes -gt 60) { throw 'drift.approvalAge' }
+        $record
+    }
+    catch {
+        $code = if ($_.Exception.Message -cmatch '^drift\.[A-Za-z]+\z') { $_.Exception.Message } else { 'drift.approvalInvalid' }
+        throw [InvalidOperationException]::new($code)
+    }
+}
+
+function Get-FunctionDriftInputParameters {
+    param($Approval)
+    @{
+        ExpectedBaselineManifestSha256 = $Approval.baselineManifestSha256
+        ExpectedCurrentManifestSha256 = $Approval.currentManifestSha256
+        TenantId = $Approval.tenantId
+        Environment = $Approval.environment
+        RunId = $Approval.runId
+        ProducerId = $Approval.producerId
+        ProducerRevision = $Approval.producerRevision
+        MaxAgeMinutes = $Approval.maxAgeMinutes
+    }
+}
+
 function Initialize-MaesterDriftInput {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$InputRoot,
         [Parameter(Mandatory)][string]$StagingParent,
         [Parameter(Mandatory)][string]$ExpectedBaselineManifestSha256,
+        [string]$ExpectedCurrentManifestSha256,
         [Parameter(Mandatory)][string]$TenantId,
         [Parameter(Mandatory)][string]$Environment,
         [Parameter(Mandatory)][string]$RunId,
         [Parameter(Mandatory)][string]$ProducerId,
         [Parameter(Mandatory)][string]$ProducerRevision,
         [ValidateRange(1,60)][int]$MaxAgeMinutes = 30,
-        [datetimeoffset]$Now = [datetimeoffset]::UtcNow
+        [datetimeoffset]$Now = [datetimeoffset]::UtcNow,
+        [switch]$RetainValidatedPackageInputs
     )
     $ErrorActionPreference = 'Stop'
     $stage = $null
@@ -170,6 +222,10 @@ function Initialize-MaesterDriftInput {
         $baseline = Read-DriftJson (Join-Path $root 'baseline-manifest.json') ([ref]$total)
         if ($baseline.Hash -cne $ExpectedBaselineManifestSha256) { throw 'drift.baselineApprovalMismatch' }
         $current = Read-DriftJson (Join-Path $root 'current-manifest.json') ([ref]$total)
+        if ($PSBoundParameters.ContainsKey('ExpectedCurrentManifestSha256')) {
+            Assert-DriftDigest $ExpectedCurrentManifestSha256
+            if ($current.Hash -cne $ExpectedCurrentManifestSha256) { throw 'drift.currentApprovalMismatch' }
+        }
         $b = $baseline.Value; $c = $current.Value
         Assert-DriftShape $b @('schemaVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision','cases')
         Assert-DriftShape $c @('schemaVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt','cases')
@@ -240,7 +296,19 @@ function Initialize-MaesterDriftInput {
             [IO.File]::WriteAllBytes((Join-Path $folder 'current.json'), $case.Current)
             [IO.File]::WriteAllText((Join-Path $folder 'settings.json'), (@{ ExcludeProperties=$case.Exclusions } | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
         }
-        [pscustomobject]@{ StageRoot=$stage; CaseCount=$prepared.Count; CaseIds=@($prepared.Id); BaselineManifestSha256=$baseline.Hash; CurrentManifestSha256=$current.Hash; RunId=$RunId }
+        $packageInputs = $null
+        if ($RetainValidatedPackageInputs) {
+            # Preserve the exact bytes already checked. Never reopen original input files.
+            $packageInputs = Join-Path $stage 'package-inputs'
+            $null = [IO.Directory]::CreateDirectory($packageInputs)
+            [IO.File]::WriteAllBytes((Join-Path $packageInputs 'baseline-manifest.json'), $baseline.Bytes)
+            [IO.File]::WriteAllBytes((Join-Path $packageInputs 'current-manifest.json'), $current.Bytes)
+            foreach ($case in $prepared) {
+                [IO.File]::WriteAllBytes((Join-Path $packageInputs ($case.Id + '.baseline.json')), $case.Baseline)
+                [IO.File]::WriteAllBytes((Join-Path $packageInputs ($case.Id + '.current.json')), $case.Current)
+            }
+        }
+        [pscustomobject]@{ StageRoot=$stage; CaseCount=$prepared.Count; CaseIds=@($prepared.Id); BaselineManifestSha256=$baseline.Hash; CurrentManifestSha256=$current.Hash; RunId=$RunId; PackageInputs=$packageInputs }
     }
     catch {
         $code = if ($_.Exception.Message -cmatch '^drift\.[A-Za-z]+\z') { $_.Exception.Message } else { 'drift.inputsInvalid' }
@@ -261,4 +329,4 @@ function Initialize-MaesterDriftInput {
     }
 }
 
-Export-ModuleMember -Function Initialize-MaesterDriftInput
+Export-ModuleMember -Function Initialize-MaesterDriftInput, Read-FunctionDriftApproval, Get-FunctionDriftInputParameters

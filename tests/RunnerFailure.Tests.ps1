@@ -9,7 +9,7 @@ Describe 'Maester runner result boundary' {
     $runnerPath = Join-Path $repoRoot 'src/MaesterTimerTrigger/run.ps1'
     $source = Get-Content -LiteralPath $runnerPath -Raw
     $start = $source.IndexOf('Write-Step "Running Invoke-Maester')
-    $end = $source.IndexOf('# Publish to web app', $start)
+    $end = $source.IndexOf('if ($approvedDriftRun) {', $source.IndexOf('# Publish to web app', $start))
     if ($start -lt 0 -or $end -le $start) { throw 'Could not isolate the production Maester run and report block.' }
     $runBlock = $source.Substring($start, $end - $start)
     $harness = @'
@@ -19,8 +19,31 @@ $tempRoot = $env:RUNNER_TEST_TEMP_ROOT
 $StorageAccountName = $env:RUNNER_TEST_STORAGE
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
+$WebAppName = ''
+$WebAppResourceGroupName = ''
+$driftRequest = $null
+$previous = 'fixture-original-drift'
+$env:MAESTER_FOLDER_DRIFT = $previous
+if ($env:RUNNER_TEST_MODE -eq 'approved-drift') {
+  $driftRequest = $true
+  $ValidationId = '00000000-0000-0000-0000-000000000002'
+  $approvedDriftReceipt = @{ StageRoot = (Join-Path $tempRoot 'stage') }
+  $approvedDriftRun = @{ Root = $tempRoot; OutputParent = $tempRoot }
+  $testsPath = $tempRoot
+  $WebAppName = 'fixture-never-publish'
+  $WebAppResourceGroupName = 'fixture-never-publish'
+}
 function Write-Step { param([string] $Message) }
+function Invoke-MaesterApprovedDrift {
+  param($Receipt,$RunRoot,$OutputParent,$TestsPath,$SuitePath,$MaesterInvokeParameters)
+  if ($env:MAESTER_FOLDER_DRIFT -cne $Receipt.StageRoot) { throw 'Unbound fixture stage.' }
+  $path = Join-Path $OutputParent 'approved-drift.html'
+  Set-Content -LiteralPath $path -Value '<html>fixture drift report</html>'
+  @{ OutputHtmlPath = $path }
+}
+function Publish-WebAppContent { throw 'Unapproved Web App publication.' }
 function Invoke-Maester {
+  if ($null -ne [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')) { throw 'Ambient drift value leaked to ordinary invocation.' }
   if ($env:RUNNER_TEST_MODE -eq 'throw') { throw 'simulated execution failure' }
   if ($env:RUNNER_TEST_MODE -eq 'result') {
     Set-Content -LiteralPath (Join-Path $tempRoot 'report.html') -Value '<html>security finding</html>'
@@ -29,13 +52,23 @@ function Invoke-Maester {
 function Get-PlainToken { 'test-token' }
 function Compress-GzipFile { param($InputPath, $OutputPath) }
 function Set-BlobContent {
-  param($AccountName, $Container, $BlobName, $SourcePath, $StorageToken, $ContentType, $AccessTier, $ContentEncoding)
+  param($AccountName, $Container, $BlobName, $SourcePath, $StorageToken, $ContentType, $AccessTier, $ContentEncoding, [switch]$CreateOnly)
+  if ($env:RUNNER_TEST_MODE -eq 'approved-drift') {
+    if ($Container -ne 'archive' -or $BlobName -ne "maester-approved-drift-$ValidationId.html.gz" -or -not $CreateOnly) {
+      throw 'Unexpected approved drift publication route.'
+    }
+    if ($env:RUNNER_TEST_FAIL_UPLOAD -eq '1') { throw 'simulated archive failure' }
+    Set-Content -LiteralPath (Join-Path $tempRoot 'archive-succeeded') -Value 'yes'
+  }
   if ($BlobName -eq 'latest.html') {
     Set-Content -LiteralPath (Join-Path $tempRoot 'latest-attempted') -Value 'yes'
     if ($env:RUNNER_TEST_FAIL_UPLOAD -eq '1') { throw 'simulated upload failure' }
   }
 }
-'@ + "`n" + $runBlock + "`nWrite-Output 'RUNNER_SUCCESS'`n"
+'@ + "`n" + $runBlock + "`n" + @'
+if ($env:MAESTER_FOLDER_DRIFT -cne $previous) { throw 'The process drift value was not restored.' }
+Write-Output 'RUNNER_SUCCESS'
+'@
     $harnessPath = Join-Path $TestDrive 'runner-harness.ps1'
     Set-Content -LiteralPath $harnessPath -Value $harness
   }
@@ -87,4 +120,30 @@ function Set-BlobContent {
     (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'latest-attempted')) | Should -BeTrue
     @($output) -join "`n" | Should -Not -Match 'RUNNER_SUCCESS'
   }
+  It 'writes an approved drift report only to a new run-specific archive blob' {
+    $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive 'approved-drift'
+    $env:RUNNER_TEST_MODE = 'approved-drift'
+    $env:RUNNER_TEST_STORAGE = 'fixture-storage'
+    $env:RUNNER_TEST_FAIL_UPLOAD = '0'
+    New-Item -ItemType Directory -Path $env:RUNNER_TEST_TEMP_ROOT | Out-Null
+    $output = & pwsh -NoProfile -File $harnessPath 2>&1
+    $LASTEXITCODE | Should -Be 0
+    @($output) -join "`n" | Should -Match 'RUNNER_SUCCESS'
+    Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'archive-succeeded') | Should -BeTrue
+    Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'latest-attempted') | Should -BeFalse
+  }
+
+  It 'fails an approved drift run when its private archive write fails' {
+    $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive 'approved-drift-failed-archive'
+    $env:RUNNER_TEST_MODE = 'approved-drift'
+    $env:RUNNER_TEST_STORAGE = 'fixture-storage'
+    $env:RUNNER_TEST_FAIL_UPLOAD = '1'
+    New-Item -ItemType Directory -Path $env:RUNNER_TEST_TEMP_ROOT | Out-Null
+    $output = & pwsh -NoProfile -File $harnessPath 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output) -join "`n" | Should -Match 'drift.archivePublicationFailed'
+    @($output) -join "`n" | Should -Not -Match 'RUNNER_SUCCESS'
+    Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'latest-attempted') | Should -BeFalse
+  }
+
 }

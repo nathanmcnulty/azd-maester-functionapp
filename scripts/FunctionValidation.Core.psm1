@@ -3,7 +3,8 @@ Set-StrictMode -Version Latest
 function Assert-MaesterValidationReceipt {
   param(
     [Parameter(Mandatory)]$Receipt,
-    [Parameter(Mandatory)][guid]$ValidationId
+    [Parameter(Mandatory)][guid]$ValidationId,
+    [switch]$RequireApprovedDrift
   )
   $expected = $ValidationId.ToString('D')
   $actual = [guid]::Empty
@@ -15,6 +16,11 @@ function Assert-MaesterValidationReceipt {
   }
   if ($Receipt.status -eq 'Failed') { throw "Validation invocation '$expected' failed." }
   if ($Receipt.status -ne 'Succeeded') { throw "Validation receipt for '$expected' has unknown status '$($Receipt.status)'." }
+  if ($RequireApprovedDrift -and (
+    -not $Receipt.PSObject.Properties['assessmentMode'] -or $Receipt.assessmentMode -cne 'ApprovedDrift'
+  )) {
+    throw "Validation receipt for '$expected' does not establish approved drift completion."
+  }
   return $true
 }
 
