@@ -308,7 +308,7 @@ function Initialize-MaesterDriftInput {
                 [IO.File]::WriteAllBytes((Join-Path $packageInputs ($case.Id + '.current.json')), $case.Current)
             }
         }
-        [pscustomobject]@{ StageRoot=$stage; CaseCount=$prepared.Count; CaseIds=@($prepared.Id); BaselineManifestSha256=$baseline.Hash; CurrentManifestSha256=$current.Hash; RunId=$RunId; PackageInputs=$packageInputs }
+        [pscustomobject]@{ StageRoot=$stage; CaseCount=$prepared.Count; CaseIds=@($prepared.Id); BaselineManifestSha256=$baseline.Hash; CurrentManifestSha256=$current.Hash; RunId=$RunId; ExpiresAt=$captured.AddMinutes($MaxAgeMinutes); PackageInputs=$packageInputs }
     }
     catch {
         $code = if ($_.Exception.Message -cmatch '^drift\.[A-Za-z]+\z') { $_.Exception.Message } else { 'drift.inputsInvalid' }

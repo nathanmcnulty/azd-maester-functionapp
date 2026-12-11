@@ -1,6 +1,6 @@
 Describe 'Maester runner result boundary' {
   AfterAll {
-    foreach ($name in 'RUNNER_TEST_TEMP_ROOT', 'RUNNER_TEST_MODE', 'RUNNER_TEST_STORAGE', 'RUNNER_TEST_FAIL_UPLOAD') {
+    foreach ($name in 'RUNNER_TEST_TEMP_ROOT', 'RUNNER_TEST_MODE', 'RUNNER_TEST_STORAGE', 'RUNNER_TEST_FAIL_UPLOAD', 'RUNNER_TEST_EXPIRED') {
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
@@ -27,7 +27,8 @@ $env:MAESTER_FOLDER_DRIFT = $previous
 if ($env:RUNNER_TEST_MODE -eq 'approved-drift') {
   $driftRequest = $true
   $ValidationId = '00000000-0000-0000-0000-000000000002'
-  $approvedDriftReceipt = @{ StageRoot = (Join-Path $tempRoot 'stage') }
+  $expiry = if ($env:RUNNER_TEST_EXPIRED -eq '1') { [datetimeoffset]::UtcNow.AddMinutes(-1) } else { [datetimeoffset]::UtcNow.AddMinutes(1) }
+  $approvedDriftReceipt = @{ StageRoot = (Join-Path $tempRoot 'stage'); ExpiresAt = $expiry }
   $approvedDriftRun = @{ Root = $tempRoot; OutputParent = $tempRoot }
   $testsPath = $tempRoot
   $WebAppName = 'fixture-never-publish'
@@ -185,6 +186,22 @@ function Invoke-RestMethod {
     @($output) -join "`n" | Should -Match 'RUNNER_SUCCESS'
     Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'archive-succeeded') | Should -BeTrue
     Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'latest-attempted') | Should -BeFalse
+  }
+
+  It 'rejects expired staged input after taking the process lock and before invocation' {
+    $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive 'approved-drift-expired'
+    $env:RUNNER_TEST_MODE = 'approved-drift'
+    $env:RUNNER_TEST_STORAGE = 'fixture-storage'
+    $env:RUNNER_TEST_EXPIRED = '1'
+    New-Item -ItemType Directory -Path $env:RUNNER_TEST_TEMP_ROOT | Out-Null
+    try {
+      $output = & pwsh -NoProfile -File $harnessPath 2>&1
+      $LASTEXITCODE | Should -Be 1
+      @($output) -join "`n" | Should -Match 'drift.inputFreshness'
+      Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'approved-drift.html') | Should -BeFalse
+      Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'archive-succeeded') | Should -BeFalse
+    }
+    finally { $env:RUNNER_TEST_EXPIRED = $null }
   }
 
   It 'fails an approved drift run when its private archive write fails' {

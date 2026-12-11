@@ -504,6 +504,7 @@ try {
   $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
   $previousDriftRootCaptured = $true
   if ($driftRequest) {
+    if ($approvedDriftReceipt.ExpiresAt -lt [datetimeoffset]::UtcNow) { throw 'drift.inputFreshness' }
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $approvedDriftReceipt.StageRoot, 'Process')
     $ErrorActionPreference = 'Stop'
     $driftResult = Invoke-MaesterApprovedDrift -Receipt $approvedDriftReceipt -RunRoot $approvedDriftRun.Root `
@@ -517,7 +518,10 @@ try {
   }
 }
 catch {
-  if ($driftRequest) { throw 'drift.runFailed' }
+  if ($driftRequest) {
+    if ($_.Exception.Message -ceq 'drift.inputFreshness') { throw }
+    throw 'drift.runFailed'
+  }
   throw "Invoke-Maester failed: $($_.Exception.Message)"
 }
 finally {
