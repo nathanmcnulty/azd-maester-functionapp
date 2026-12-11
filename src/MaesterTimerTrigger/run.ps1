@@ -2,7 +2,7 @@
 # Timer-triggered Azure Function that runs Maester assessments.
 # Reads configuration from Function App application settings (environment variables).
 
-param($Timer, $TriggerMetadata, [string]$ValidationId)
+param($Timer, $TriggerMetadata, [string]$ValidationId, [switch]$ApprovedDrift)
 
 $ErrorActionPreference = 'Continue'
 $ConfirmPreference = 'None'
@@ -73,6 +73,18 @@ function Set-BlobContent {
   }
 
   Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -InFile $SourcePath -ContentType $ContentType -ErrorAction Stop | Out-Null
+}
+
+function Reserve-ApprovedDriftRun {
+  $claimPath = [IO.Path]::GetTempFileName()
+  try {
+    @{ validationId = $ValidationId; invocationId = $validationInvocationId } |
+      ConvertTo-Json -Compress | Set-Content -LiteralPath $claimPath -Encoding utf8 -ErrorAction Stop
+    $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
+    Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName "approved-drift-$ValidationId.claim.json" `
+      -SourcePath $claimPath -StorageToken $token -ContentType 'application/json' -AccessTier 'Hot' -CreateOnly
+  }
+  finally { Remove-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue }
 }
 
 function Write-ValidationReceipt {
@@ -165,6 +177,7 @@ function Import-LockedModule {
 Write-Step "Starting Maester function trigger"
 
 $validationInvocationId = $null
+if ($ApprovedDrift -and -not $ValidationId) { throw 'drift.explicitValidationRequired' }
 if ($ValidationId) {
   $requestGuid = [guid]::Empty
   $invocationGuid = [guid]::Empty
@@ -183,14 +196,19 @@ if ($Timer.IsPastDue) {
 
 $driftRequest = $null
 $approvedDriftRun = $null
+$ownsApprovedDriftRun = $false
 try {
 $functionPackageRoot = Split-Path $PSScriptRoot -Parent
-if ($ValidationId -and (Test-Path -LiteralPath (Join-Path $functionPackageRoot 'ApprovedDrift'))) {
+if ($ApprovedDrift) {
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.FunctionDrift.psm1') -Force -ErrorAction Stop
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.DriftInputs.psm1') -Force -ErrorAction Stop
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.DriftRun.psm1') -Force -ErrorAction Stop
   $driftRequest = Get-FunctionDriftRequest -PackageRoot $functionPackageRoot -ValidationId $ValidationId `
     -FunctionAppName $env:WEBSITE_SITE_NAME -EnvironmentName $env:MAESTER_ENVIRONMENT_NAME
+  if (-not $driftRequest) { throw 'drift.approvedPackageMissing' }
+}
+elseif ($ValidationId -and (Test-Path -LiteralPath (Join-Path $functionPackageRoot 'ApprovedDrift'))) {
+  throw 'drift.explicitValidationRequired'
 }
 
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
@@ -228,8 +246,11 @@ Write-Step 'Core modules imported'
 Disable-AzContextAutosave -Scope Process -ErrorAction SilentlyContinue | Out-Null
 
 # Connect with managed identity (profile.ps1 may already have done this)
-$azCtx = Get-AzContext -ErrorAction SilentlyContinue
-if (-not $azCtx) {
+$azCtx = if (-not $driftRequest) { Get-AzContext -ErrorAction SilentlyContinue }
+if ($driftRequest) {
+  Connect-AzAccount -Identity -Tenant $driftRequest.TenantId -Scope Process -ErrorAction Stop | Out-Null
+}
+elseif (-not $azCtx) {
   Write-Step 'No Az context found. Connecting with managed identity...'
   Connect-AzAccount -Identity -ErrorAction Stop | Out-Null
 }
@@ -238,10 +259,20 @@ else {
 }
 
 Write-Step 'Connecting to Microsoft Graph with managed identity'
-Connect-MgGraph -Identity -NoWelcome -ErrorAction Stop | Out-Null
+Connect-MgGraph -Identity -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
 Write-Step 'Microsoft Graph connection established'
 if ($driftRequest) {
+  $armContext = Get-AzContext -ErrorAction Stop
+  $graphContext = Get-MgContext -ErrorAction Stop
+  if ($armContext.Account.Type -cne 'ManagedService' -or $graphContext.TokenCredentialType -cne 'ManagedIdentity' -or
+      $graphContext.AuthType -cne 'ManagedIdentity') {
+    throw 'drift.managedIdentityRequired'
+  }
   Assert-MaesterDriftTenantContext -ExpectedTenantId $driftRequest.TenantId
+  if (-not $StorageAccountName) { throw 'drift.archiveStorageMissing' }
+  try { Reserve-ApprovedDriftRun }
+  catch { throw 'drift.runClaimUnavailable' }
+  $ownsApprovedDriftRun = $true
 }
 
 $tenantId = $null
@@ -462,9 +493,16 @@ elseif (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
 }
 
 Write-Step "Running Invoke-Maester from test path '$testsPath'"
-$previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+# The locked suite reads a process-wide variable. Serialize both modes across
+# PowerShell runspaces in this worker before reading or setting that variable.
+$assessmentLock = [AppDomain]::CurrentDomain
+$assessmentLockHeld = $false
+$previousDriftRootCaptured = $false
 $previousErrorActionPreference = $ErrorActionPreference
 try {
+  [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+  $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+  $previousDriftRootCaptured = $true
   if ($driftRequest) {
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $approvedDriftReceipt.StageRoot, 'Process')
     $ErrorActionPreference = 'Stop'
@@ -483,9 +521,16 @@ catch {
   throw "Invoke-Maester failed: $($_.Exception.Message)"
 }
 finally {
-  $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
-  [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoreDriftRoot, 'Process')
-  $ErrorActionPreference = $previousErrorActionPreference
+  try {
+    if ($previousDriftRootCaptured) {
+      $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoreDriftRoot, 'Process')
+    }
+  }
+  finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+  }
 }
 Write-Step 'Invoke-Maester execution completed'
 
@@ -569,7 +614,7 @@ Write-ValidationReceipt -Status 'Succeeded'
 }
 catch {
   $runError = $_
-  if ($ValidationId) {
+  if ($ValidationId -and ($ownsApprovedDriftRun -or (-not $ApprovedDrift -and $runError.Exception.Message -cne 'drift.explicitValidationRequired'))) {
     try { Write-ValidationReceipt -Status 'Failed' }
     catch { Write-Warning "Could not write failed validation receipt: $($_.Exception.Message)" }
   }

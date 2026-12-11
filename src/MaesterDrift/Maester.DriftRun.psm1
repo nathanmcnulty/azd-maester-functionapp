@@ -180,6 +180,11 @@ function Assert-MaesterDriftResults {
         $isDriftId = $test.Id.StartsWith('MT1060.', [StringComparison]::Ordinal)
         if ($isDriftId -or $isSuitePath) {
             if (-not $isSuitePath -or -not $isDriftId -or -not $expected.Contains($test.Id) -or -not $seen.Add($test.Id)) { throw (New-DriftSafeError 'drift.resultAccounting') }
+            if ($test.Id.EndsWith('.4', [StringComparison]::Ordinal) -and $test.Result -ceq 'Failed' -and
+                $test.PSObject.Properties['ResultDetail'] -and
+                [string]$test.ResultDetail.TestResult -cmatch '(?m)^\|\s*`+\s*\|\s*ComparisonError\s*\|') {
+                throw (New-DriftSafeError 'drift.comparisonError')
+            }
             $suiteTests += $test
             $allowed = if ($test.Id -match '\.[34]\z') { @('Passed','Failed') } else { @('Passed') }
             if ($test.Result -isnot [string] -or -not (@($allowed | Where-Object { [string]::Equals($_, $test.Result, [StringComparison]::Ordinal) }).Count -eq 1)) { throw (New-DriftSafeError 'drift.resultAccounting') }

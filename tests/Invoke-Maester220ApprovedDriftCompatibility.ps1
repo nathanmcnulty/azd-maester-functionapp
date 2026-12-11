@@ -74,6 +74,10 @@ try {
     if ($package.Path -cne $zipPath -or $package.Sha256 -cne (Get-FileHash -LiteralPath $zipPath).Hash.ToLowerInvariant()) {
         throw 'Offline Function package receipt does not match the ZIP.'
     }
+    if (-not $IsWindows -and [IO.File]::GetUnixFileMode($zipPath) -ne
+        ([IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite)) {
+        throw 'Approved ZIP is not owner-private.'
+    }
     $packageRoot = Join-Path $temp 'package'
     [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $packageRoot)
     foreach ($file in Get-ChildItem -LiteralPath $inputs -File) {
@@ -114,9 +118,56 @@ try {
         }
         if (Test-Path $approvedDriftRun.Root) { throw 'Owned run root was not removed.' }
     }
+    # MT1060 records this upstream exception as a failed assertion, not an
+    # execution error. A complete set of result IDs is insufficient in this case.
+    $faultInputs = Join-Path $temp 'fault-inputs'
+    $null = New-Item -ItemType Directory -Path $faultInputs
+    $faultSchema = @{
+        type='object'; properties=@{
+            x=@{type='object'; properties=@{a=@{type='integer'}}; additionalProperties=$false}
+        }; required=@('x'); additionalProperties=$false
+    }
+    $faultBaseline = Join-Path $faultInputs 'nested.baseline.json'
+    $faultCurrent = Join-Path $faultInputs 'nested.current.json'
+    Write-FixtureJson $faultBaseline @{x=@{a=1}}
+    Write-FixtureJson $faultCurrent @{x=@{}}
+    $baseline.cases = @(@{
+        id='nested'; sha256=(Get-FileHash $faultBaseline).Hash.ToLowerInvariant()
+        length=(Get-Item $faultBaseline).Length; schemaRevision='fixture.v1'; schema=$faultSchema; excludeProperties=@()
+    })
+    $faultManifest = Join-Path $faultInputs 'baseline-manifest.json'
+    Write-FixtureJson $faultManifest $baseline
+    $faultBaselineHash = (Get-FileHash $faultManifest).Hash.ToLowerInvariant()
+    $current.baselineManifestSha256 = $faultBaselineHash
+    $current.cases = @(@{id='nested';sha256=(Get-FileHash $faultCurrent).Hash.ToLowerInvariant();length=(Get-Item $faultCurrent).Length})
+    Write-FixtureJson (Join-Path $faultInputs 'current-manifest.json') $current
+    $approvedDriftRun = New-MaesterDriftRunRoot
+    try {
+        $approvedDriftReceipt = Initialize-MaesterDriftInput -InputRoot $faultInputs -StagingParent $approvedDriftRun.StagingParent `
+            -ExpectedBaselineManifestSha256 $faultBaselineHash -TenantId $tenant -Environment fixture -RunId $runId `
+            -ProducerId offline-fixture -ProducerRevision ('a'*40)
+        $tempRoot = $approvedDriftRun.OutputParent
+        . $configBlock
+        [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $approvedDriftReceipt.StageRoot, 'Process')
+        $comparisonRejected = $false
+        try {
+            $null = Invoke-MaesterApprovedDrift -Receipt $approvedDriftReceipt -RunRoot $approvedDriftRun.Root `
+                -OutputParent $approvedDriftRun.OutputParent -TestsPath $testsPath -SuitePath $suite `
+                -MaesterInvokeParameters $maesterInvokeParameters
+        }
+        catch {
+            $comparisonRejected = $_.Exception.Data['InvocationException'].Message -ceq 'drift.comparisonError'
+        }
+        if (-not $comparisonRejected -or (Test-Path -LiteralPath $approvedDriftReceipt.StageRoot)) {
+            throw 'The actual locked suite comparator exception did not block the report or clean the stage.'
+        }
+    }
+    finally {
+        Remove-DriftOwnedDirectory -Path $approvedDriftRun.Root -Parent $approvedDriftRun.Parent -LeafPattern ('^'+[regex]::Escape($approvedDriftRun.Leaf)+'\z')
+    }
     if ((@(Get-ChildItem $inputs -File | Sort-Object Name | Get-FileHash | Select-Object Hash | ConvertTo-Json -Compress) -join '') -cne ($originalHashes -join '')) { throw 'Original input bytes changed.' }
     if ($global:Maester220DriftTransportAttempts -ne 0) { throw 'Network/authentication boundary was reached.' }
-    [ordered]@{Kind='OfflineFunctionMaester220ApprovedDriftCompatibility';ModuleVersion='2.2.0';SuiteSha256=(Get-FileHash $suite).Hash.ToLowerInvariant();ZipSha256=(Get-FileHash -LiteralPath $zipPath).Hash.ToLowerInvariant();TransportAttempts=0;OriginalInputsPreserved=$true;Checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5
+    [ordered]@{Kind='OfflineFunctionMaester220ApprovedDriftCompatibility';ModuleVersion='2.2.0';SuiteSha256=(Get-FileHash $suite).Hash.ToLowerInvariant();ZipSha256=(Get-FileHash -LiteralPath $zipPath).Hash.ToLowerInvariant();TransportAttempts=0;LockedComparatorErrorRejected=$true;OriginalInputsPreserved=$true;Checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5
 } finally {
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $(if ($null -eq $oldAmbient) { [Management.Automation.Language.NullString]::Value } else { $oldAmbient }), 'Process')
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

@@ -120,6 +120,60 @@ Write-Output 'RUNNER_SUCCESS'
     (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'latest-attempted')) | Should -BeTrue
     @($output) -join "`n" | Should -Not -Match 'RUNNER_SUCCESS'
   }
+  It 'admits exactly one worker for simultaneous deliveries of an approved request' {
+    $ast = [Management.Automation.Language.Parser]::ParseFile($runnerPath, [ref]$null, [ref]$null)
+    $claimFunctions = $ast.FindAll({
+      param($node)
+      $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -in 'Set-BlobContent', 'Reserve-ApprovedDriftRun'
+    }, $false).Extent.Text -join "`n"
+    $script = @'
+param($path, $caller)
+$ErrorActionPreference = 'Stop'
+$StorageAccountName = 'fixture-storage'
+$ValidationId = '00000000-0000-0000-0000-000000000002'
+$validationInvocationId = $caller
+function Get-PlainToken { 'synthetic-token' }
+function Invoke-RestMethod {
+  param($Method, $Uri, $Headers, $InFile, $ContentType)
+  if ($Method -ne 'Put' -or $Headers['If-None-Match'] -ne '*' -or
+      -not $Uri.EndsWith("/validation/approved-drift-$ValidationId.claim.json")) {
+    throw 'Claim must use a create-only write to the exact validation path.'
+  }
+  $output = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+  try {
+    $inputStream = [IO.File]::OpenRead($InFile)
+    try { $inputStream.CopyTo($output) } finally { $inputStream.Dispose() }
+  } finally { $output.Dispose() }
+}
+'@ + "`n" + $claimFunctions + "`nReserve-ApprovedDriftRun; 'owner'"
+    $claimPath = Join-Path $TestDrive 'claim.json'
+    $callers = @([guid]::NewGuid().ToString('D'), [guid]::NewGuid().ToString('D'))
+    $workers = @()
+    try {
+      foreach ($caller in $callers) {
+        $worker = [PowerShell]::Create()
+        $null = $worker.AddScript($script).AddArgument($claimPath).AddArgument($caller)
+        $workers += @{ Worker = $worker; Run = $worker.BeginInvoke(); Caller = $caller }
+      }
+      $winners = @()
+      foreach ($entry in $workers) {
+        try {
+          $result = $entry.Worker.EndInvoke($entry.Run)
+          if ($result -contains 'owner') { $winners += $entry.Caller }
+        }
+        catch {
+          $_.Exception.ToString() | Should -Match 'already exists|File exists'
+        }
+      }
+      $winners.Count | Should -Be 1
+      (Get-Content -LiteralPath $claimPath -Raw | ConvertFrom-Json).invocationId | Should -Be $winners[0]
+    }
+    finally {
+      foreach ($entry in $workers) { $entry.Worker.Dispose() }
+    }
+  }
+
   It 'writes an approved drift report only to a new run-specific archive blob' {
     $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive 'approved-drift'
     $env:RUNNER_TEST_MODE = 'approved-drift'

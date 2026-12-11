@@ -77,13 +77,20 @@ catch {
 }
 
 $triggerUrl = "https://$FunctionAppName.azurewebsites.net/admin/functions/MaesterValidationTrigger"
-$body = @{ input = $validationId.ToString('D') } | ConvertTo-Json -Compress
+$requestInput = if ($approvedDrift) { "approved-drift:$($validationId.ToString('D'))" } else { $validationId.ToString('D') }
+$body = @{ input = $requestInput } | ConvertTo-Json -Compress
 $triggerDeadline = (Get-Date).AddMinutes(10)
 $accepted = $false
 while ((Get-Date) -lt $triggerDeadline) {
   try {
     if ($approvedDrift) {
-      Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId | Out-Null
+      $subscriptionUri = "https://management.azure.com/subscriptions/${SubscriptionId}?api-version=2022-12-01"
+      $selected = Invoke-RestMethod -Method GET -Uri $subscriptionUri -Headers $armHeaders -ErrorAction Stop
+      if (-not $selected -or -not $selected.PSObject.Properties['subscriptionId'] -or
+          -not $selected.PSObject.Properties['tenantId'] -or -not $selected.PSObject.Properties['state'] -or
+          $selected.subscriptionId -ne $SubscriptionId -or $selected.tenantId -ne $TenantId -or $selected.state -cne 'Enabled') {
+        throw 'The selected ARM subscription must match the approved tenant and be Enabled.'
+      }
     }
     $response = Invoke-WebRequest -Uri $triggerUrl -Method POST -Headers @{
       'x-functions-key' = $masterKey

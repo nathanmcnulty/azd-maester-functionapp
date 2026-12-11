@@ -69,9 +69,19 @@ if ($buildApprovedDrift) {
   }
 }
 
-# Create a unique staging copy without modifying the source tree.
-$stagingPath = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath "func-staging-$([guid]::NewGuid().ToString('N'))"
-$zipPath = $stagingPath + '.zip'
+# Keep approved input copies beneath an owner-protected, exclusive directory.
+$privateBuild = $null
+if ($buildApprovedDrift) {
+  Import-Module (Join-Path $srcPath 'MaesterDrift/Maester.DriftRun.psm1') -Force
+  $privateBuild = New-MaesterDriftRunRoot
+  $stagingPath = Join-Path $privateBuild.StagingParent 'package'
+  $zipPath = Join-Path ([IO.Path]::GetDirectoryName($ApprovedDriftOutputPath)) ('.maester-zip-' + [guid]::NewGuid().ToString('N'))
+}
+else {
+  $stagingPath = Join-Path ([IO.Path]::GetTempPath()) "func-staging-$([guid]::NewGuid().ToString('N'))"
+  $zipPath = $stagingPath + '.zip'
+}
+$ownsZip = $false
 try {
 Copy-Item -Path $srcPath -Destination $stagingPath -Recurse -Force
 
@@ -137,9 +147,32 @@ Write-Host "Creating deployment package from staging directory"
 
 # Use .NET compression to create the zip reliably
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipPath)
+if ($buildApprovedDrift) {
+  if ($IsWindows) {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetOwner($sid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+    $stream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($zipPath), 'CreateNew', 'FullControl', 'None', 4096, 'None', $acl)
+  }
+  else {
+    $options = [IO.FileStreamOptions]::new()
+    $options.Mode = [IO.FileMode]::CreateNew
+    $options.Access = [IO.FileAccess]::Write
+    $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+    $stream = [IO.File]::Open($zipPath, $options)
+  }
+  $ownsZip = $true
+  try { [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $stream) }
+  finally { $stream.Dispose() }
+}
+else {
+  [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipPath)
+  $ownsZip = $true
+}
 
-$zipSizeKB = [math]::Round((Get-Item $zipPath).Length / 1024, 1)
+$zipSizeKB = [math]::Round((Get-Item -LiteralPath $zipPath -Force).Length / 1024, 1)
 Write-Host "Deployment package created: $zipPath ($zipSizeKB KB)"
 
 if ($buildApprovedDrift) {
@@ -192,10 +225,14 @@ Write-Host "Function code deployed successfully to '$FunctionAppName'."
 
 }
 finally {
-  if (Test-Path -LiteralPath $zipPath) {
+  if (($ownsZip -or -not $buildApprovedDrift) -and (Test-Path -LiteralPath $zipPath)) {
     Remove-Item -LiteralPath $zipPath -Force -ErrorAction Stop
   }
-  if (Test-Path -LiteralPath $stagingPath) {
+  if ($privateBuild) {
+    Remove-DriftOwnedDirectory -Path $privateBuild.Root -Parent $privateBuild.Parent `
+      -LeafPattern ('^' + [regex]::Escape($privateBuild.Leaf) + '\z')
+  }
+  elseif (Test-Path -LiteralPath $stagingPath) {
     Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction Stop
   }
 }
