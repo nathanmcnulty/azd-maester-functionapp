@@ -196,7 +196,15 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-Import-LockedModule -Name 'Maester' -Version '2.2.0'
+$candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
+$isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
+if ($isMaester300Candidate) {
+  if ($MailRecipient) { throw 'Mail must be disabled for the Maester 3.0 qualification build.' }
+  Import-LockedModule -Name 'Maester' -Version '3.0.0'
+}
+else {
+  Import-LockedModule -Name 'Maester' -Version '2.2.0'
+}
 Import-LockedModule -Name 'Pester' -Version '6.2.0'
 Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
 if ($includeExchange) {
@@ -370,6 +378,11 @@ $tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date
 New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
 Write-Step "Temp output folder: $tempRoot"
 
+if ($isMaester300Candidate) {
+  . $candidateAdapter
+  $outputHtmlPath = Invoke-Maester300Assessment -OutputDirectory $tempRoot
+}
+else {
 $maesterModule = Get-Module -Name Maester -ListAvailable |
   Where-Object { $_.Version -eq [version]'2.2.0' } |
   Select-Object -First 1
@@ -445,6 +458,8 @@ if ($generatedHtml -and $generatedHtml.Length -gt 0) {
 }
 else {
   throw 'Invoke-Maester did not generate a nonempty HTML report.'
+}
+
 }
 
 Write-Step 'Maester run completed. Report generated successfully.'
