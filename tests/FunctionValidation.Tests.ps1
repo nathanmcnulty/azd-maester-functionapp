@@ -12,6 +12,48 @@ Describe 'Function validation result correlation' {
     ([guid]$result.InvocationId) | Should -Not -Be ([guid]::Empty)
   }
 
+  It 'submits the exact approved request and requires an approved-drift receipt' {
+    $env:VALIDATION_TEST_MODE = 'approved'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 0
+    $result = @($output | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
+    $result.ValidationId | Should -Be '33333333-3333-4333-8333-333333333333'
+  }
+
+  It 'rejects an ordinary success receipt for an approved request' {
+    $env:VALIDATION_TEST_MODE = 'approved-ordinary'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output) -join "`n" | Should -Match 'does not establish approved drift completion'
+  }
+
+  It 'does not replay an approved trigger POST after an uncertain response' {
+    $env:VALIDATION_TEST_MODE = 'approved-uncertain'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output) -join "`n" | Should -Match 'simulated 404'
+    @($output) -join "`n" | Should -Not -Match 'Unexpected replay'
+  }
+
+  It 'refuses an approved request when ARM returns <Mode>' -ForEach @(
+    @{ Mode = 'approved-disabled' }
+    @{ Mode = 'approved-foreign-tenant' }
+    @{ Mode = 'approved-foreign-subscription' }
+    @{ Mode = 'approved-missing-state' }
+  ) {
+    $env:VALIDATION_TEST_MODE = $Mode
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output) -join "`n" | Should -Match 'must match the approved tenant and be Enabled'
+  }
+
+  It 'rejects approved mode at the actual trigger before authentication when no package is present' {
+    $trigger = Join-Path (Split-Path $PSScriptRoot -Parent) 'src/MaesterValidationTrigger/run.ps1'
+    $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = [guid]::NewGuid().ToString('D') } }
+    { & $trigger -ValidationRequest 'approved-drift:33333333-3333-4333-8333-333333333333' -TriggerMetadata $metadata } |
+      Should -Throw '*drift.approvedPackageMissing*'
+  }
+
   It 'fails on a reported invocation error' {
     $env:VALIDATION_TEST_MODE = 'failed'
     $output = & pwsh -NoProfile -File $harness 2>&1

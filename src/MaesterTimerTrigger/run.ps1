@@ -2,7 +2,7 @@
 # Timer-triggered Azure Function that runs Maester assessments.
 # Reads configuration from Function App application settings (environment variables).
 
-param($Timer, $TriggerMetadata, [string]$ValidationId)
+param($Timer, $TriggerMetadata, [string]$ValidationId, [switch]$ApprovedDrift)
 
 $ErrorActionPreference = 'Continue'
 $ConfirmPreference = 'None'
@@ -53,13 +53,15 @@ function Set-BlobContent {
     [Parameter(Mandatory = $true)][string]$StorageToken,
     [Parameter(Mandatory = $true)][string]$ContentType,
     [string]$AccessTier = 'Cool',
-    [string]$ContentEncoding
+    [string]$ContentEncoding,
+    [switch]$CreateOnly
   )
 
   $uri = "https://$AccountName.blob.core.windows.net/$Container/$BlobName"
   $headers = @{
     'Authorization'    = "Bearer $StorageToken"
     'x-ms-version'     = '2021-12-02'
+    'x-ms-date'        = [datetime]::UtcNow.ToString('R', [Globalization.CultureInfo]::InvariantCulture)
     'x-ms-blob-type'   = 'BlockBlob'
     'x-ms-access-tier' = $AccessTier
   }
@@ -67,8 +69,23 @@ function Set-BlobContent {
   if (-not [string]::IsNullOrWhiteSpace($ContentEncoding)) {
     $headers['x-ms-blob-content-encoding'] = $ContentEncoding
   }
+  if ($CreateOnly) {
+    $headers['If-None-Match'] = '*'
+  }
 
   Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -InFile $SourcePath -ContentType $ContentType -ErrorAction Stop | Out-Null
+}
+
+function Reserve-ApprovedDriftRun {
+  $claimPath = [IO.Path]::GetTempFileName()
+  try {
+    @{ validationId = $ValidationId; invocationId = $validationInvocationId } |
+      ConvertTo-Json -Compress | Set-Content -LiteralPath $claimPath -Encoding utf8 -ErrorAction Stop
+    $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
+    Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName "approved-drift-$ValidationId.claim.json" `
+      -SourcePath $claimPath -StorageToken $token -ContentType 'application/json' -AccessTier 'Hot' -CreateOnly
+  }
+  finally { Remove-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue }
 }
 
 function Write-ValidationReceipt {
@@ -79,16 +96,18 @@ function Write-ValidationReceipt {
   }
   $receiptPath = [IO.Path]::GetTempFileName()
   try {
-    [pscustomobject]@{
+    $receipt = [ordered]@{
       schemaVersion = 1
       validationId = $ValidationId
       invocationId = $validationInvocationId
       status = $Status
       completedAt = (Get-Date).ToUniversalTime().ToString('o')
-    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath -Encoding utf8
+    }
+    if ($driftRequest) { $receipt.assessmentMode = 'ApprovedDrift' }
+    $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath -Encoding utf8
     $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
     Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName "$ValidationId.json" `
-      -SourcePath $receiptPath -StorageToken $token -ContentType 'application/json' -AccessTier 'Hot'
+      -SourcePath $receiptPath -StorageToken $token -ContentType 'application/json' -AccessTier 'Hot' -CreateOnly:([bool]$driftRequest)
   }
   finally { Remove-Item -LiteralPath $receiptPath -Force -ErrorAction SilentlyContinue }
 }
@@ -159,6 +178,7 @@ function Import-LockedModule {
 Write-Step "Starting Maester function trigger"
 
 $validationInvocationId = $null
+if ($ApprovedDrift -and -not $ValidationId) { throw 'drift.explicitValidationRequired' }
 if ($ValidationId) {
   $requestGuid = [guid]::Empty
   $invocationGuid = [guid]::Empty
@@ -175,7 +195,22 @@ if ($Timer.IsPastDue) {
   Write-Step 'Timer trigger is past due. Running immediately.'
 }
 
+$driftRequest = $null
+$approvedDriftRun = $null
+$ownsApprovedDriftRun = $false
 try {
+$functionPackageRoot = Split-Path $PSScriptRoot -Parent
+if ($ApprovedDrift) {
+  Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.FunctionDrift.psm1') -Force -ErrorAction Stop
+  Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.DriftInputs.psm1') -Force -ErrorAction Stop
+  Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.DriftRun.psm1') -Force -ErrorAction Stop
+  $driftRequest = Get-FunctionDriftRequest -PackageRoot $functionPackageRoot -ValidationId $ValidationId `
+    -FunctionAppName $env:WEBSITE_SITE_NAME -EnvironmentName $env:MAESTER_ENVIRONMENT_NAME
+  if (-not $driftRequest) { throw 'drift.approvedPackageMissing' }
+}
+elseif ($ValidationId -and (Test-Path -LiteralPath (Join-Path $functionPackageRoot 'ApprovedDrift'))) {
+  throw 'drift.explicitValidationRequired'
+}
 
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
 $includeExchange = ConvertTo-BoolOrDefault -Value $env:INCLUDE_EXCHANGE -Default $false
@@ -212,8 +247,11 @@ Write-Step 'Core modules imported'
 Disable-AzContextAutosave -Scope Process -ErrorAction SilentlyContinue | Out-Null
 
 # Connect with managed identity (profile.ps1 may already have done this)
-$azCtx = Get-AzContext -ErrorAction SilentlyContinue
-if (-not $azCtx) {
+$azCtx = if (-not $driftRequest) { Get-AzContext -ErrorAction SilentlyContinue }
+if ($driftRequest) {
+  Connect-AzAccount -Identity -Tenant $driftRequest.TenantId -Scope Process -ErrorAction Stop | Out-Null
+}
+elseif (-not $azCtx) {
   Write-Step 'No Az context found. Connecting with managed identity...'
   Connect-AzAccount -Identity -ErrorAction Stop | Out-Null
 }
@@ -222,8 +260,21 @@ else {
 }
 
 Write-Step 'Connecting to Microsoft Graph with managed identity'
-Connect-MgGraph -Identity -NoWelcome -ErrorAction Stop | Out-Null
+Connect-MgGraph -Identity -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
 Write-Step 'Microsoft Graph connection established'
+if ($driftRequest) {
+  $armContext = Get-AzContext -ErrorAction Stop
+  $graphContext = Get-MgContext -ErrorAction Stop
+  if ($armContext.Account.Type -cne 'ManagedService' -or $graphContext.TokenCredentialType -cne 'ManagedIdentity' -or
+      $graphContext.AuthType -cne 'ManagedIdentity') {
+    throw 'drift.managedIdentityRequired'
+  }
+  Assert-MaesterDriftTenantContext -ExpectedTenantId $driftRequest.TenantId
+  if (-not $StorageAccountName) { throw 'drift.archiveStorageMissing' }
+  try { Reserve-ApprovedDriftRun }
+  catch { throw 'drift.runClaimUnavailable' }
+  $ownsApprovedDriftRun = $true
+}
 
 $tenantId = $null
 try {
@@ -365,13 +416,9 @@ if ($includeAzure) {
 # Run Maester tests
 # ──────────────────────────────────────────────
 
-$tempBase = [System.IO.Path]::GetTempPath()
-$tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
-New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
-Write-Step "Temp output folder: $tempRoot"
-
-$maesterModule = Get-Module -Name Maester -ListAvailable |
-  Where-Object { $_.Version -eq [version]'2.2.0' } |
+$lockedMaesterRoot = Join-Path $functionPackageRoot 'Modules/Maester/2.2.0'
+$maesterModule = Get-Module -Name Maester |
+  Where-Object { $_.Version -eq [version]'2.2.0' -and $_.ModuleBase -eq $lockedMaesterRoot } |
   Select-Object -First 1
 if (-not $maesterModule) {
   throw 'Maester module version 2.2.0 was not found after import.'
@@ -406,7 +453,22 @@ Write-Step "Using Maester test path: $testsPath"
 $testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
 Write-Step "Found $testFileCount test file(s)"
 
+if ($driftRequest) {
+  $approvedDriftRun = New-MaesterDriftRunRoot
+  $driftParameters = $driftRequest.Parameters
+  $approvedDriftReceipt = Initialize-MaesterDriftInput @driftParameters `
+    -InputRoot $driftRequest.InputRoot -StagingParent $approvedDriftRun.StagingParent
+  $tempRoot = $approvedDriftRun.OutputParent
+}
+else {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
+}
+Write-Step "Temp output folder: $tempRoot"
+
 $pesterConfig = [PesterConfiguration]@{
+  Run = @{
+    ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
+  }
   TestRegistry = @{
     Enabled = $false
   }
@@ -419,18 +481,61 @@ $maesterInvokeParameters = @{
   PesterConfiguration = $pesterConfig
 }
 
-if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+if ($driftRequest) {
+  # The worker established and checked the exact tenant before staging.
+  $maesterInvokeParameters['SkipGraphConnect'] = $true
+  $maesterInvokeParameters['DisableTelemetry'] = $true
+  $maesterInvokeParameters['SkipVersionCheck'] = $true
+}
+elseif (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
   $maesterInvokeParameters['MailRecipient'] = $MailRecipient
   $maesterInvokeParameters['MailUserId'] = $MailRecipient
   Write-Output "Email notifications enabled for recipient: $MailRecipient"
 }
 
 Write-Step "Running Invoke-Maester from test path '$testsPath'"
+# The locked suite reads a process-wide variable. Serialize both modes across
+# PowerShell runspaces in this worker before reading or setting that variable.
+$assessmentLock = [AppDomain]::CurrentDomain
+$assessmentLockHeld = $false
+$previousDriftRootCaptured = $false
+$previousErrorActionPreference = $ErrorActionPreference
 try {
-  Invoke-Maester @maesterInvokeParameters
+  [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+  $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+  $previousDriftRootCaptured = $true
+  if ($driftRequest) {
+    if ($approvedDriftReceipt.ExpiresAt -lt [datetimeoffset]::UtcNow) { throw 'drift.inputFreshness' }
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $approvedDriftReceipt.StageRoot, 'Process')
+    $ErrorActionPreference = 'Stop'
+    $driftResult = Invoke-MaesterApprovedDrift -Receipt $approvedDriftReceipt -RunRoot $approvedDriftRun.Root `
+      -OutputParent $approvedDriftRun.OutputParent -TestsPath $testsPath `
+      -SuitePath (Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1') -MaesterInvokeParameters $maesterInvokeParameters
+    Write-Step 'Approved drift comparison accounted for and input staging removed.'
+  }
+  else {
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [Management.Automation.Language.NullString]::Value, 'Process')
+    Invoke-Maester @maesterInvokeParameters
+  }
 }
 catch {
+  if ($driftRequest) {
+    if ($_.Exception.Message -ceq 'drift.inputFreshness') { throw }
+    throw 'drift.runFailed'
+  }
   throw "Invoke-Maester failed: $($_.Exception.Message)"
+}
+finally {
+  try {
+    if ($previousDriftRootCaptured) {
+      $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoreDriftRoot, 'Process')
+    }
+  }
+  finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+  }
 }
 Write-Step 'Invoke-Maester execution completed'
 
@@ -438,13 +543,18 @@ Write-Step 'Invoke-Maester execution completed'
 # Locate generated report
 # ──────────────────────────────────────────────
 
-$generatedHtml = Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($generatedHtml -and $generatedHtml.Length -gt 0) {
-  $outputHtmlPath = $generatedHtml.FullName
-  Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
+if ($driftRequest) {
+  $outputHtmlPath = $driftResult.OutputHtmlPath
 }
 else {
-  throw 'Invoke-Maester did not generate a nonempty HTML report.'
+  $generatedHtml = Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($generatedHtml -and $generatedHtml.Length -gt 0) {
+    $outputHtmlPath = $generatedHtml.FullName
+    Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
+  }
+  else {
+    throw 'Invoke-Maester did not generate a nonempty HTML report.'
+  }
 }
 
 Write-Step 'Maester run completed. Report generated successfully.'
@@ -458,51 +568,68 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $storageToken = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
   $timestamp = Get-Date -Format 'yyyy-MM-dd-HHmmss'
 
-  $datedArchiveBlob = "maester-report-$timestamp.html.gz"
+  $datedArchiveBlob = if ($driftRequest) { "maester-approved-drift-$ValidationId.html.gz" } else { "maester-report-$timestamp.html.gz" }
   $compressedArchivePath = Join-Path -Path $tempRoot -ChildPath $datedArchiveBlob
   try {
     Write-Step "Uploading archive blob: $datedArchiveBlob"
     Compress-GzipFile -InputPath $outputHtmlPath -OutputPath $compressedArchivePath
-    Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $datedArchiveBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip'
+    Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $datedArchiveBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip' -CreateOnly:([bool]$driftRequest)
     Write-Step "Uploaded archived report (gzip): $datedArchiveBlob"
   }
   catch {
+    if ($driftRequest) { throw 'drift.archivePublicationFailed' }
     Write-Warning "Archive upload failed: $($_.Exception.Message)"
   }
 
-  try {
-    Write-Step 'Uploading latest.html'
-    Set-BlobContent -AccountName $StorageAccountName -Container $DashboardContainer -BlobName 'latest.html' -SourcePath $outputHtmlPath -StorageToken $storageToken -ContentType 'text/html' -AccessTier 'Cool'
-    Write-Step 'Uploaded latest report pointer: latest.html'
+  if (-not $driftRequest) {
+    try {
+      Write-Step 'Uploading latest.html'
+      Set-BlobContent -AccountName $StorageAccountName -Container $DashboardContainer -BlobName 'latest.html' -SourcePath $outputHtmlPath -StorageToken $storageToken -ContentType 'text/html' -AccessTier 'Cool'
+      Write-Step 'Uploaded latest report pointer: latest.html'
+    }
+    catch {
+      throw "Latest report upload failed: $($_.Exception.Message)"
+    }
   }
-  catch {
-    throw "Latest report upload failed: $($_.Exception.Message)"
-  }
+}
+elseif ($driftRequest) {
+  throw 'drift.archiveStorageMissing'
 }
 
 # ──────────────────────────────────────────────
 # Publish to web app (optional)
 # ──────────────────────────────────────────────
 
-if (-not [string]::IsNullOrWhiteSpace($WebAppName) -and -not [string]::IsNullOrWhiteSpace($WebAppResourceGroupName)) {
+if (-not $driftRequest -and -not [string]::IsNullOrWhiteSpace($WebAppName) -and -not [string]::IsNullOrWhiteSpace($WebAppResourceGroupName)) {
   Write-Step "Publishing report to Web App '$WebAppName'"
   Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourcePath $outputHtmlPath
 }
-elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
+elseif (-not $driftRequest -and -not [string]::IsNullOrWhiteSpace($WebAppName)) {
   Write-Warning "WEB_APP_NAME is set to '$WebAppName' but WEB_APP_RESOURCE_GROUP_NAME is missing. Skipping Web App content publish."
 }
 
+if ($approvedDriftRun) {
+  Remove-DriftOwnedDirectory -Path $approvedDriftRun.Root -Parent $approvedDriftRun.Parent `
+    -LeafPattern ('^' + [regex]::Escape($approvedDriftRun.Leaf) + '\z')
+  $approvedDriftRun = $null
+}
 Write-Step "Function trigger completed successfully"
 Write-ValidationReceipt -Status 'Succeeded'
 
 }
 catch {
   $runError = $_
-  if ($ValidationId) {
+  if ($ValidationId -and ($ownsApprovedDriftRun -or (-not $ApprovedDrift -and $runError.Exception.Message -cne 'drift.explicitValidationRequired'))) {
     try { Write-ValidationReceipt -Status 'Failed' }
     catch { Write-Warning "Could not write failed validation receipt: $($_.Exception.Message)" }
   }
   Write-Step "FATAL ERROR: $($runError.Exception.Message)"
   Write-Step "Error details: $($runError.ScriptStackTrace)"
   throw $runError
+}
+finally {
+  if ($approvedDriftRun) {
+    Remove-DriftOwnedDirectory -Path $approvedDriftRun.Root -Parent $approvedDriftRun.Parent `
+      -LeafPattern ('^' + [regex]::Escape($approvedDriftRun.Leaf) + '\z')
+  }
 }

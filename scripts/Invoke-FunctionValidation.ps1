@@ -6,11 +6,17 @@ param(
   [string]$FunctionAppName,
   [string]$StorageAccountName,
   [ValidateRange(1, 120)][int]$TimeoutMinutes = 15,
+  [guid]$ApprovedDriftRunId,
   [switch]$PassThru
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+$approvedDrift = $PSBoundParameters.ContainsKey('ApprovedDriftRunId')
+if ($approvedDrift -and ($PSVersionTable.PSVersion -lt [version]'7.6' -or $ApprovedDriftRunId -eq [guid]::Empty -or -not $TenantId)) {
+  throw 'Approved drift validation requires PowerShell 7.6+, a nonempty approved request ID, and the expected tenant.'
+}
 
 Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'FunctionValidation.Core.psm1') -Force
@@ -60,22 +66,32 @@ function Get-HttpStatusCode {
   return $null
 }
 
-$validationId = [guid]::NewGuid()
+$validationId = if ($approvedDrift) { $ApprovedDriftRunId } else { [guid]::NewGuid() }
 $receiptUrl = "https://$StorageAccountName.blob.core.windows.net/validation/$($validationId.ToString('D')).json"
 try {
   Invoke-WebRequest -Method HEAD -Uri $receiptUrl -Headers $blobHeaders -UseBasicParsing -ErrorAction Stop | Out-Null
-  throw 'The newly generated validation receipt already exists; refusing to reuse it.'
+  throw 'The validation receipt already exists; refusing to reuse it.'
 }
 catch {
   if ((Get-HttpStatusCode $_) -ne 404) { throw }
 }
 
 $triggerUrl = "https://$FunctionAppName.azurewebsites.net/admin/functions/MaesterValidationTrigger"
-$body = @{ input = $validationId.ToString('D') } | ConvertTo-Json -Compress
+$requestInput = if ($approvedDrift) { "approved-drift:$($validationId.ToString('D'))" } else { $validationId.ToString('D') }
+$body = @{ input = $requestInput } | ConvertTo-Json -Compress
 $triggerDeadline = (Get-Date).AddMinutes(10)
 $accepted = $false
 while ((Get-Date) -lt $triggerDeadline) {
   try {
+    if ($approvedDrift) {
+      $subscriptionUri = "https://management.azure.com/subscriptions/${SubscriptionId}?api-version=2022-12-01"
+      $selected = Invoke-RestMethod -Method GET -Uri $subscriptionUri -Headers $armHeaders -ErrorAction Stop
+      if (-not $selected -or -not $selected.PSObject.Properties['subscriptionId'] -or
+          -not $selected.PSObject.Properties['tenantId'] -or -not $selected.PSObject.Properties['state'] -or
+          $selected.subscriptionId -ne $SubscriptionId -or $selected.tenantId -ne $TenantId -or $selected.state -cne 'Enabled') {
+        throw 'The selected ARM subscription must match the approved tenant and be Enabled.'
+      }
+    }
     $response = Invoke-WebRequest -Uri $triggerUrl -Method POST -Headers @{
       'x-functions-key' = $masterKey
       'Content-Type' = 'application/json'
@@ -86,7 +102,7 @@ while ((Get-Date) -lt $triggerDeadline) {
   }
   catch {
     $code = Get-HttpStatusCode $_
-    if ($code -notin @(404, 500, 502, 503, 504)) { throw }
+    if ($approvedDrift -or $code -notin @(404, 500, 502, 503, 504)) { throw }
     Start-Sleep -Seconds 20
   }
 }
@@ -96,7 +112,7 @@ $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 while ((Get-Date) -lt $deadline) {
   try {
     $receipt = Invoke-RestMethod -Method GET -Uri $receiptUrl -Headers $blobHeaders -ErrorAction Stop
-    Assert-MaesterValidationReceipt -Receipt $receipt -ValidationId $validationId | Out-Null
+    Assert-MaesterValidationReceipt -Receipt $receipt -ValidationId $validationId -RequireApprovedDrift:$approvedDrift | Out-Null
     $result = [pscustomobject]@{
       ValidationPassed = $true
       ExecutionComplete = $true

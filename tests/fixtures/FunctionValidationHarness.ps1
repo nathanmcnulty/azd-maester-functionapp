@@ -1,4 +1,6 @@
 $global:tick = 0
+$global:attempted = $false
+$global:armSubscriptionChecked = $false
 $global:requestId = $null
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Microsoft.PowerShell.Core\Import-Module (Join-Path $root 'scripts/FunctionValidation.Core.psm1') -Force
@@ -26,14 +28,41 @@ function Invoke-WebRequest {
   }
   if ($Method -eq 'POST' -and $Uri -like '*/admin/functions/MaesterValidationTrigger') {
     $global:requestId = ($Body | ConvertFrom-Json).input
+    if ($env:VALIDATION_TEST_MODE -like 'approved*') {
+      if (-not $global:armSubscriptionChecked) { throw 'Approved request lacked a fresh ARM subscription check.' }
+      if (-not $global:requestId.StartsWith('approved-drift:', [StringComparison]::Ordinal)) {
+        throw 'Approved request lacked the explicit approved mode.'
+      }
+      $global:requestId = $global:requestId.Substring('approved-drift:'.Length)
+    }
     $parsed = [guid]::Empty
     if (-not [guid]::TryParse($global:requestId, [ref]$parsed)) { throw 'No GUID trigger input.' }
+    if ($env:VALIDATION_TEST_MODE -eq 'approved-uncertain') {
+      if ($global:attempted) { throw 'Unexpected replay of approved run.' }
+      $global:attempted = $true
+      Throw-Http404
+    }
     return [pscustomobject]@{ StatusCode = 202 }
   }
   throw "Unexpected web request: $Method $Uri"
 }
 function Invoke-RestMethod {
   param($Uri, $Method, $Headers, $Body, $ContentType, $ErrorAction)
+  if ($Uri -eq 'https://management.azure.com/subscriptions/11111111-1111-4111-8111-111111111111?api-version=2022-12-01' -and $Method -eq 'GET') {
+    $global:armSubscriptionChecked = $true
+    $response = [ordered]@{
+      subscriptionId = '11111111-1111-4111-8111-111111111111'
+      tenantId = '22222222-2222-4222-8222-222222222222'
+      state = 'Enabled'
+    }
+    switch ($env:VALIDATION_TEST_MODE) {
+      'approved-disabled' { $response.state = 'Disabled' }
+      'approved-foreign-tenant' { $response.tenantId = '44444444-4444-4444-8444-444444444444' }
+      'approved-foreign-subscription' { $response.subscriptionId = '44444444-4444-4444-8444-444444444444' }
+      'approved-missing-state' { $response.Remove('state') }
+    }
+    return [pscustomobject]$response
+  }
   if ($Uri -match '/listkeys\?api-version=') {
     return [pscustomobject]@{ masterKey = 'synthetic-master-key' }
   }
@@ -52,16 +81,22 @@ function Invoke-RestMethod {
       validationId = $receiptId
       invocationId = [guid]::NewGuid().ToString('D')
       status = $state
+      assessmentMode = if ($env:VALIDATION_TEST_MODE -eq 'approved') { 'ApprovedDrift' } else { 'Standard' }
     }
   }
   throw "Unexpected REST request: $Method $Uri"
 }
 $PSStyle.OutputRendering = 'PlainText'
 try {
+  $approvedParameters = @{}
+  if ($env:VALIDATION_TEST_MODE -like 'approved*') {
+    $approvedParameters.ApprovedDriftRunId = [guid]'33333333-3333-4333-8333-333333333333'
+    $approvedParameters.TenantId = '22222222-2222-4222-8222-222222222222'
+  }
   $result = & (Join-Path $root 'scripts/Invoke-FunctionValidation.ps1') `
     -SubscriptionId '11111111-1111-4111-8111-111111111111' `
     -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' -StorageAccountName 'sttest' `
-    -TimeoutMinutes 1 -PassThru
+    -TimeoutMinutes 1 -PassThru @approvedParameters
   $result | ConvertTo-Json -Compress
   exit 0
 }
