@@ -24,6 +24,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install test dependencies
         run: Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
+      - name: Check generated ARM template parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          bicep="$scratch/bicep"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 \
+            --output "$bicep" https://github.com/Azure/bicep/releases/download/v0.46.1/bicep-linux-x64
+          printf '%s  %s\n' '3e011d629ea4311b7a7dd8f0040ab2b1a072ea4ff5d02cb75e0e55a9a6703fb9' "$bicep" | sha256sum --check
+          chmod +x "$bicep"
+          TMPDIR="$scratch" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$scratch/dotnet" \
+            "$bicep" build infra/main.bicep --no-restore --outfile "$scratch/main.json"
+          if ! cmp -s infra/main.json "$scratch/main.json"; then
+            printf '%s\n' 'Regenerate infra/main.json from infra/main.bicep with Bicep v0.46.1.' >&2
+            exit 1
+          fi
       - name: Run repository tests
         run: |
           Import-Module Pester -RequiredVersion 6.2.0 -Force
