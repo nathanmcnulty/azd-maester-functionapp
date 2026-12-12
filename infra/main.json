@@ -1,13 +1,59 @@
 {
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "languageVersion": "2.0",
   "contentVersion": "1.0.0.0",
   "metadata": {
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "4896000792663675873"
+      "templateHash": "18010584798460122036"
     }
   },
+  "functions": [
+    {
+      "namespace": "__bicep",
+      "members": {
+        "maesterFunctionName": {
+          "parameters": [
+            {
+              "type": "string",
+              "name": "suffix"
+            }
+          ],
+          "output": {
+            "type": "string",
+            "value": "[format('func-maester-{0}', substring(parameters('suffix'), 0, 12))]"
+          },
+          "metadata": {
+            "__bicep_imported_from!": {
+              "sourceTemplate": "resource-names.bicep"
+            }
+          }
+        },
+        "maesterResourceSuffix": {
+          "parameters": [
+            {
+              "type": "string",
+              "name": "resourceGroupId"
+            },
+            {
+              "type": "string",
+              "name": "environmentName"
+            }
+          ],
+          "output": {
+            "type": "string",
+            "value": "[toLower(uniqueString(parameters('resourceGroupId'), parameters('environmentName')))]"
+          },
+          "metadata": {
+            "__bicep_imported_from!": {
+              "sourceTemplate": "resource-names.bicep"
+            }
+          }
+        }
+      }
+    }
+  ],
   "parameters": {
     "location": {
       "type": "string",
@@ -53,6 +99,13 @@
           "default": "false"
         },
         "description": "Deploy optional Web App hosting component"
+      }
+    },
+    "securityGroupObjectId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Object ID of the Entra security group allowed to view the reports"
       }
     },
     "includeExchangeOption": {
@@ -142,10 +195,10 @@
       "managedBy": "azd"
     },
     "resourceTags": "[union(variables('defaultTags'), parameters('customTags'))]",
-    "resourceSuffix": "[toLower(uniqueString(resourceGroup().id, parameters('environmentName')))]",
+    "resourceSuffix": "[__bicep.maesterResourceSuffix(resourceGroup().id, parameters('environmentName'))]",
     "storageAccountName": "[format('stmaester{0}', variables('resourceSuffix'))]",
     "hostingPlanName": "[format('plan-{0}', toLower(parameters('environmentName')))]",
-    "functionAppName": "[format('func-maester-{0}', substring(variables('resourceSuffix'), 0, 12))]",
+    "functionAppName": "[__bicep.maesterFunctionName(variables('resourceSuffix'))]",
     "storageBlobDataContributorRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
     "appServicePlanName": "[format('asp-{0}', toLower(parameters('environmentName')))]",
     "webAppName": "[format('app-maester-{0}', variables('resourceSuffix'))]",
@@ -155,8 +208,8 @@
     "isDedicatedPlan": "[and(not(variables('isConsumptionPlan')), not(variables('isFlexConsumption')))]",
     "functionAppFlexOnlySettings": "[if(variables('isFlexConsumption'), createArray(), createArray(createObject('name', 'FUNCTIONS_EXTENSION_VERSION', 'value', '~4'), createObject('name', 'FUNCTIONS_WORKER_RUNTIME', 'value', 'powershell')))]"
   },
-  "resources": [
-    {
+  "resources": {
+    "storageAccount": {
       "type": "Microsoft.Storage/storageAccounts",
       "apiVersion": "2023-05-01",
       "name": "[variables('storageAccountName')]",
@@ -175,7 +228,7 @@
         "accessTier": "Hot"
       }
     },
-    {
+    "blobService": {
       "type": "Microsoft.Storage/storageAccounts/blobServices",
       "apiVersion": "2023-05-01",
       "name": "[format('{0}/{1}', variables('storageAccountName'), 'default')]",
@@ -188,10 +241,10 @@
         "isVersioningEnabled": false
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
+        "storageAccount"
       ]
     },
-    {
+    "containerArchive": {
       "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
       "apiVersion": "2023-05-01",
       "name": "[format('{0}/{1}/{2}', variables('storageAccountName'), 'default', 'archive')]",
@@ -199,10 +252,10 @@
         "publicAccess": "None"
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('storageAccountName'), 'default')]"
+        "blobService"
       ]
     },
-    {
+    "containerLatest": {
       "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
       "apiVersion": "2023-05-01",
       "name": "[format('{0}/{1}/{2}', variables('storageAccountName'), 'default', 'latest')]",
@@ -210,10 +263,10 @@
         "publicAccess": "None"
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('storageAccountName'), 'default')]"
+        "blobService"
       ]
     },
-    {
+    "containerValidation": {
       "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
       "apiVersion": "2023-05-01",
       "name": "[format('{0}/{1}/{2}', variables('storageAccountName'), 'default', 'validation')]",
@@ -221,10 +274,10 @@
         "publicAccess": "None"
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('storageAccountName'), 'default')]"
+        "blobService"
       ]
     },
-    {
+    "containerDeploymentPackage": {
       "condition": "[variables('isFlexConsumption')]",
       "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
       "apiVersion": "2023-05-01",
@@ -233,10 +286,10 @@
         "publicAccess": "None"
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('storageAccountName'), 'default')]"
+        "blobService"
       ]
     },
-    {
+    "storageManagementPolicy": {
       "type": "Microsoft.Storage/storageAccounts/managementPolicies",
       "apiVersion": "2023-05-01",
       "name": "[format('{0}/{1}', variables('storageAccountName'), 'default')]",
@@ -272,10 +325,10 @@
         }
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
+        "storageAccount"
       ]
     },
-    {
+    "hostingPlan": {
       "type": "Microsoft.Web/serverfarms",
       "apiVersion": "2024-04-01",
       "name": "[variables('hostingPlanName')]",
@@ -287,7 +340,7 @@
         "reserved": true
       }
     },
-    {
+    "functionApp": {
       "type": "Microsoft.Web/sites",
       "apiVersion": "2024-04-01",
       "name": "[variables('functionAppName')]",
@@ -298,15 +351,15 @@
       "properties": {
         "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', variables('hostingPlanName'))]",
         "httpsOnly": true,
-        "siteConfig": "[if(variables('isFlexConsumption'), createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, '')))), if(variables('isConsumptionPlan'), createArray(createObject('name', 'WEBSITE_CONTENTAZUREFILECONNECTIONSTRING', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'WEBSITE_CONTENTSHARE', 'value', toLower(variables('functionAppName')))), createArray()))), union(createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, '')))), if(variables('isConsumptionPlan'), createArray(createObject('name', 'WEBSITE_CONTENTAZUREFILECONNECTIONSTRING', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'WEBSITE_CONTENTSHARE', 'value', toLower(variables('functionAppName')))), createArray()))), createObject('linuxFxVersion', 'PowerShell|7.4')))]",
-        "functionAppConfig": "[if(variables('isFlexConsumption'), createObject('deployment', createObject('storage', createObject('type', 'blobContainer', 'value', format('{0}deploymentpackage', reference(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').primaryEndpoints.blob), 'authentication', createObject('type', 'SystemAssignedIdentity'))), 'scaleAndConcurrency', createObject('maximumInstanceCount', 40, 'instanceMemoryMB', 2048), 'runtime', createObject('name', 'powershell', 'version', '7.4')), null())]"
+        "siteConfig": "[if(variables('isFlexConsumption'), createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys('storageAccount', '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'SECURITY_GROUP_OBJECT_ID', 'value', if(variables('includeWebApp'), parameters('securityGroupObjectId'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, '')))), if(variables('isConsumptionPlan'), createArray(createObject('name', 'WEBSITE_CONTENTAZUREFILECONNECTIONSTRING', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys('storageAccount', '2023-05-01').keys[0].value)), createObject('name', 'WEBSITE_CONTENTSHARE', 'value', toLower(variables('functionAppName')))), createArray()))), union(createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys('storageAccount', '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'SECURITY_GROUP_OBJECT_ID', 'value', if(variables('includeWebApp'), parameters('securityGroupObjectId'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, '')))), if(variables('isConsumptionPlan'), createArray(createObject('name', 'WEBSITE_CONTENTAZUREFILECONNECTIONSTRING', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys('storageAccount', '2023-05-01').keys[0].value)), createObject('name', 'WEBSITE_CONTENTSHARE', 'value', toLower(variables('functionAppName')))), createArray()))), createObject('linuxFxVersion', 'PowerShell|7.4')))]",
+        "functionAppConfig": "[if(variables('isFlexConsumption'), createObject('deployment', createObject('storage', createObject('type', 'blobContainer', 'value', format('{0}deploymentpackage', reference('storageAccount').primaryEndpoints.blob), 'authentication', createObject('type', 'SystemAssignedIdentity'))), 'scaleAndConcurrency', createObject('maximumInstanceCount', 40, 'instanceMemoryMB', 2048), 'runtime', createObject('name', 'powershell', 'version', '7.4')), null())]"
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Web/serverfarms', variables('hostingPlanName'))]",
-        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
+        "hostingPlan",
+        "storageAccount"
       ]
     },
-    {
+    "functionAppScmBasicAuth": {
       "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
       "apiVersion": "2024-04-01",
       "name": "[format('{0}/{1}', variables('functionAppName'), 'scm')]",
@@ -314,10 +367,10 @@
         "allow": false
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]"
+        "functionApp"
       ]
     },
-    {
+    "functionAppFtpBasicAuth": {
       "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
       "apiVersion": "2024-04-01",
       "name": "[format('{0}/{1}', variables('functionAppName'), 'ftp')]",
@@ -325,25 +378,25 @@
         "allow": false
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]"
+        "functionApp"
       ]
     },
-    {
+    "funcStorageBlobContributor": {
       "type": "Microsoft.Authorization/roleAssignments",
       "apiVersion": "2022-04-01",
       "scope": "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]",
       "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), resourceId('Microsoft.Web/sites', variables('functionAppName')), 'StorageBlobDataContributor')]",
       "properties": {
         "roleDefinitionId": "[variables('storageBlobDataContributorRoleId')]",
-        "principalId": "[reference(resourceId('Microsoft.Web/sites', variables('functionAppName')), '2024-04-01', 'full').identity.principalId]",
+        "principalId": "[reference('functionApp', '2024-04-01', 'full').identity.principalId]",
         "principalType": "ServicePrincipal"
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]",
-        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
+        "functionApp",
+        "storageAccount"
       ]
     },
-    {
+    "storageDeleteLock": {
       "condition": "[parameters('enableResourceLocks')]",
       "type": "Microsoft.Authorization/locks",
       "apiVersion": "2020-05-01",
@@ -354,10 +407,10 @@
         "notes": "Prevents accidental deletion of Maester storage resources."
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
+        "storageAccount"
       ]
     },
-    {
+    "functionAppDeleteLock": {
       "condition": "[parameters('enableResourceLocks')]",
       "type": "Microsoft.Authorization/locks",
       "apiVersion": "2020-05-01",
@@ -368,10 +421,10 @@
         "notes": "Prevents accidental deletion of Maester function app."
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]"
+        "functionApp"
       ]
     },
-    {
+    "maesterWebApp": {
       "condition": "[variables('includeWebApp')]",
       "type": "Microsoft.Resources/deployments",
       "apiVersion": "2025-04-01",
@@ -413,7 +466,7 @@
             "value": true
           },
           "publisherPrincipalId": {
-            "value": "[reference(resourceId('Microsoft.Web/sites', variables('functionAppName')), '2024-04-01', 'full').identity.principalId]"
+            "value": "[reference('functionApp', '2024-04-01', 'full').identity.principalId]"
           },
           "publisherResourceId": {
             "value": "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]"
@@ -635,11 +688,11 @@
         }
       },
       "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]",
-        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
+        "functionApp",
+        "storageAccount"
       ]
     }
-  ],
+  },
   "outputs": {
     "functionAppName": {
       "type": "string",
@@ -647,7 +700,7 @@
     },
     "functionAppPrincipalId": {
       "type": "string",
-      "value": "[reference(resourceId('Microsoft.Web/sites', variables('functionAppName')), '2024-04-01', 'full').identity.principalId]"
+      "value": "[reference('functionApp', '2024-04-01', 'full').identity.principalId]"
     },
     "storageAccountName": {
       "type": "string",
@@ -655,7 +708,7 @@
     },
     "webAppName": {
       "type": "string",
-      "value": "[if(variables('includeWebApp'), reference(resourceId('Microsoft.Resources/deployments', 'maester-report-webapp'), '2025-04-01').outputs.webAppName.value, '')]"
+      "value": "[if(variables('includeWebApp'), reference('maesterWebApp').outputs.webAppName.value, '')]"
     },
     "STORAGE_ACCOUNT_NAME": {
       "type": "string",
@@ -663,7 +716,7 @@
     },
     "WEB_APP_NAME": {
       "type": "string",
-      "value": "[if(variables('includeWebApp'), reference(resourceId('Microsoft.Resources/deployments', 'maester-report-webapp'), '2025-04-01').outputs.webAppName.value, '')]"
+      "value": "[if(variables('includeWebApp'), reference('maesterWebApp').outputs.webAppName.value, '')]"
     },
     "WEB_APP_ENABLED": {
       "type": "string",
@@ -671,7 +724,7 @@
     },
     "webAppDefaultHostName": {
       "type": "string",
-      "value": "[if(variables('includeWebApp'), reference(resourceId('Microsoft.Resources/deployments', 'maester-report-webapp'), '2025-04-01').outputs.webAppDefaultHostName.value, '')]"
+      "value": "[if(variables('includeWebApp'), reference('maesterWebApp').outputs.webAppDefaultHostName.value, '')]"
     }
   }
 }
