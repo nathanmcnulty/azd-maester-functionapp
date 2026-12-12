@@ -1,5 +1,7 @@
 ﻿targetScope = 'resourceGroup'
 
+import { maesterResourceSuffix, maesterFunctionName } from './resource-names.bicep'
+
 @description('Deployment location')
 @metadata({
   azd: {
@@ -29,6 +31,9 @@ param mailRecipient string = ''
   }
 })
 param includeWebAppOption string = 'false'
+
+@description('Object ID of the Entra security group allowed to view the reports')
+param securityGroupObjectId string = ''
 
 @description('Enable Exchange Online connectivity and permissions for Maester')
 @allowed([
@@ -93,10 +98,10 @@ var defaultTags = {
 }
 var resourceTags = union(defaultTags, customTags)
 
-var resourceSuffix = toLower(uniqueString(resourceGroup().id, environmentName))
+var resourceSuffix = maesterResourceSuffix(resourceGroup().id, environmentName)
 var storageAccountName = 'stmaester${resourceSuffix}'
 var hostingPlanName = 'plan-${toLower(environmentName)}'
-var functionAppName = 'func-maester-${substring(resourceSuffix, 0, 12)}'
+var functionAppName = maesterFunctionName(resourceSuffix)
 var storageBlobDataContributorRoleId = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
   'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
@@ -286,6 +291,10 @@ var functionAppBaseAppSettings = union(functionAppFlexOnlySettings, [
   {
     name: 'WEB_APP_NAME'
     value: includeWebApp ? webAppName : ''
+  }
+  {
+    name: 'SECURITY_GROUP_OBJECT_ID'
+    value: includeWebApp ? securityGroupObjectId : ''
   }
   {
     name: 'WEB_APP_RESOURCE_GROUP_NAME'
