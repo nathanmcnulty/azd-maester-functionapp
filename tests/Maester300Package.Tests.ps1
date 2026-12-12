@@ -461,6 +461,9 @@ if ($result -is [array]) { throw "Deploy-FunctionCode.ps1 polluted success strea
     $lastGoodHash = (Get-FileHash -LiteralPath $failRetainZip -Algorithm SHA256).Hash.ToLowerInvariant()
     $failHarness = @'
 param([string]$DeployScript, [string]$RetainPath)
+# Keep exception messages on one plain-text line regardless of the runner's console width.
+$ErrorView = 'NormalView'
+$PSStyle.OutputRendering = 'PlainText'
 function Start-Sleep { param($Seconds) }
 function az { $global:LASTEXITCODE = 1; Write-Output 'synthetic config-zip failure' }
 & $DeployScript -SubscriptionId '11111111-1111-4111-8111-111111111111' `
@@ -493,7 +496,8 @@ function az { $global:LASTEXITCODE = 1; Write-Output 'synthetic config-zip failu
     Set-Content -LiteralPath $invalidZip -Value 'invalid ZIP'
     $invalid = & pwsh -NoProfile -File $failHarnessPath -DeployScript (Join-Path $stubDir 'Deploy-FunctionCode.ps1') -RetainPath $invalidZip 2>&1
     $LASTEXITCODE | Should -Be 1
-    (@($invalid) -join "`n") | Should -Match 'not a valid Maester'
+    $invalidMessage = "Retained Function package '$invalidZip' is missing or is not a valid Maester 2.2.0 or 3.0.0 ZIP."
+    @($invalid | ForEach-Object { $_.ToString() }) | Should -Contain $invalidMessage
     (@($invalid) -join "`n") | Should -Not -Match 'config-zip failure'
 
   }
