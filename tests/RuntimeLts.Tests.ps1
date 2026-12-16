@@ -16,6 +16,61 @@ Describe 'PowerShell 7.6 Function hosting contract' {
     }
   }
 
+  It 'declares only Azure Functions input bindings and reserved worker metadata at each entry point' {
+    # The PowerShell worker rejects unbound parameters when loading a function.
+    $reserved = [string[]]@('TriggerMetadata', 'TraceContext', 'RetryContext')
+    foreach ($metadataFile in Get-ChildItem -Path (Join-Path $root 'src') -Recurse -File -Filter 'function.json') {
+      $metadata = Get-Content -LiteralPath $metadataFile.FullName -Raw | ConvertFrom-Json
+      $scriptFile = if ($metadata.PSObject.Properties['scriptFile']) { $metadata.scriptFile } else { 'run.ps1' }
+      $entryPoint = Join-Path $metadataFile.DirectoryName $scriptFile
+      $errors = $null
+      $ast = [System.Management.Automation.Language.Parser]::ParseFile($entryPoint, [ref]$null, [ref]$errors)
+      $errors | Should -BeNullOrEmpty
+      $required = [string[]]@($metadata.bindings | Where-Object direction -EQ 'in' | ForEach-Object name)
+      $actual = [string[]]@($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+      $declared = [Collections.Generic.HashSet[string]]::new($actual, [StringComparer]::OrdinalIgnoreCase)
+      $declared.ExceptWith($reserved)
+      $declared.SetEquals($required) | Should -BeTrue -Because "$entryPoint declares [$($actual -join ', ')] for [$($required -join ', ')]"
+    }
+  }
+
+  It 'passes validation IDs only from the dedicated validation trigger' {
+    $timerPath = Join-Path $TestDrive 'MaesterTimerTrigger'
+    $validationPath = Join-Path $TestDrive 'MaesterValidationTrigger'
+    $null = New-Item -ItemType Directory -Path $timerPath, $validationPath
+    Copy-Item -LiteralPath (Join-Path $root 'src/MaesterTimerTrigger/run.ps1') -Destination $timerPath
+    Copy-Item -LiteralPath (Join-Path $root 'src/MaesterValidationTrigger/run.ps1') -Destination $validationPath
+    @'
+param($Timer, $TriggerMetadata, [string]$ValidationId, [switch]$ApprovedDrift)
+[pscustomobject]@{
+  IsPastDue = $Timer.IsPastDue
+  Invocation = $TriggerMetadata
+  SuppliedValidationId = $PSBoundParameters.ContainsKey('ValidationId')
+  ValidationId = $ValidationId
+  ApprovedDrift = [bool]$ApprovedDrift
+}
+'@ | Set-Content -LiteralPath (Join-Path $timerPath 'Invoke-MaesterRun.ps1')
+
+    $timerResult = & (Join-Path $timerPath 'run.ps1') -Timer @{ IsPastDue = $true } -TriggerMetadata 'timer-metadata'
+    $timerResult.SuppliedValidationId | Should -BeFalse
+    $timerResult.IsPastDue | Should -BeTrue
+    $timerResult.Invocation | Should -BeExactly 'timer-metadata'
+
+    $validation = Join-Path $validationPath 'run.ps1'
+    $id = [guid]::NewGuid()
+    $validationResult = & $validation -ValidationRequest $id.ToString('B').ToUpperInvariant() -TriggerMetadata 'validation-metadata'
+    $validationResult.SuppliedValidationId | Should -BeTrue
+    $validationResult.ValidationId | Should -BeExactly $id.ToString('D')
+    $validationResult.IsPastDue | Should -BeFalse
+    $validationResult.Invocation | Should -BeExactly 'validation-metadata'
+    $validationResult.ApprovedDrift | Should -BeFalse
+    $approved = & $validation -ValidationRequest "approved-drift:$($id.ToString('D'))" -TriggerMetadata 'validation-metadata'
+    $approved.ApprovedDrift | Should -BeTrue
+    $approved.ValidationId | Should -BeExactly $id.ToString('D')
+    $timerResult.ApprovedDrift | Should -BeFalse
+    { & $validation -ValidationRequest 'invalid' } | Should -Throw '*nonempty GUID request ID*'
+  }
+
   It 'supports exactly Flex Consumption and App Service Basic, defaulting to Flex' {
     @($template.parameters.functionAppPlan.allowedValues).Count | Should -Be 2
     @($template.parameters.functionAppPlan.allowedValues) | Should -Contain 'FC1'

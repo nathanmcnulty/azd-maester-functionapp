@@ -11,7 +11,7 @@ if ($module.Version -ne [version]'2.2.0') { throw 'Actual Maester 2.2.0 is requi
 $root = Split-Path $PSScriptRoot -Parent
 Import-Module (Join-Path $root 'src/MaesterDrift/Maester.DriftInputs.psm1') -Force
 Import-Module (Join-Path $root 'src/MaesterDrift/Maester.DriftRun.psm1') -Force
-$source = Get-Content (Join-Path $root 'src/MaesterTimerTrigger/run.ps1') -Raw
+$source = Get-Content (Join-Path $root 'src/MaesterTimerTrigger/Invoke-MaesterRun.ps1') -Raw
 $start = $source.IndexOf('$pesterConfig = [PesterConfiguration]@{')
 $end = $source.IndexOf('Write-Step "Running Invoke-Maester', $start)
 if ($start -lt 0 -or $end -le $start) { throw 'Function assessment configuration boundary missing.' }
