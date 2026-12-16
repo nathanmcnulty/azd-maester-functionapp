@@ -1,3 +1,4 @@
+#Requires -Version 7.6
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$PackageDirectory,
@@ -8,8 +9,8 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $PackageDirectory = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $work = Join-Path (Resolve-Path -LiteralPath $ScratchDirectory).Path "maester-function-$([guid]::NewGuid().ToString('N'))"
-if (-not $IsLinux -or $PSVersionTable.PSVersion.Major -ne 7 -or $PSVersionTable.PSVersion.Minor -ne 4 -or [Environment]::Version.Major -ne 8) {
-  throw 'Use the Linux PowerShell 7.4 worker family (.NET 8) for this offline qualification.'
+if (-not $IsLinux -or $PSVersionTable.PSVersion.Major -ne 7 -or $PSVersionTable.PSVersion.Minor -ne 6 -or [Environment]::Version.Major -ne 10) {
+  throw 'Use the Linux PowerShell 7.6 worker family (.NET 10) for this offline qualification.'
 }
 $env:TMPDIR = $work
 $null = New-Item -ItemType Directory -Path $work

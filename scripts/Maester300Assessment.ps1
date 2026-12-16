@@ -1,3 +1,4 @@
+#Requires -Version 7.6
 function ConvertFrom-Maester300Evidence {
   param($Evidence, [string]$Source)
 

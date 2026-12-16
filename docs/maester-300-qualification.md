@@ -1,7 +1,7 @@
 # Offline Maester 3.0.0 qualification for Azure Functions
 
-The normal azd deploy path uses Maester 2.2.0 and the existing Linux PowerShell
-7.4 settings for FC1, B1, and Y1. The offline ZIP builder additionally accepts
+The normal azd deploy path uses Maester 2.2.0 and the Linux PowerShell
+7.6 settings for FC1 and B1. The offline ZIP builder additionally accepts
 an explicit 3.0.0 candidate built from local archives. Both builds use the same
 staging, module verification, dependency configuration, and ZIP code. The
 candidate ZIP adds the 3.0 assessment adapter and replaces only the Maester
@@ -21,16 +21,13 @@ using this adapter in a hosted pilot.
 
 ## Reproduce
 
-Use Linux PowerShell 7.4 and a writable scratch directory with at least 1 GiB
-available. The tested engine is the official [PowerShell 7.4.17 Linux x64 release](https://github.com/PowerShell/PowerShell/releases/tag/v7.4.17)
-on .NET 8.0.28. Its archive SHA-256 is
-`dcfe6060fc86abcb859ce1f8f80843ce50bab0585396de56380ed9f25176ac6d`.
+Use Linux PowerShell 7.6 on .NET 10 and a writable scratch directory with at least 1 GiB available.
 Gather the Gallery archives in `runtime-packages.lock.json` plus the candidate
 above, named `<name>.<version>.nupkg`. The fixture supports running with
 networking disabled and substitutes the Azure and tenant calls.
 
 ```sh
-/path/to/7.4/pwsh -NoProfile -NonInteractive \
+/path/to/7.6/pwsh -NoProfile -NonInteractive \
   -File tests/Invoke-Maester300Qualification.ps1 \
   -PackageDirectory /path/to/packages -ScratchDirectory /path/to/scratch
 ```
@@ -98,7 +95,7 @@ Before any hosted candidate deployment, retain the known-good ZIP and its
 digest together with the host plan and worker settings, module lock,
 trigger settings, selected consent and identity, and report destinations.
 The offline rollback fixture builds the default 2.2.0 ZIP from the original
-lock, starts a fresh 7.4 process, checks the legacy Pester discovery path, and
+lock, starts a fresh PowerShell process, checks the legacy Pester discovery path, and
 uses a real legacy policy finding to verify report publication and the
 invocation-bound receipt. The earlier
 [guarded B1 ZIP trial](https://github.com/nathanmcnulty/azd-maester-functionapp/pull/32)
@@ -121,7 +118,7 @@ grant reversal separately against current use and ownership evidence.
   and IPPS, Teams, Azure, and mail separately if enabled. Candidate mail
   remains disabled pending that evidence.
 - **Worker and ZIP activation.** On an approved isolated Function, verify
-  cold and warm starts using the hosted 7.4 worker, platform module
+  cold and warm starts using the hosted PowerShell 7.6 worker, platform module
   resolution, both trigger bindings, timeout and memory headroom, ZIP
   activation, and receipt correlation. Repeat for every supported plan in
   scope, including FC1 and Y1 if promoted there. The offline harness exercises
