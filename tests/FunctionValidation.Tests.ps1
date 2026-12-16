@@ -20,6 +20,20 @@ Describe 'Function validation result correlation' {
     $result.ValidationId | Should -Be '33333333-3333-4333-8333-333333333333'
   }
 
+  It 'rejects an approved request with <TenantInput> despite an ambient tenant' -ForEach @(
+    @{ TenantInput = 'an omitted tenant'; Mode = 'approved-tenant-omitted' }
+    @{ TenantInput = 'a null tenant'; Mode = 'approved-tenant-null' }
+    @{ TenantInput = 'an empty tenant'; Mode = 'approved-tenant-empty' }
+    @{ TenantInput = 'a whitespace-only tenant'; Mode = 'approved-tenant-whitespace' }
+  ) {
+    $env:VALIDATION_TEST_MODE = $Mode
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $message = @($output) -join "`n"
+    $message | Should -Not -Match 'tenant-context-requested|host-key-requested|trigger-post-attempted'
+    $message | Should -Match 'Approved drift validation requires .*the expected tenant'
+    $LASTEXITCODE | Should -Be 1
+  }
+
   It 'rejects an ordinary success receipt for an approved request' {
     $env:VALIDATION_TEST_MODE = 'approved-ordinary'
     $output = & pwsh -NoProfile -File $harness 2>&1

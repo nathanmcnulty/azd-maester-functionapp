@@ -15,7 +15,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $approvedDrift = $PSBoundParameters.ContainsKey('ApprovedDriftRunId')
-if ($approvedDrift -and ($PSVersionTable.PSVersion -lt [version]'7.6' -or $ApprovedDriftRunId -eq [guid]::Empty -or -not $TenantId)) {
+if ($approvedDrift -and ($PSVersionTable.PSVersion -lt [version]'7.6' -or $ApprovedDriftRunId -eq [guid]::Empty -or [string]::IsNullOrWhiteSpace($TenantId))) {
   throw 'Approved drift validation requires PowerShell 7.6+, a nonempty approved request ID, and the expected tenant.'
 }
 

@@ -10,7 +10,12 @@ function Get-Date {
   return ([datetime]'2026-10-03T00:00:00Z').AddSeconds(10 * $global:tick)
 }
 function Start-Sleep { param($Seconds) }
-function Get-AzCliSubscriptionContext { return @{ id = '11111111-1111-4111-8111-111111111111'; tenantId = '22222222-2222-4222-8222-222222222222' } }
+function Get-AzCliSubscriptionContext {
+  param($SubscriptionId, $TenantId)
+  Write-Host 'tenant-context-requested'
+  if ($TenantId -ne '22222222-2222-4222-8222-222222222222') { throw 'Unexpected validation tenant.' }
+  return @{ id = '11111111-1111-4111-8111-111111111111'; tenantId = $TenantId }
+}
 function az {
   $global:LASTEXITCODE = 0
   return 'synthetic-token'
@@ -88,23 +93,30 @@ function Invoke-RestMethod {
       validationId = $receiptId
       invocationId = [guid]::NewGuid().ToString('D')
       status = $state
-      assessmentMode = if ($env:VALIDATION_TEST_MODE -eq 'approved') { 'ApprovedDrift' } else { 'Standard' }
+      assessmentMode = if ($env:VALIDATION_TEST_MODE -eq 'approved' -or $env:VALIDATION_TEST_MODE -like 'approved-tenant-*') { 'ApprovedDrift' } else { 'Standard' }
     }
   }
   throw "Unexpected REST request: $Method $Uri"
 }
 $PSStyle.OutputRendering = 'PlainText'
 try {
-  $approvedParameters = @{}
+  $env:AZURE_TENANT_ID = '22222222-2222-4222-8222-222222222222'
+  $validationParameters = @{ TenantId = '22222222-2222-4222-8222-222222222222' }
   if ($env:VALIDATION_TEST_MODE -like 'approved*') {
-    $approvedParameters.ApprovedDriftRunId = [guid]'33333333-3333-4333-8333-333333333333'
-    $approvedParameters.TenantId = '22222222-2222-4222-8222-222222222222'
+    $validationParameters.ApprovedDriftRunId = [guid]'33333333-3333-4333-8333-333333333333'
+  }
+  switch ($env:VALIDATION_TEST_MODE) {
+    'success' { $validationParameters.Remove('TenantId') }
+    'approved' { $env:AZURE_TENANT_ID = '44444444-4444-4444-8444-444444444444' }
+    'approved-tenant-omitted' { $validationParameters.Remove('TenantId') }
+    'approved-tenant-null' { $validationParameters.TenantId = $null }
+    'approved-tenant-empty' { $validationParameters.TenantId = '' }
+    'approved-tenant-whitespace' { $validationParameters.TenantId = " `t`r`n" }
   }
   $result = & (Join-Path $root 'scripts/Invoke-FunctionValidation.ps1') `
     -SubscriptionId '11111111-1111-4111-8111-111111111111' `
-    -TenantId '22222222-2222-4222-8222-222222222222' `
     -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' -StorageAccountName 'sttest' `
-    -TimeoutMinutes 1 -PassThru @approvedParameters
+    -TimeoutMinutes 1 -PassThru @validationParameters
   $result | ConvertTo-Json -Compress
   exit 0
 }
