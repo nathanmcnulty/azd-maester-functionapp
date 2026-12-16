@@ -23,7 +23,7 @@ if (-not $EnableCustomTests -and ($PSBoundParameters.ContainsKey('CustomPackageR
 
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
-foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'MaesterTimerTrigger/run.ps1') {
+foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'MaesterTimerTrigger/run.ps1', 'MaesterTimerTrigger/Invoke-MaesterRun.ps1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
     throw "Required function app file is missing: $file"
   }
@@ -79,7 +79,7 @@ try {
     $null = New-Item -ItemType Directory -Path $customRoot
     [IO.File]::WriteAllBytes((Join-Path $customRoot 'manifest.json'), $custom.ManifestBytes)
     [IO.File]::WriteAllBytes((Join-Path $customRoot 'package.zip'), $custom.ArchiveBytes)
-    $timerPath = Join-Path $stagingPath 'MaesterTimerTrigger/run.ps1'
+    $timerPath = Join-Path $stagingPath 'MaesterTimerTrigger/Invoke-MaesterRun.ps1'
     $timer = [IO.File]::ReadAllText($timerPath)
     $marker = '(?m)^\$approvedCustomManifestSha256 = \$null(?=\r?$)'
     if ([regex]::Matches($timer, $marker).Count -ne 1) { throw 'custom.activationMarkerMismatch' }

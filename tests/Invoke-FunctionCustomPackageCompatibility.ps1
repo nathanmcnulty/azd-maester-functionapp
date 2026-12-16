@@ -42,7 +42,7 @@ Describe 'Inert reviewed package' {
   $customRoot = Join-Path $work 'custom-app'
   [IO.Compression.ZipFile]::ExtractToDirectory($baselineZip.Path, $baselineRoot)
   [IO.Compression.ZipFile]::ExtractToDirectory($customZip.Path, $customRoot)
-  $timerRelative = 'MaesterTimerTrigger/run.ps1'
+  $timerRelative = 'MaesterTimerTrigger/Invoke-MaesterRun.ps1'
   $packagedPackage = Join-Path $customRoot '_maester-custom'
   if ((Test-Path (Join-Path $baselineRoot '_maester-custom')) -or $baselineZip.CustomManifestSha256) { throw 'Baseline ZIP includes a custom package.' }
   # An ambient package and opt-in variable beside the baseline runner do not activate it.

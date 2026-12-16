@@ -25,6 +25,7 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
   '@{}' | Set-Content (Join-Path $fixture 'src/requirements.psd1')
   '# Offline packaging fixture' | Set-Content (Join-Path $fixture 'src/profile.ps1')
   '# Offline timer fixture' | Set-Content (Join-Path $fixture 'src/MaesterTimerTrigger/run.ps1')
+  '# Offline runner fixture' | Set-Content (Join-Path $fixture 'src/MaesterTimerTrigger/Invoke-MaesterRun.ps1')
   @'
 param($LockPath, $DestinationRoot, $PackageNames)
 Write-TargetGuardEvent 'package' $PackageNames
