@@ -196,3 +196,99 @@ Describe 'Inert fixture' {
       Should -Throw '*custom.manifestHashMismatch*'
   }
 }
+
+Describe 'Mixed Maester build refusal through Function wrappers' {
+  BeforeAll {
+    $sourceRoot = Join-Path (Split-Path $PSScriptRoot -Parent) 'src'
+    function Connect-AzAccount { $attempts.Auth++; throw 'Unexpected Azure authentication' }
+    function Connect-MgGraph { $attempts.Auth++; throw 'Unexpected Graph authentication' }
+
+    function Get-AzAccessToken {
+      param([string]$ResourceUrl, [switch]$AsSecureString)
+      $attempts.Token++
+      [pscustomobject]@{ Token = ConvertTo-SecureString 'fixture-token' -AsPlainText -Force }
+    }
+
+    function Invoke-RestMethod {
+      [CmdletBinding()]
+      param($Method, $Uri, $Headers, $InFile, $ContentType)
+      $attempts.Publication++
+      $attempts.Uri = $Uri
+      $attempts.Body = Get-Content -LiteralPath $InFile -Raw
+    }
+
+    function Set-Content {
+      param($LiteralPath, [Parameter(ValueFromPipeline)]$Value, $Encoding)
+      process {
+        $attempts.Receipt++
+        Microsoft.PowerShell.Management\Set-Content -LiteralPath $LiteralPath -Value $Value -Encoding $Encoding
+      }
+    }
+  }
+
+  BeforeEach {
+    $app = Join-Path $TestDrive ([guid]::NewGuid())
+    $null = New-Item -ItemType Directory -Path $app
+    Copy-Item -LiteralPath "$sourceRoot/MaesterTimerTrigger", "$sourceRoot/MaesterValidationTrigger" -Destination $app -Recurse
+    $runner = "$app/MaesterTimerTrigger/Invoke-MaesterRun.ps1"
+    $adapter = Join-Path (Split-Path $sourceRoot -Parent) 'scripts/Maester300Assessment.ps1'
+    Copy-Item -LiteralPath $adapter -Destination "$app/MaesterTimerTrigger/Maester300Assessment.ps1"
+
+    $settings = @{
+      STORAGE_ACCOUNT_NAME = 'syntheticstorage'
+      WEB_APP_NAME = 'synthetic-web'
+      WEB_APP_RESOURCE_GROUP_NAME = 'synthetic-group'
+      MAIL_RECIPIENT = ''
+    }
+    $savedSettings = @{}
+    foreach ($name in $settings.Keys) {
+      $savedSettings[$name] = [Environment]::GetEnvironmentVariable($name)
+      [Environment]::SetEnvironmentVariable($name, $settings[$name])
+    }
+    $attempts = @{ Auth = 0; Token = 0; Publication = 0; Receipt = 0 }
+    $request = [guid]::NewGuid().ToString('D')
+    $invocation = [guid]::NewGuid().ToString('D')
+  }
+
+  AfterEach {
+    foreach ($name in $savedSettings.Keys) {
+      [Environment]::SetEnvironmentVariable($name, $savedSettings[$name])
+    }
+  }
+
+  It 'refuses the mixed build from Maester<Trigger>Trigger before any transport or receipt' -ForEach @(
+    @{ Trigger = 'Timer' }
+    @{ Trigger = 'Validation' }
+  ) {
+    # Simulate the approved digest stamp the custom package builder writes.
+    $source = Get-Content -LiteralPath $runner -Raw
+    $stamp = '$approvedCustomManifestSha256 = $null'
+    $source.Contains($stamp) | Should -BeTrue
+    $replacement = '$approvedCustomManifestSha256 = ' + "'$('a' * 64)'"
+    $source.Replace($stamp, $replacement) | Microsoft.PowerShell.Management\Set-Content -LiteralPath $runner
+    $method = "Maester${Trigger}Trigger"
+    $arguments = @{ TriggerMetadata = @{ sys = @{ MethodName = $method; RandGuid = $invocation } } }
+    if ($Trigger -eq 'Timer') { $arguments.Timer = @{ IsPastDue = $false } }
+    else { $arguments.ValidationRequest = $request }
+
+    { & "$app/$method/run.ps1" @arguments } | Should -Throw -ExpectedMessage 'custom.qualificationBuildNotSupported'
+    "Auth=$($attempts.Auth), Token=$($attempts.Token), Publication=$($attempts.Publication), Receipt=$($attempts.Receipt)" |
+      Should -BeExactly 'Auth=0, Token=0, Publication=0, Receipt=0'
+  }
+
+  It 'still writes a correlated failed receipt for a valid validation invocation with incompatible mail settings' {
+    $env:MAIL_RECIPIENT = 'fixture@example.invalid'
+    $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocation } }
+
+    { & "$app/MaesterValidationTrigger/run.ps1" -ValidationRequest $request -TriggerMetadata $metadata } |
+      Should -Throw -ExpectedMessage 'Mail must be disabled for the Maester 3.0 qualification build.'
+    "Auth=$($attempts.Auth), Token=$($attempts.Token), Publication=$($attempts.Publication), Receipt=$($attempts.Receipt)" |
+      Should -BeExactly 'Auth=0, Token=1, Publication=1, Receipt=1'
+    $attempts.Uri | Should -BeExactly "https://syntheticstorage.blob.core.windows.net/validation/$request.json"
+    $receipt = $attempts.Body | ConvertFrom-Json
+    $receipt.schemaVersion | Should -Be 1
+    $receipt.validationId | Should -BeExactly $request
+    $receipt.invocationId | Should -BeExactly $invocation
+    $receipt.status | Should -BeExactly 'Failed'
+  }
+}

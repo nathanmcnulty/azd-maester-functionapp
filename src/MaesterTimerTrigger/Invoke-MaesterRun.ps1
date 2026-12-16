@@ -182,6 +182,13 @@ if ($Timer.IsPastDue) {
   Write-Step 'Timer trigger is past due. Running immediately.'
 }
 
+# Reject an incompatible package before failed validation receipts can use storage.
+$candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
+$isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
+if ($isMaester300Candidate -and $approvedCustomManifestSha256) {
+  throw 'custom.qualificationBuildNotSupported'
+}
+
 try {
 
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
@@ -194,11 +201,8 @@ $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
-$candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
-$isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
-if ($isMaester300Candidate) {
-  if ($approvedCustomManifestSha256) { throw 'custom.qualificationBuildNotSupported' }
-  if ($MailRecipient) { throw 'Mail must be disabled for the Maester 3.0 qualification build.' }
+if ($isMaester300Candidate -and $MailRecipient) {
+  throw 'Mail must be disabled for the Maester 3.0 qualification build.'
 }
 
 $customPackage = $null
