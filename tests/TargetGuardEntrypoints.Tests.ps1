@@ -5,7 +5,7 @@ BeforeAll {
   $scripts = Join-Path $fixture 'scripts'
   $bin = Join-Path $fixture 'bin'
   $null = New-Item -ItemType Directory -Path $scripts, $bin, (Join-Path $fixture 'src/MaesterTimerTrigger')
-  foreach ($name in @('Deploy-FunctionCode.ps1', 'New-FunctionPackage.ps1', 'Setup-PostDeploy.ps1', 'Run-AzdPreUp.ps1', 'Invoke-FunctionValidation.ps1', 'Resolve-DeploymentTargets.ps1', 'FunctionValidation.Core.psm1')) {
+  foreach ($name in @('Deploy-FunctionCode.ps1', 'New-FunctionPackage.ps1', 'Setup-PostDeploy.ps1', 'Run-AzdPreUp.ps1', 'Invoke-FunctionValidation.ps1', 'Resolve-DeploymentTargets.ps1', 'FunctionValidation.Core.psm1', 'FunctionConsentGate.psm1')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/$name") -Destination $scripts
   }
   Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/vendor') -Destination $scripts -Recurse
@@ -31,6 +31,7 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
     '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
   }
   '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+  '# Offline assessment fixture' | Set-Content (Join-Path $fixture 'src/MaesterTimerTrigger/Maester300Assessment.ps1')
   @'
 param($LockPath, $DestinationRoot, $PackageNames)
 Write-TargetGuardEvent 'package' $PackageNames
@@ -117,27 +118,15 @@ Describe 'Actual direct ZIP entrypoint target guards' {
 }
 
 Describe 'Actual optional Exchange setup caller' {
-  It 'forwards the validated tenant through the real Exchange token splat and ZIP caller splat' {
-    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'valid'
+  It 'forwards the selected tenant and subscription to the ZIP caller for a preapproved managed identity' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'valid-no-optional-workload'
     $result.ExitCode | Should -Be 0 -Because $result.Output
-    $exchangeTokens = @($result.Events | Where-Object { $_.kind -eq 'token' -and $_.data -contains 'https://outlook.office365.com' })
-    $exchangeTokens.Count | Should -Be 1
-    $tokenArgs = $exchangeTokens[0].data
-    $tokenArgs[[Array]::IndexOf($tokenArgs, '--tenant') + 1] | Should -Be '22222222-2222-4222-8222-222222222222'
-    $tokenArgs | Should -Not -Contain '--subscription'
-    $connect = @($result.Events | Where-Object kind -eq 'exchange-connect')
-    $connect.Count | Should -Be 1
-    $connect[0].data.AccessToken | Should -Be 'offline-exchange-token'
-    $connect[0].data.Organization | Should -Be 'guard-test.onmicrosoft.com'
     $deploy = @($result.Events | Where-Object kind -eq 'setup-deploy')
     $deploy.Count | Should -Be 1
     $deploy[0].data.TenantId | Should -Be '22222222-2222-4222-8222-222222222222'
     $deploy[0].data.SubscriptionId | Should -Be '11111111-1111-4111-8111-111111111111'
-    $deploy[0].data.IncludeExchange.IsPresent | Should -BeTrue
-    foreach ($kind in @('exchange-app-role', 'exchange-service-principal', 'exchange-rbac')) {
-      @($result.Events | Where-Object kind -eq $kind).Count | Should -Be 1
-      [Array]::IndexOf($result.Events.kind, 'exchange-connect') | Should -BeLessThan ([Array]::IndexOf($result.Events.kind, $kind))
-    }
+    $deploy[0].data.IncludeExchange.IsPresent | Should -BeFalse
+    @($result.Events | Where-Object kind -in @('graph-permissions', 'exchange-connect', 'exchange-app-role', 'exchange-service-principal', 'exchange-rbac')).Count | Should -Be 0
   }
   It 'stops failed <Scenario> target validation before any role or deployment change' -ForEach @(
     @{ Scenario = 'wrong-tenant' }, @{ Scenario = 'wrong-subscription' }, @{ Scenario = 'stale-enabled' },
@@ -155,23 +144,14 @@ Describe 'Actual optional Exchange setup caller' {
     @($result.Events | Where-Object kind -eq 'metadata').Count | Should -Be 2
     @($result.Events | Where-Object kind -in @('graph-connect', 'exchange-connect', 'exchange-app-role', 'exchange-service-principal', 'exchange-rbac', 'setup-deploy')).Count | Should -Be 0
   }
-  It 'keeps Exchange role mutations blocked when token validation fails and the optional step is skipped' {
-    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'wrong-exchange-token-skip'
-    $result.ExitCode | Should -Be 0 -Because $result.Output
-    @($result.Events | Where-Object kind -in @('exchange-connect', 'exchange-app-role', 'exchange-service-principal', 'exchange-rbac')).Count | Should -Be 0
-    $failures = @($result.Events | Where-Object kind -eq 'step-failure')
-    $failures.Count | Should -Be 1
-    $failures[0].data.message | Should -Match 'Exchange Online token acquisition failed'
-    @($result.Events | Where-Object { $_.kind -eq 'token' -and $_.data -contains 'https://outlook.office365.com' }).Count | Should -Be 1
-    @($result.Events | Where-Object kind -eq 'setup-deploy').Count | Should -Be 1
-  }
-  It 'rejects a token from the wrong tenant before Exchange app-role, service-principal or RBAC changes' {
-    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'wrong-exchange-token'
+  It 'blocks optional Exchange grant setup until the tenant-owned setup client is integrated' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'valid'
     $result.ExitCode | Should -Be 1
-    $result.Output | Should -Match 'Exchange Online token acquisition failed'
-    @($result.Events | Where-Object kind -in @('exchange-connect', 'exchange-app-role', 'exchange-service-principal', 'exchange-rbac', 'setup-deploy')).Count | Should -Be 0
-    @($result.Events | Where-Object { $_.kind -eq 'token' -and $_.data -contains 'https://outlook.office365.com' }).Count | Should -Be 1
+    $result.Output | Should -Match 'consent.setupClientPrerequisiteRequired'
+    Assert-NoCloudMutation $result
+    @($result.Events | Where-Object kind -in @('environment-write', 'graph-connect', 'exchange-connect', 'setup-deploy')).Count | Should -Be 0
   }
+
 }
 
 Describe 'Actual preup and validation entrypoints' {

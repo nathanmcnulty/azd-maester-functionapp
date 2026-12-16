@@ -78,6 +78,7 @@ Describe 'Unconfirmed Function deployment' {
     $bin = Join-Path $fixture 'bin'
     $null = New-Item -ItemType Directory -Path $scripts, (Join-Path $src 'MaesterTimerTrigger'), $bin
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/FunctionValidation.Core.psm1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/vendor') -Destination $scripts -Recurse
     '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $src 'host.json')
@@ -90,6 +91,7 @@ Describe 'Unconfirmed Function deployment' {
       '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
     }
     '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+    '# Offline assessment fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Maester300Assessment.ps1')
     # This fixture starts after successful module verification, covered above.
     'param($LockPath, $DestinationRoot, $PackageNames)' | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
     $stubScriptPath = Join-Path $bin 'az-stub.ps1'

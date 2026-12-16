@@ -72,7 +72,8 @@ param($Timer, $TriggerMetadata, [string]$ValidationId)
     $template.parameters.functionAppPlan.defaultValue | Should -Be 'FC1'
     $template.variables.isFlexConsumption | Should -Be "[equals(parameters('functionAppPlan'), 'FC1')]"
     $template.variables.isDedicatedPlan | Should -Be "[equals(parameters('functionAppPlan'), 'B1')]"
-    $plan = @($template.resources | Where-Object type -eq 'Microsoft.Web/serverfarms')[0]
+    $resources = if ($template.resources -is [Collections.IDictionary]) { $template.resources.Values } else { $template.resources }
+    $plan = @($resources | Where-Object { $_['type'] -eq 'Microsoft.Web/serverfarms' })[0]
     $plan.sku | Should -Be "[if(variables('isFlexConsumption'), createObject('name', 'FC1', 'tier', 'FlexConsumption'), createObject('name', parameters('functionAppPlan'), 'tier', 'Basic'))]"
     ($template | ConvertTo-Json -Depth 100) | Should -Match "'alwaysOn', variables\('isDedicatedPlan'\)"
   }

@@ -26,9 +26,17 @@ After `azd init -t nathanmcnulty/azd-maester-functionapp`, run from the template
 
 ## Versioning and shared components
 
-This template uses the stable Maester module `2.2.0`. Shared azd hooks,
-permission setup, and the optional report web app are vendored from
+This template uses the locked Maester module `3.0.0` (PowerShell Gallery SHA-256
+`56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10`) on the hosted
+Linux PowerShell 7.6 worker on FC1 and B1. Shared azd hooks,
+permission setup, and the optional report web app remain vendored from
 `nathanmcnulty/azd-reference` and recorded in `azd-components.lock.json`.
+
+See [docs/maester-300-qualification.md](docs/maester-300-qualification.md) for
+offline PowerShell 7.6 qualification, 2.2.0 compatibility notes, open dependency
+analysis (`#43`–`#48`), and rollback details, and
+[docs/maester-300-lab-acceptance.md](docs/maester-300-lab-acceptance.md) for the
+scoped hosted lab acceptance gates.
 
 The original multi-variant catalog remains available at
 [`nathanmcnulty/azd-maester`](https://github.com/nathanmcnulty/azd-maester) while
@@ -148,12 +156,12 @@ The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked
 ## Runtime behavior
 
 - Weekly schedule (Sunday midnight UTC). To run at a different time or frequency, edit the `schedule` value in `src/MaesterTimerTrigger/function.json` (e.g. `"0 30 6 * * 1"` for Monday 6:30 UTC), then re-deploy the function code.
-- Default plan: FC1 (Flex Consumption) — serverless, pay-per-execution, 30-minute timeout. Alternatively set `FUNCTION_APP_PLAN` to `B1` (App Service Basic). Both supported plans use a 30-minute function timeout.
-- Existing Linux Consumption (Y1) apps need a separate migration to Flex Consumption before moving to PowerShell 7.6. Follow the [Azure Functions migration guide](https://learn.microsoft.com/azure/azure-functions/migration/migrate-plan-consumption-to-flex) and validate the new app before retiring the original.
-- All plans bundle exact modules from `runtime-packages.lock.json`; `scripts/Deploy-FunctionCode.ps1` verifies package SHA-256 before zip deployment. Managed dependencies are disabled. Update the lock only after reviewing and testing the exact new packages.
+- FC1 (Flex Consumption) is the default. Set `FUNCTION_APP_PLAN` to `B1` for App Service Basic. Both use a 30-minute function timeout.
+- Existing Linux Consumption (Y1) apps require a separate [migration to Flex Consumption](https://learn.microsoft.com/azure/azure-functions/migration/migrate-plan-consumption-to-flex) before moving to PowerShell 7.6. Validate the new app before retiring the original.
+- All plans bundle exact modules from `runtime-packages.lock.json`; `scripts/Deploy-FunctionCode.ps1` calls `scripts/New-FunctionPackage.ps1` to verify package SHA-256 before zip deployment. Managed dependencies are disabled. Update the lock only after reviewing and testing the exact new packages.
 - The Azure Functions extension bundle is constrained to the available 4.32.0 release; the Functions host obtains this platform bundle from Microsoft's CDN.
-- Runner script: `src/MaesterTimerTrigger/Invoke-MaesterRun.ps1`
-- On-demand validation invokes `src/MaesterValidationTrigger` with a new request ID and waits for its private `validation/<request ID>.json` completion receipt. A timeout, failed invocation, or missing receipt fails validation; a scheduled run or a fresh `latest.html` cannot satisfy it.
+- Shared runner: `src/MaesterTimerTrigger/Invoke-MaesterRun.ps1` with strict Maester 3.0 schema 2.1 evidence validation in `src/MaesterTimerTrigger/Maester300Assessment.ps1`. Built-in controls run with packs, ambient configuration, interactive Graph connection, version checks, and telemetry disabled by default. Supported optional workloads (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`, `INCLUDE_AZURE`), `MAIL_RECIPIENT` (sent via `Send-MtMail` only after evidence validation and report publication succeed), and optional Web App publication are preserved.
+- On-demand validation invokes `src/MaesterValidationTrigger` with a new request ID and waits for its private `validation/<request ID>.json` completion receipt. A timeout, failed invocation, typed runtime error, malformed/mismatched evidence, or missing receipt fails validation; a scheduled run or a fresh `latest.html` cannot satisfy it.
 - Outputs:
   - `archive/maester-report-<timestamp>.html.gz`
   - `latest/latest.html`

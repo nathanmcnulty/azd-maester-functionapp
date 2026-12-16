@@ -110,6 +110,13 @@ function global:Invoke-RestMethod {
   if ($global:TargetGuardEntryPoint -eq 'Validation' -and $global:TargetGuardScenario -eq 'change-before-trigger' -and $Method -eq 'POST' -and $Uri -like '*/host/default/listkeys?*') {
     return @{ masterKey = 'offline-function-key' }
   }
+  if ($Method -eq 'POST' -and $Uri -like '*/sites/func-test/config/appsettings/list?*') {
+    return [pscustomobject]@{ properties = [pscustomobject]@{
+        STORAGE_ACCOUNT_NAME = 'sttest'; WEB_APP_NAME = ''; WEB_APP_RESOURCE_GROUP_NAME = ''
+        MAIL_SENDER = ''; MAIL_RECIPIENT = ''
+      }
+    }
+  }
   if (($global:TargetGuardEntryPoint -ne 'Setup' -and $global:TargetGuardScenario -ne 'change-before-trigger') -or $Method -ne 'GET') { throw 'Unexpected HTTP operation was blocked.' }
   $scope = "/subscriptions/$global:TargetGuardSubscription/resourceGroups/rg-test"
   $tags = @{ workload = 'maester'; solution = 'function-app'; environment = 'guard-test'; managedBy = 'azd' }
@@ -153,7 +160,27 @@ function global:Import-Module {
   param($Name, [switch]$Force)
   $module = Microsoft.PowerShell.Core\Import-Module -Name $Name -Force:$Force -Global -PassThru
   if ($global:TargetGuardEntryPoint -eq 'Setup' -and $Name -like '*Maester-SetupHelpers.psm1') {
-    function global:Invoke-GraphRestRequest { param($Method, $Uri, $TenantId); return $null }
+    function global:Invoke-GraphRestRequest {
+      param($Method, $Uri, $TenantId)
+      if ($Method -ne 'GET' -or $TenantId -ne $global:TargetGuardTenant) { throw 'Unexpected Graph target or write was blocked.' }
+      $graphResource = '33333333-3333-4333-8333-333333333333'
+      $roles = Get-MaesterExpectedGraphRoleNames -PermissionProfile Minimal
+      if ($Uri.StartsWith('https://graph.microsoft.com/v1.0/servicePrincipals?', [StringComparison]::Ordinal)) {
+        return [pscustomobject]@{ value = @([pscustomobject]@{
+            id = $graphResource; appId = '00000003-0000-0000-c000-000000000000'
+            appRoles = @($roles | ForEach-Object { [pscustomobject]@{
+                id = "role-$_"; value = $_; isEnabled = $true; allowedMemberTypes = @('Application')
+              } })
+          }) }
+      }
+      if ($Uri -like "*/servicePrincipals/$global:TargetGuardPrincipal/appRoleAssignments") {
+        return [pscustomobject]@{ value = @($roles | ForEach-Object { [pscustomobject]@{
+              id = "assigned-$_"; principalId = $global:TargetGuardPrincipal; resourceId = $graphResource; appRoleId = "role-$_"
+            } }) }
+      }
+      if ($Uri -like '*/me?*') { return $null }
+      throw "Unexpected Graph read was blocked: $Uri"
+    }
     function global:Connect-MgGraphSilent {
       param($TenantId, $Scopes)
       Write-TargetGuardEvent 'graph-connect' @{ tenant = $TenantId }
@@ -192,7 +219,8 @@ try {
       & (Join-Path $FixtureRoot 'scripts/Deploy-FunctionCode.ps1') @invoke -FunctionAppName 'func-test' -Plan B1 -DeploymentTimeoutSeconds 10
     }
     'Setup' {
-      & (Join-Path $FixtureRoot 'scripts/Setup-PostDeploy.ps1') @invoke -EnvironmentName 'guard-test' -IncludeExchange -Plan B1
+      $includeExchange = $Scenario -ne 'valid-no-optional-workload'
+      & (Join-Path $FixtureRoot 'scripts/Setup-PostDeploy.ps1') @invoke -EnvironmentName 'guard-test' -PermissionProfile Minimal -IncludeExchange:$includeExchange -Plan B1
     }
     'PreUp' {
       & (Join-Path $FixtureRoot 'scripts/Run-AzdPreUp.ps1')
