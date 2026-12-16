@@ -5,7 +5,7 @@ BeforeAll {
   $scripts = Join-Path $fixture 'scripts'
   $bin = Join-Path $fixture 'bin'
   $null = New-Item -ItemType Directory -Path $scripts, $bin, (Join-Path $fixture 'src/MaesterTimerTrigger')
-  foreach ($name in @('Deploy-FunctionCode.ps1', 'Setup-PostDeploy.ps1', 'Run-AzdPreUp.ps1', 'Invoke-FunctionValidation.ps1', 'Resolve-DeploymentTargets.ps1', 'FunctionValidation.Core.psm1')) {
+  foreach ($name in @('Deploy-FunctionCode.ps1', 'New-FunctionPackage.ps1', 'Setup-PostDeploy.ps1', 'Run-AzdPreUp.ps1', 'Invoke-FunctionValidation.ps1', 'Resolve-DeploymentTargets.ps1', 'FunctionValidation.Core.psm1')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/$name") -Destination $scripts
   }
   Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/vendor') -Destination $scripts -Recurse
@@ -24,6 +24,13 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
   '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $fixture 'src/host.json')
   '@{}' | Set-Content (Join-Path $fixture 'src/requirements.psd1')
   '# Offline packaging fixture' | Set-Content (Join-Path $fixture 'src/profile.ps1')
+  foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
+    $triggerDir = Join-Path (Join-Path $fixture 'src') $trigger
+    New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null
+    '{}' | Set-Content (Join-Path $triggerDir 'function.json')
+    '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
+  }
+  '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
   @'
 param($LockPath, $DestinationRoot, $PackageNames)
 Write-TargetGuardEvent 'package' $PackageNames
