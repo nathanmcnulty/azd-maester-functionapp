@@ -9,9 +9,13 @@ Describe 'Maester runner result boundary' {
     $runnerPath = Join-Path $repoRoot 'src/MaesterTimerTrigger/Invoke-MaesterRun.ps1'
     $source = Get-Content -LiteralPath $runnerPath -Raw
     $start = $source.IndexOf('Write-Step "Running Invoke-Maester')
-    $end = $source.IndexOf('if ($approvedDriftRun) {', $source.IndexOf('# Publish to web app', $start))
-    if ($start -lt 0 -or $end -le $start) { throw 'Could not isolate the production Maester run and report block.' }
-    $runBlock = $source.Substring($start, $end - $start)
+    $publishStart = $source.IndexOf("Write-Step 'Maester run completed", $start)
+    $legacyEnd = $source.LastIndexOf("}", $publishStart)
+    $end = $source.IndexOf('if ($approvedDriftRun) {', $source.IndexOf('# Publish to web app', $publishStart))
+    if ($start -lt 0 -or $legacyEnd -le $start -or $end -le $publishStart) {
+      throw 'Could not isolate the production Maester run and report block.'
+    }
+    $runBlock = $source.Substring($start, $legacyEnd - $start) + $source.Substring($publishStart, $end - $publishStart)
     $harness = @'
 $ErrorActionPreference = 'Continue'
 $maesterInvokeParameters = @{}
@@ -204,6 +208,33 @@ function Invoke-RestMethod {
       Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'archive-succeeded') | Should -BeFalse
     }
     finally { $env:RUNNER_TEST_EXPIRED = $null }
+  }
+
+  It 'rejects <mode> before a Maester 3.0 runner can load an adapter or reach transport' -ForEach @(
+    @{ mode = 'an approved request'; packaged = $false }
+    @{ mode = 'an approved package'; packaged = $true }
+  ) {
+    $repoRoot = Split-Path $PSScriptRoot -Parent
+    $fixtureRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $timer = Join-Path $fixtureRoot 'MaesterTimerTrigger'
+    $validation = Join-Path $fixtureRoot 'MaesterValidationTrigger'
+    $null = New-Item -ItemType Directory -Path $timer, $validation
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'src/MaesterTimerTrigger/run.ps1'),
+      (Join-Path $repoRoot 'src/MaesterTimerTrigger/Invoke-MaesterRun.ps1') -Destination $timer
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'src/MaesterValidationTrigger/run.ps1') -Destination $validation
+    Set-Content -LiteralPath (Join-Path $timer 'Maester300Assessment.ps1') -Value "throw 'unexpected adapter load'"
+
+    if ($packaged) {
+      $null = New-Item -ItemType Directory -Path (Join-Path $fixtureRoot 'ApprovedDrift')
+      { & (Join-Path $timer 'run.ps1') -Timer @{ IsPastDue = $false } } |
+        Should -Throw '*drift.requiresMaester220*'
+    }
+    else {
+      $requestId = '00000000-0000-0000-0000-000000000002'
+      $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = [guid]::NewGuid() } }
+      { & (Join-Path $validation 'run.ps1') -ValidationRequest "approved-drift:$requestId" -TriggerMetadata $metadata } |
+        Should -Throw '*drift.requiresMaester220*'
+    }
   }
 
   It 'fails an approved drift run when its private archive write fails' {

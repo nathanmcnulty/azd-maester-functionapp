@@ -199,8 +199,14 @@ if ($Timer.IsPastDue) {
 $driftRequest = $null
 $approvedDriftRun = $null
 $ownsApprovedDriftRun = $false
-try {
 $functionPackageRoot = Split-Path $PSScriptRoot -Parent
+$candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
+$isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
+$hasApprovedDriftPackage = Test-Path -LiteralPath (Join-Path $functionPackageRoot 'ApprovedDrift')
+if ($isMaester300Candidate -and ($ApprovedDrift -or $hasApprovedDriftPackage)) {
+  throw 'drift.requiresMaester220'
+}
+try {
 if ($ApprovedDrift) {
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.FunctionDrift.psm1') -Force -ErrorAction Stop
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.DriftInputs.psm1') -Force -ErrorAction Stop
@@ -209,7 +215,7 @@ if ($ApprovedDrift) {
     -FunctionAppName $env:WEBSITE_SITE_NAME -EnvironmentName $env:MAESTER_ENVIRONMENT_NAME
   if (-not $driftRequest) { throw 'drift.approvedPackageMissing' }
 }
-elseif ($ValidationId -and (Test-Path -LiteralPath (Join-Path $functionPackageRoot 'ApprovedDrift'))) {
+elseif ($ValidationId -and $hasApprovedDriftPackage) {
   throw 'drift.explicitValidationRequired'
 }
 
@@ -232,7 +238,13 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-Import-LockedModule -Name 'Maester' -Version '2.2.0'
+if ($isMaester300Candidate) {
+  if ($MailRecipient) { throw 'Mail must be disabled for the Maester 3.0 qualification build.' }
+  Import-LockedModule -Name 'Maester' -Version '3.0.0'
+}
+else {
+  Import-LockedModule -Name 'Maester' -Version '2.2.0'
+}
 Import-LockedModule -Name 'Pester' -Version '6.2.0'
 Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
 if ($includeExchange) {
@@ -417,6 +429,13 @@ if ($includeAzure) {
 # Run Maester tests
 # ──────────────────────────────────────────────
 
+if ($isMaester300Candidate) {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
+  Write-Step "Temp output folder: $tempRoot"
+  . $candidateAdapter
+  $outputHtmlPath = Invoke-Maester300Assessment -OutputDirectory $tempRoot
+}
+else {
 $lockedMaesterRoot = Join-Path $functionPackageRoot 'Modules/Maester/2.2.0'
 $maesterModule = Get-Module -Name Maester |
   Where-Object { $_.Version -eq [version]'2.2.0' -and $_.ModuleBase -eq $lockedMaesterRoot } |
@@ -557,6 +576,7 @@ else {
   else {
     throw 'Invoke-Maester did not generate a nonempty HTML report.'
   }
+}
 }
 
 Write-Step 'Maester run completed. Report generated successfully.'

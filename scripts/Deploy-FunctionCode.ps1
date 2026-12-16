@@ -71,86 +71,85 @@ else {
   $temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
 }
 
-$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$srcPath = Join-Path -Path $projectRoot -ChildPath 'src'
-if (-not (Test-Path -Path $srcPath -PathType Container)) {
-  throw "Function app source directory was not found: $srcPath"
-}
-
-$requiredFiles = @('host.json', 'requirements.psd1', 'profile.ps1')
-foreach ($file in $requiredFiles) {
-  $filePath = Join-Path -Path $srcPath -ChildPath $file
-  if (-not (Test-Path -Path $filePath)) {
-    throw "Required function app file is missing: $filePath"
-  }
-}
-
-$triggerPath = Join-Path -Path $srcPath -ChildPath 'MaesterTimerTrigger'
-if (-not (Test-Path -Path $triggerPath -PathType Container)) {
-  throw "Timer trigger function directory was not found: $triggerPath"
-}
-
-# Keep approved input copies beneath an owner-protected, exclusive directory.
-$privateBuild = $null
 if ($buildApprovedDrift) {
+  $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+  $srcPath = Join-Path -Path $projectRoot -ChildPath 'src'
+  if (-not (Test-Path -Path $srcPath -PathType Container)) {
+    throw "Function app source directory was not found: $srcPath"
+  }
+
+  $requiredFiles = @('host.json', 'requirements.psd1', 'profile.ps1')
+  foreach ($file in $requiredFiles) {
+    $filePath = Join-Path -Path $srcPath -ChildPath $file
+    if (-not (Test-Path -Path $filePath)) {
+      throw "Required function app file is missing: $filePath"
+    }
+  }
+
+  $triggerPath = Join-Path -Path $srcPath -ChildPath 'MaesterTimerTrigger'
+  if (-not (Test-Path -Path $triggerPath -PathType Container)) {
+    throw "Timer trigger function directory was not found: $triggerPath"
+  }
+
+  # Keep approved input copies beneath an owner-protected, exclusive directory.
+  $privateBuild = $null
   Import-Module (Join-Path $srcPath 'MaesterDrift/Maester.DriftRun.psm1') -Force
   $privateBuild = New-MaesterDriftRunRoot
   $stagingPath = Join-Path $privateBuild.StagingParent 'package'
   $zipPath = Join-Path ([IO.Path]::GetDirectoryName($ApprovedDriftOutputPath)) ('.maester-zip-' + [guid]::NewGuid().ToString('N'))
-}
-else {
-  $stagingPath = Join-Path -Path $temporaryRoot -ChildPath "func-staging-$([guid]::NewGuid().ToString('N'))"
-  $zipFileName = "function-app-deploy-$(Get-Date -Format 'yyyyMMddHHmmss')-$([guid]::NewGuid().ToString('N')).zip"
-  $zipPath = Join-Path -Path $temporaryRoot -ChildPath $zipFileName
-}
-$ownsZip = $false
-try {
-  Copy-Item -Path $srcPath -Destination $stagingPath -Recurse -Force
+  $ownsZip = $false
+  try {
+    Copy-Item -Path $srcPath -Destination $stagingPath -Recurse -Force
 
-  # An explicit, independently approved input is the only package opt-in.
-  if (Test-Path -LiteralPath (Join-Path $stagingPath 'ApprovedDrift')) {
-    throw 'The Function source tree must not contain an approved drift package.'
-  }
-  if ($buildApprovedDrift) {
+    # An explicit, independently approved input is the only package opt-in.
+    if (Test-Path -LiteralPath (Join-Path $stagingPath 'ApprovedDrift')) {
+      throw 'The Function source tree must not contain an approved drift package.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Maester300Assessment.ps1')) {
+      throw 'Approved drift packages require Maester 2.2.0.'
+    }
+    $lockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
+    $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
+    $maester = @($lock.packages | Where-Object name -CEQ 'Maester')
+    if ($maester.Count -ne 1 -or $maester[0].version -cne '2.2.0') {
+      throw 'Approved drift packages require Maester 2.2.0.'
+    }
     Import-Module (Join-Path $stagingPath 'MaesterDrift/Maester.FunctionDrift.psm1') -Force
     Add-FunctionDriftPackage -PackageRoot $stagingPath -FunctionAppName $FunctionAppName `
       -ApprovalPath $ApprovedDriftApprovalPath -ExpectedApprovalSha256 $ApprovedDriftApprovalSha256 -InputRoot $ApprovedDriftInputRoot
-  }
 
-  $hostJsonPath = Join-Path -Path $stagingPath -ChildPath 'host.json'
+    $hostJsonPath = Join-Path -Path $stagingPath -ChildPath 'host.json'
 
-  # Bundle exact, SHA-256 verified modules for every hosting plan. Managed
-  # dependencies and Save-Module can otherwise drift between deployments.
-  $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
-  $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }
-  $hostJson | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $hostJsonPath -Encoding utf8
-  Set-Content -LiteralPath (Join-Path $stagingPath 'requirements.psd1') -Value '@{}' -Encoding utf8
+    # Bundle exact, SHA-256 verified modules for every hosting plan. Managed
+    # dependencies and Save-Module can otherwise drift between deployments.
+    $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
+    $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }
+    $hostJson | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $hostJsonPath -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $stagingPath 'requirements.psd1') -Value '@{}' -Encoding utf8
 
-  $moduleNames = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Maester', 'Pester', 'DnsClient-PS')
-  if ($IncludeExchange) { $moduleNames += @('ExchangeOnlineManagement', 'PackageManagement', 'PowerShellGet') }
-  if ($IncludeTeams) { $moduleNames += 'MicrosoftTeams' }
-  $modulesPath = Join-Path $stagingPath 'Modules'
-  New-Item -ItemType Directory -Path $modulesPath -Force | Out-Null
-  $installerParameters = @{
-    LockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
-    DestinationRoot = $modulesPath
-    PackageNames = $moduleNames
-  }
-  if ($buildApprovedDrift) {
+    $moduleNames = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Maester', 'Pester', 'DnsClient-PS')
+    if ($IncludeExchange) { $moduleNames += @('ExchangeOnlineManagement', 'PackageManagement', 'PowerShellGet') }
+    if ($IncludeTeams) { $moduleNames += 'MicrosoftTeams' }
+    $modulesPath = Join-Path $stagingPath 'Modules'
+    New-Item -ItemType Directory -Path $modulesPath -Force | Out-Null
+    $installerParameters = @{
+      LockPath = $lockPath
+      DestinationRoot = $modulesPath
+      PackageNames = $moduleNames
+    }
     $installerParameters['PackageDirectory'] = $ApprovedDriftModulePackageDirectory
-  }
-  & (Join-Path $PSScriptRoot 'Install-LockedModules.ps1') @installerParameters
-  if (-not $?) { throw 'Locked module installer did not complete.' }
+    & (Join-Path $PSScriptRoot 'Install-LockedModules.ps1') @installerParameters
+    if (-not $?) { throw 'Locked module installer did not complete.' }
 
-  Write-Host "Creating deployment package from staging directory"
+    Write-Host "Creating deployment package from staging directory"
 
-  if (Test-Path -LiteralPath $zipPath) {
-    throw "Refusing to overwrite an existing deployment package: $zipPath"
-  }
+    if (Test-Path -LiteralPath $zipPath) {
+      throw "Refusing to overwrite an existing deployment package: $zipPath"
+    }
 
-  # Use .NET compression to create the zip reliably
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  if ($buildApprovedDrift) {
+    # Use .NET compression to create the zip reliably
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
     if ($IsWindows) {
       $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
       $acl = [Security.AccessControl.FileSecurity]::new()
@@ -169,15 +168,10 @@ try {
     $ownsZip = $true
     try { [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $stream) }
     finally { $stream.Dispose() }
-  }
-  else {
-    [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipPath)
-  }
 
-  $zipSizeKB = [math]::Round((Get-Item -LiteralPath $zipPath -Force).Length / 1024, 1)
-  Write-Host "Deployment package created: $zipPath ($zipSizeKB KB)"
+    $zipSizeKB = [math]::Round((Get-Item -LiteralPath $zipPath -Force).Length / 1024, 1)
+    Write-Host "Deployment package created: $zipPath ($zipSizeKB KB)"
 
-  if ($buildApprovedDrift) {
     # This ZIP contains explicitly approved private input data. A native submission
     # requires its own reviewed artifact, target and runtime approval.
     [IO.File]::Move($zipPath, $ApprovedDriftOutputPath, $false)
@@ -187,16 +181,20 @@ try {
     }
     return
   }
-}
-finally {
-  if ($privateBuild) {
-    if ($ownsZip -and (Test-Path -LiteralPath $zipPath)) {
-      Remove-Item -LiteralPath $zipPath -Force -ErrorAction Stop
+  finally {
+    if ($privateBuild) {
+      if ($ownsZip -and (Test-Path -LiteralPath $zipPath)) {
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction Stop
+      }
+      Remove-DriftOwnedDirectory -Path $privateBuild.Root -Parent $privateBuild.Parent `
+        -LeafPattern ('^' + [regex]::Escape($privateBuild.Leaf) + '\z')
     }
-    Remove-DriftOwnedDirectory -Path $privateBuild.Root -Parent $privateBuild.Parent `
-      -LeafPattern ('^' + [regex]::Escape($privateBuild.Leaf) + '\z')
   }
 }
+
+$zipFileName = "function-app-deploy-$(Get-Date -Format 'yyyyMMddHHmmss')-$([guid]::NewGuid().ToString('N')).zip"
+$zipPath = Join-Path -Path $temporaryRoot -ChildPath $zipFileName
+& (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $zipPath
 
 function ConvertTo-PowerShellLiteral {
   param([Parameter(Mandatory = $true)][string]$Value)
@@ -332,15 +330,10 @@ Write-Host "Function code deployed successfully to '$FunctionAppName'."
 try {
   $temporaryPrefix = $temporaryRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
   $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-  foreach ($target in @($zipPath, $stagingPath)) {
-    if (-not [IO.Path]::GetFullPath($target).StartsWith($temporaryPrefix, $comparison)) {
-      throw 'Temporary artifact cleanup target is outside the selected temporary directory.'
-    }
+  if (-not [IO.Path]::GetFullPath($zipPath).StartsWith($temporaryPrefix, $comparison)) {
+    throw 'Temporary artifact cleanup target is outside the selected temporary directory.'
   }
   Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
-  if (Test-Path -LiteralPath $stagingPath) {
-    Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction SilentlyContinue
-  }
 }
 catch {
   Write-Verbose "Could not remove temporary deployment artifacts."

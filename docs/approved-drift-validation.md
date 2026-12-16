@@ -1,6 +1,6 @@
 # Approved drift validation on the Function App
 
-The scheduled Function excludes the upstream MT1060 drift suite. Neither an app setting nor a process value can enable it. Approved drift requires an explicitly prepared Function ZIP and a dedicated validation request with the same one-use ID.
+The scheduled Function excludes the upstream MT1060 drift suite. Neither an app setting nor a process value can enable it. Approved drift requires an explicitly prepared Function ZIP and a dedicated validation request with the same one-use ID. The approved ZIP uses locked Maester 2.2.0. The separate Maester 3.0.0 qualification build excludes MT.1060 and rejects approved drift requests or packaged drift inputs.
 
 ## Prepare the package offline
 

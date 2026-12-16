@@ -80,6 +80,10 @@ try {
     }
     $packageRoot = Join-Path $temp 'package'
     [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $packageRoot)
+    if ((Test-Path -LiteralPath (Join-Path $packageRoot 'MaesterTimerTrigger/Maester300Assessment.ps1')) -or
+        (Test-Path -LiteralPath (Join-Path $packageRoot 'Modules/Maester/3.0.0'))) {
+        throw 'Approved drift ZIP included Maester 3.0 qualification content.'
+    }
     foreach ($file in Get-ChildItem -LiteralPath $inputs -File) {
         $packagedHash = Get-FileHash -LiteralPath (Join-Path $packageRoot "ApprovedDrift/inputs/$($file.Name)")
         if ($packagedHash.Hash -cne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw 'Approved ZIP input bytes changed.' }
