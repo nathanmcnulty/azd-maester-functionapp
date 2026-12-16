@@ -5,7 +5,7 @@ Describe 'Web App report publication' {
     }
   }
   BeforeAll {
-    $runnerPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'src/MaesterTimerTrigger/run.ps1'
+    $runnerPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'src/MaesterTimerTrigger/Invoke-MaesterRun.ps1'
     $tokens = $null
     $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile($runnerPath, [ref]$tokens, [ref]$errors)
