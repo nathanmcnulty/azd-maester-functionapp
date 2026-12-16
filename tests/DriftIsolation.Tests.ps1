@@ -34,6 +34,60 @@ Describe 'Default-disabled drift isolation' {
         $script:observedDriftRoot | Should -BeNullOrEmpty
         [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') | Should -BeNullOrEmpty
     }
+    It 'serializes process drift isolation across concurrent assessments' {
+        $harness = {
+            param($Ready, $Entered, $Release, $Block)
+            $ErrorActionPreference = 'Stop'
+            $maesterInvokeParameters = @{}
+            $testsPath = 'fixture-tests'
+            function Write-Step { param([string]$Message) }
+            function Invoke-Maester {
+                $Entered.Set()
+                if (-not $Release.Wait(10000)) { throw 'Timed out awaiting fixture release.' }
+                [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+            }
+            $Ready.Set()
+            & ([scriptblock]::Create($Block))
+        }.ToString()
+
+        $firstReady = [Threading.ManualResetEventSlim]::new()
+        $firstEntered = [Threading.ManualResetEventSlim]::new()
+        $firstRelease = [Threading.ManualResetEventSlim]::new()
+        $secondReady = [Threading.ManualResetEventSlim]::new()
+        $secondEntered = [Threading.ManualResetEventSlim]::new()
+        $secondRelease = [Threading.ManualResetEventSlim]::new($true)
+        $first = [powershell]::Create()
+        $second = [powershell]::Create()
+        try {
+            [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'inherited-root', 'Process')
+            $null = $first.AddScript($harness).AddArgument($firstReady).AddArgument($firstEntered).
+                AddArgument($firstRelease).AddArgument($script:invokeBlock.ToString())
+            $firstCall = $first.BeginInvoke()
+            $firstEntered.Wait(5000) | Should -BeTrue
+
+            $null = $second.AddScript($harness).AddArgument($secondReady).AddArgument($secondEntered).
+                AddArgument($secondRelease).AddArgument($script:invokeBlock.ToString())
+            $secondCall = $second.BeginInvoke()
+            $secondReady.Wait(5000) | Should -BeTrue
+            $enteredDuringFirst = $secondEntered.Wait(500)
+
+            $firstRelease.Set()
+            $firstCall.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
+            $secondCall.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
+            $first.EndInvoke($firstCall) | Should -BeNullOrEmpty
+            $second.EndInvoke($secondCall) | Should -BeNullOrEmpty
+            $enteredDuringFirst | Should -BeFalse
+            [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') | Should -BeExactly 'inherited-root'
+        }
+        finally {
+            $firstRelease.Set()
+            $first.Dispose()
+            $second.Dispose()
+            foreach ($signal in $firstReady, $firstEntered, $firstRelease, $secondReady, $secondEntered, $secondRelease) {
+                $signal.Dispose()
+            }
+        }
+    }
     It 'excludes the upstream drift file before Pester discovery while ordinary tests run' {
         $testsPath = Join-Path $TestDrive 'suite'
         $drift = Join-Path $testsPath 'Maester/Drift'; $null = New-Item -ItemType Directory -Path $drift

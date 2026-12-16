@@ -79,12 +79,18 @@ What this does:
 - **WebApp**: Quick + Web App (Entra auth restricted by security group)
 
 For a manual postprovision retry after a successful provision, run
-`./scripts/Setup-PostDeploy.ps1 -EnvironmentName <selected-environment> -SubscriptionId <selected-subscription> -ResourceGroupName <deployed-resource-group>`.
+`./scripts/Setup-PostDeploy.ps1 -EnvironmentName <selected-environment> -SubscriptionId <selected-subscription> -TenantId <expected-tenant> -ResourceGroupName <deployed-resource-group>`.
 Setup reads that environment's exact `functionAppName`, `functionAppPrincipalId`, `STORAGE_ACCOUNT_NAME` and optional
 `WEB_APP_NAME` and `WEB_APP_ENABLED` deployment outputs; a false enablement output skips Easy Auth even
 when other Web Apps exist in the resource group. Missing or mismatched targets
 stop setup before role assignments or Easy Auth changes. The postprovision
 summary uses the Function App and optional Web App's exact hosting plan IDs.
+
+Setup, direct ZIP deployment, and direct validation require the expected tenant
+via `-TenantId` or `AZURE_TENANT_ID`. They check fresh ARM subscription metadata
+for the exact selected subscription, tenant, and `Enabled` state; cached CLI
+account state is insufficient. ZIP deployment rechecks after packaging. See
+[fresh target guards and migration](docs/fresh-target-validation.md).
 
 Defaults:
 
@@ -136,12 +142,14 @@ The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked
 
 - azd hooks: `scripts/Run-AzdPreUp.ps1`, `scripts/Run-AzdPreProvision.ps1`, `scripts/Run-AzdPostProvision.ps1`, `scripts/Run-AzdPreDown.ps1`
 - Internal setup/validation: `scripts/Setup-PostDeploy.ps1`, `scripts/Invoke-FunctionValidation.ps1`
+- [Historical B1 deployment and Exchange connection evidence](docs/historical-function-target-qualification.md)
 - Function deployment: `scripts/Deploy-FunctionCode.ps1`
 
 ## Runtime behavior
 
 - Weekly schedule (Sunday midnight UTC). To run at a different time or frequency, edit the `schedule` value in `src/MaesterTimerTrigger/function.json` (e.g. `"0 30 6 * * 1"` for Monday 6:30 UTC), then re-deploy the function code.
 - Default plan: FC1 (Flex Consumption) — serverless, pay-per-execution, 30-minute timeout. Alternatively set `FUNCTION_APP_PLAN` to `B1` (App Service Basic). Both supported plans use a 30-minute function timeout.
+- Existing Linux Consumption (Y1) apps need a separate migration to Flex Consumption before moving to PowerShell 7.6. Follow the [Azure Functions migration guide](https://learn.microsoft.com/azure/azure-functions/migration/migrate-plan-consumption-to-flex) and validate the new app before retiring the original.
 - All plans bundle exact modules from `runtime-packages.lock.json`; `scripts/Deploy-FunctionCode.ps1` verifies package SHA-256 before zip deployment. Managed dependencies are disabled. Update the lock only after reviewing and testing the exact new packages.
 - The Azure Functions extension bundle is constrained to the available 4.32.0 release; the Functions host obtains this platform bundle from Microsoft's CDN.
 - Runner script: `src/MaesterTimerTrigger/run.ps1`

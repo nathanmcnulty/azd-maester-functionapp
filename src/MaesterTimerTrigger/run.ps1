@@ -431,16 +431,25 @@ if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
 }
 
 Write-Step "Running Invoke-Maester from test path '$testsPath'"
-$previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+# The upstream suite reads a process-wide value shared by all worker runspaces.
+$assessmentLock = [AppDomain]::CurrentDomain
+$assessmentLockHeld = $false
 try {
-  [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
-  Invoke-Maester @maesterInvokeParameters
+  [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+  $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+  try {
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
+    Invoke-Maester @maesterInvokeParameters
+  }
+  finally {
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+  }
 }
 catch {
   throw "Invoke-Maester failed: $($_.Exception.Message)"
 }
 finally {
-  [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+  if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
 }
 Write-Step 'Invoke-Maester execution completed'
 
