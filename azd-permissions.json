@@ -433,7 +433,7 @@
       "evidence": [
         {
           "path": "scripts/Setup-PostDeploy.ps1",
-          "sha256": "726abf7e0202ca4020b7e89253584e1417342c333180570dbf8205350c945cef"
+          "sha256": "cf7849fa3aa1a5519c99488f95bdf98995256d49f1d952ed41e6519a85659650"
         },
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1",
