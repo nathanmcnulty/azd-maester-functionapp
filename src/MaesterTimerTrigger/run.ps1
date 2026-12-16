@@ -1,4 +1,5 @@
-﻿# MaesterTimerTrigger/run.ps1
+﻿#Requires -Version 7.6
+# MaesterTimerTrigger/run.ps1
 # Timer-triggered Azure Function that runs Maester assessments.
 # Reads configuration from Function App application settings (environment variables).
 
@@ -467,6 +468,7 @@ Write-Step "Temp output folder: $tempRoot"
 
 $pesterConfig = [PesterConfiguration]@{
   Run = @{
+    # The approved adapter admits the locked drift suite after validating the request.
     ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
   }
   TestRegistry = @{

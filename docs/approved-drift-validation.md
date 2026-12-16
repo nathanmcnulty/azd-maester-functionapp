@@ -31,7 +31,7 @@ This invocation creates a ZIP and returns its path and SHA-256. It uses the alre
 
 ## Qualification and output
 
-The checked-in Function template targets PowerShell 7.4. Live qualification requires a separately approved Linux PowerShell 7.6+ worker, review of the exact ZIP and target, and authorization for deployment, native assessment, report access, retention, rollback and cleanup. An offline build or passing CI establishes source behavior only.
+The Function template configures PowerShell 7.6 on Flex Consumption (FC1) and App Service Basic (B1). Live qualification requires verifying the selected worker and the exact ZIP, target and approval digest. It also requires authorization for deployment, native assessment, private report access, retention, rollback and cleanup. An offline build or passing CI establishes source behavior only.
 
 After those gates are met, the authorized operator uses the maintained validation command with `-ApprovedDriftRunId` set to the reviewed run ID and `-TenantId` set explicitly. It checks the live ARM subscription and expected tenant, sends one trigger request with the explicit approved mode, and rejects any ordinary validation receipt. Resolve an uncertain POST using the existing receipt and archive evidence before taking another action. If a fresh request is needed, use a newly reviewed approval and package.
 
