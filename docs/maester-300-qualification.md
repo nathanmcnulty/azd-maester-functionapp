@@ -107,6 +107,15 @@ report readback before restoring the timer schedule. Confirm that latest
 points to the fresh 2.2.0 report. Preserve historical archives. Review any
 grant reversal separately against current use and ownership evidence.
 
+## PowerShell 7.6 reconciliation
+
+The package replay at `9021f9f65d0e2453852198ef2c9d29e3caf352d3` passed all 96 B1
+scenarios on Linux PowerShell 7.6.6 and .NET 10.0.12, including the Maester 2.2.0
+rollback. Both packages used the installed, digest-verified archives for all
+nine modules. The replay exercised actual packaged entry points with local
+authentication and publication fixtures. Prior PowerShell 7.4 results above
+retain their original source and runtime attribution.
+
 ## Gates before promotion
 
 - **Consent and workload coverage.** Complete the tenant-owned setup client
@@ -121,7 +130,7 @@ grant reversal separately against current use and ownership evidence.
   cold and warm starts using the hosted PowerShell 7.6 worker, platform module
   resolution, both trigger bindings, timeout and memory headroom, ZIP
   activation, and receipt correlation. Repeat for every supported plan in
-  scope, including FC1 and Y1 if promoted there. The offline harness exercises
+  scope. FC1 and B1 are the supported plans. The offline harness exercises
   trigger scripts directly in PowerShell and uses the B1 package shape.
 - **Assessment and evidence.** Execute the authorized native baseline in a
   representative tenant. Require expected control IDs and source, check
