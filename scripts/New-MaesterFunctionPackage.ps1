@@ -6,7 +6,8 @@ param(
   [string]$ModulePackageDirectory,
   [switch]$EnableCustomTests,
   [string]$CustomPackageRoot,
-  [string]$CustomManifestSha256
+  [string]$CustomManifestSha256,
+  [string]$TemporaryRoot
 )
 
 Set-StrictMode -Version Latest
@@ -34,7 +35,18 @@ if ($EnableCustomTests) {
   if ($custom.Manifest.PermissionGaps.Count) { throw 'custom.unresolvedPermissions' }
 }
 
-$workspace = [IO.Directory]::CreateTempSubdirectory('maester-function-package-').FullName
+$workspace = if (-not $TemporaryRoot) {
+  [IO.Directory]::CreateTempSubdirectory('maester-function-package-').FullName
+} else {
+  $parent = (Resolve-Path -LiteralPath $TemporaryRoot -ErrorAction Stop).ProviderPath
+  $path = Join-Path $parent "maester-function-package-$([guid]::NewGuid().ToString('N'))"
+  if ($IsWindows) {
+    [IO.Directory]::CreateDirectory($path).FullName
+  } else {
+    $ownerAccess = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::UserExecute
+    [IO.Directory]::CreateDirectory($path, $ownerAccess).FullName
+  }
+}
 try {
   $stagingPath = Join-Path $workspace 'app'
   $null = New-Item -ItemType Directory -Path $stagingPath

@@ -1,7 +1,11 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.6
+[CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)]
   [string]$SubscriptionId,
+
+  [Parameter(Mandatory = $false)]
+  [string]$TenantId,
 
   [Parameter(Mandatory = $true)]
   [string]$ResourceGroupName,
@@ -19,6 +23,10 @@ param(
   [ValidateSet('FC1', 'B1', 'Y1')]
   [string]$Plan = 'FC1',
 
+  [Parameter(Mandatory = $false)]
+  [ValidateRange(1, 3600)]
+  [int]$DeploymentTimeoutSeconds = 600,
+
   [switch]$EnableCustomTests,
   [string]$CustomPackageRoot,
   [string]$CustomManifestSha256
@@ -27,7 +35,24 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$packageOptions = @{ Plan = $Plan; IncludeExchange = $IncludeExchange; IncludeTeams = $IncludeTeams }
+Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
+if ([string]::IsNullOrWhiteSpace($TenantId)) { $TenantId = $env:AZURE_TENANT_ID }
+if ([string]::IsNullOrWhiteSpace($TenantId)) {
+  throw 'TenantId is required. Pass -TenantId or set AZURE_TENANT_ID to the expected tenant.'
+}
+# Fail before package preparation or module downloads, independently of the caller.
+$target = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+$SubscriptionId = $target.id
+$TenantId = $target.tenantId
+
+$temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
+$temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
+$packageOptions = @{
+  Plan = $Plan
+  IncludeExchange = $IncludeExchange
+  IncludeTeams = $IncludeTeams
+  TemporaryRoot = $temporaryRoot
+}
 foreach ($name in 'EnableCustomTests', 'CustomPackageRoot', 'CustomManifestSha256') {
   if ($PSBoundParameters.ContainsKey($name)) { $packageOptions[$name] = $PSBoundParameters[$name] }
 }
@@ -35,43 +60,147 @@ $package = & (Join-Path $PSScriptRoot 'New-MaesterFunctionPackage.ps1') @package
 $zipPath = $package.Path
 Write-Host "Deployment package SHA-256: $($package.Sha256)"
 
-try {
-  Write-Host "Deploying function code to '$FunctionAppName'..."
-  $maxRetries = 3
-  $deployed = $false
-  for ($attempt = 1; $attempt -le $maxRetries; $attempt++) {
-    Write-Host "Zip deploy attempt $attempt of $maxRetries..."
-    $deployOutput = & az functionapp deployment source config-zip `
-      --subscription $SubscriptionId `
-      --resource-group $ResourceGroupName `
-      --name $FunctionAppName `
-      --src $zipPath `
-      --timeout 300 `
-      --output none `
-      --only-show-errors 2>&1
-    foreach ($line in $deployOutput) {
-      $text = if ($line -is [System.Management.Automation.ErrorRecord]) { $line.Exception.Message } else { "$line" }
-      if ($text -match '^WARNING:\s*(.+)') {
-        Write-Host "Deployment status: $($Matches[1])"
-      } elseif ($text) {
-        Write-Host $text
-      }
-    }
-    if ($LASTEXITCODE -eq 0) {
-      $deployed = $true
-      break
-    }
-    if ($attempt -lt $maxRetries) {
-      Write-Host "Zip deploy attempt $attempt failed (SCM timeout). Retrying in 30 seconds..."
-      Start-Sleep -Seconds 30
-    }
+function ConvertTo-PowerShellLiteral {
+  param([Parameter(Mandatory = $true)][string]$Value)
+  "'" + $Value.Replace("'", "''") + "'"
+}
+
+function Invoke-BoundedAzDeployment {
+  param(
+    [Parameter(Mandatory = $true)][string]$AzPath,
+    [Parameter(Mandatory = $true)][string[]]$Arguments,
+    [Parameter(Mandatory = $true)][ValidateRange(1, 3600)][int]$TimeoutSeconds
+  )
+
+  $pwshName = if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' }
+  $pwshPath = Join-Path -Path $PSHOME -ChildPath $pwshName
+  if (-not (Test-Path -LiteralPath $pwshPath -PathType Leaf)) {
+    throw 'The current PowerShell executable could not be found.'
   }
-  if (-not $deployed) {
-    throw "Function app zip deployment failed for '$FunctionAppName' after $maxRetries attempts."
+  $useMsiPython = $false
+  if ([IO.Path]::GetExtension($AzPath) -in '.cmd', '.bat') {
+    $cliPython = [IO.Path]::GetFullPath((Join-Path (Split-Path $AzPath) '../python.exe'))
+    if (Test-Path -LiteralPath $cliPython -PathType Leaf) {
+      # Match the MSI launcher without passing deployment arguments through cmd.exe.
+      $AzPath = $cliPython
+      $Arguments = @('-IBm', 'azure.cli') + $Arguments
+      $useMsiPython = $true
+    }
+    elseif ($AzPath -match '["%&|<>^!\r\n]' -or @($Arguments | Where-Object { $_ -match '["%&|<>^!()\r\n]' }).Count -gt 0) {
+      # Parentheses remain valid in executable paths such as Program Files (x86).
+      throw 'Azure CLI batch launcher or argument contains unsupported shell-expansion characters.'
+    }
   }
 
-  Write-Host "Function code deployed successfully to '$FunctionAppName'."
+  $literalArguments = @($Arguments | ForEach-Object { ConvertTo-PowerShellLiteral -Value $_ }) -join ' '
+  $encodedScript = "`$ErrorActionPreference = 'Stop'`n& " + (ConvertTo-PowerShellLiteral -Value $AzPath) + ' ' + $literalArguments + "`n`$exitCode = `$LASTEXITCODE`nif (`$null -eq `$exitCode) { exit 1 }`nexit `$exitCode"
+  $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($encodedScript))
+
+  $startInfo = [Diagnostics.ProcessStartInfo]::new()
+  $startInfo.FileName = $pwshPath
+  foreach ($argument in @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encodedCommand)) {
+    [void]$startInfo.ArgumentList.Add($argument)
+  }
+  if ($useMsiPython) { $startInfo.Environment['AZ_INSTALLER'] = 'MSI' }
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $startInfo.WorkingDirectory = (Get-Location).Path
+
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $startInfo
+  $started = $false
+  $exited = $false
+  $timedOut = $false
+  $streamsDrained = $false
+  $stdoutTask = $null
+  $stderrTask = $null
+  try {
+    if (-not $process.Start()) { throw 'The Azure CLI deployment process could not be started.' }
+    $started = $true
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $deadline = [Diagnostics.Stopwatch]::GetTimestamp() + [int64]($TimeoutSeconds * [Diagnostics.Stopwatch]::Frequency)
+    while (-not $process.HasExited -and [Diagnostics.Stopwatch]::GetTimestamp() -lt $deadline) {
+      Start-Sleep -Milliseconds 100
+    }
+    if (-not $process.HasExited) {
+      $timedOut = $true
+      try { $process.Kill($true) } catch { }
+      $exited = $process.WaitForExit(5000)
+    }
+    else {
+      $exited = $true
+    }
+    $stdoutComplete = $stdoutTask.Wait(5000)
+    $stderrComplete = $stderrTask.Wait(5000)
+    $streamsDrained = $stdoutComplete -and $stderrComplete
+    $stdout = if ($stdoutComplete) { $stdoutTask.GetAwaiter().GetResult() } else { '' }
+    $stderr = if ($stderrComplete) { $stderrTask.GetAwaiter().GetResult() } else { '' }
+    [pscustomobject]@{
+      ExitCode = if ($exited) { $process.ExitCode } else { $null }
+      TimedOut = $timedOut
+      StreamsTimedOut = -not $streamsDrained
+      Output = @($stdout -split "`r?`n", 0) + @($stderr -split "`r?`n", 0)
+    }
+  }
+  finally {
+    if ($started -and -not $process.HasExited) {
+      try { $process.Kill($true) } catch { }
+      try { [void]$process.WaitForExit(2000) } catch { }
+    }
+    $process.Dispose()
+  }
 }
-finally {
-  Remove-Item -LiteralPath $package.Workspace -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host "Deploying function code to '$FunctionAppName'..."
+$azCommand = Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1
+$azPath = [IO.Path]::GetFullPath([string]$azCommand.Source)
+# Packaging can take time. Re-read ARM immediately before the ZIP mutation.
+$null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+$deployResult = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments @(
+  'functionapp', 'deployment', 'source', 'config-zip',
+  '--subscription', $SubscriptionId,
+  '--resource-group', $ResourceGroupName,
+  '--name', $FunctionAppName,
+  '--src', $zipPath,
+  '--timeout', '300',
+  '--output', 'none',
+  '--only-show-errors'
+) -TimeoutSeconds $DeploymentTimeoutSeconds
+$deployOutput = $deployResult.Output
+$deployExitCode = $deployResult.ExitCode
+foreach ($line in $deployOutput) {
+  $text = "$line"
+  if ($text -match '^WARNING:\s*(.+)') {
+    Write-Host "Deployment status: $($Matches[1])"
+  } elseif ($text) {
+    Write-Host $text
+  }
+}
+if ($deployResult.TimedOut -or $deployResult.StreamsTimedOut -or $null -eq $deployExitCode) {
+  throw "Function app ZIP deployment did not confirm completion before the local deadline. The remote deployment may still be active. Inspect its existing deployment before submitting another package. Preserved package: $zipPath"
+}
+if ($deployExitCode -ne 0) {
+  # A CLI timeout can leave an active server deployment. Never upload another
+  # package until that operation's actual result has been established.
+  throw "Function app ZIP deployment did not confirm completion for '$FunctionAppName'. Inspect its existing deployment before submitting another package. Preserved package: $zipPath"
+}
+
+Write-Host "Function code deployed successfully to '$FunctionAppName'."
+
+# Preserve the private workspace on an unconfirmed submission and remove it only after success.
+try {
+  $workspace = [IO.Path]::GetFullPath($package.Workspace)
+  $parent = [IO.Path]::GetDirectoryName($workspace)
+  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  if (-not [string]::Equals($parent, [IO.Path]::TrimEndingDirectorySeparator($temporaryRoot), $comparison) -or
+      -not [string]::Equals([IO.Path]::GetFullPath($zipPath), (Join-Path $workspace 'function-app.zip'), $comparison)) {
+    throw 'Temporary artifact cleanup target is outside the selected package workspace.'
+  }
+  Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction Stop
+}
+catch {
+  Write-Verbose 'Could not remove temporary deployment artifacts.'
 }
