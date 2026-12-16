@@ -1,4 +1,5 @@
-﻿# MaesterTimerTrigger/run.ps1
+﻿#Requires -Version 7.6
+# MaesterTimerTrigger/run.ps1
 # Timer-triggered Azure Function that runs Maester assessments.
 # Reads configuration from Function App application settings (environment variables).
 
@@ -407,6 +408,10 @@ $testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' 
 Write-Step "Found $testFileCount test file(s)"
 
 $pesterConfig = [PesterConfiguration]@{
+  Run = @{
+    # Drift is not enabled by this host; exclude it before input discovery.
+    ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
+  }
   TestRegistry = @{
     Enabled = $false
   }
@@ -426,11 +431,25 @@ if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
 }
 
 Write-Step "Running Invoke-Maester from test path '$testsPath'"
+# The upstream suite reads a process-wide value shared by all worker runspaces.
+$assessmentLock = [AppDomain]::CurrentDomain
+$assessmentLockHeld = $false
 try {
-  Invoke-Maester @maesterInvokeParameters
+  [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+  $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+  try {
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
+    Invoke-Maester @maesterInvokeParameters
+  }
+  finally {
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+  }
 }
 catch {
   throw "Invoke-Maester failed: $($_.Exception.Message)"
+}
+finally {
+  if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
 }
 Write-Step 'Invoke-Maester execution completed'
 

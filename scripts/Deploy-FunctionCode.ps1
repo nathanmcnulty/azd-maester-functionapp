@@ -20,7 +20,7 @@ param(
   [switch]$IncludeTeams,
 
   [Parameter(Mandatory = $false)]
-  [ValidateSet('FC1', 'B1', 'Y1')]
+  [ValidateSet('FC1', 'B1')]
   [string]$Plan = 'FC1',
 
   [Parameter(Mandatory = $false)]
@@ -68,30 +68,6 @@ $stagingPath = Join-Path -Path $temporaryRoot -ChildPath "func-staging-$([guid]:
 Copy-Item -Path $srcPath -Destination $stagingPath -Recurse -Force
 
 $hostJsonPath = Join-Path -Path $stagingPath -ChildPath 'host.json'
-
-# Adjust functionTimeout in host.json based on hosting plan.
-# Y1 (Consumption) maxes out at 10 minutes. B1/FC1 support longer timeouts.
-if (Test-Path -Path $hostJsonPath) {
-  $hostJson = Get-Content -Path $hostJsonPath -Raw | ConvertFrom-Json
-
-  switch ($Plan) {
-    'Y1' {
-      # Consumption plan: max 10 minutes
-      $hostJson.functionTimeout = '00:10:00'
-    }
-    'B1' {
-      # App Service Basic (Dedicated): allow 30 minutes
-      $hostJson.functionTimeout = '00:30:00'
-    }
-    'FC1' {
-      # Flex Consumption: allow 30 minutes
-      $hostJson.functionTimeout = '00:30:00'
-    }
-  }
-
-  $hostJson | ConvertTo-Json -Depth 10 | Set-Content -Path $hostJsonPath -Encoding utf8
-  Write-Host "Set functionTimeout to $($hostJson.functionTimeout) for plan $Plan"
-}
 
 # Bundle exact, SHA-256 verified modules for every hosting plan. Managed
 # dependencies and Save-Module can otherwise drift between deployments.
