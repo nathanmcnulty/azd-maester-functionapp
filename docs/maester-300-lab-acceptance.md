@@ -20,7 +20,7 @@ Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
      at that path before promotion. Keep the generated `.baseline.json` and
      its referenced ZIP together. Promotion verifies both on retry.
 2. **Capture a complete baseline configuration snapshot on the same app and identity.**
-   - Record the Function App hosting plan (`FC1`, `B1`, or `Y1`),
+   - Record the Function App hosting plan (`FC1` or `B1`),
      `functionAppConfig.runtime` / `linuxFxVersion`, `host.json` timeout,
      timer trigger schedule and enablement (`AzureWebJobs.MaesterTimerTrigger.Disabled`),
      workload/mail settings (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`, `INCLUDE_AZURE`,
@@ -72,11 +72,11 @@ Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
   (recorded in `DEPLOYED_FUNCTION_PACKAGE_SHA256` and `outputs/<env>-setup-summary.md`).
 - Compare the recorded SHA-256 digest against active deployment readback on each
   hosting layout being accepted. The exact ZIP readback limitations in Gate 7
-  also apply here. The offline FC1, B1 and Y1 package builds establish ZIP
+  also apply here. The offline FC1 and B1 package builds establish ZIP
   contents and configuration. Hosted activation for each plan remains open.
 - Verify hosted activation:
   - `host.json` has `managedDependency.enabled = false` and plan-appropriate
-    `functionTimeout` (`00:30:00` for FC1/B1, `00:10:00` for Y1).
+    `functionTimeout` (`00:30:00` for FC1 and B1).
   - `requirements.psd1` is `@{}`.
   - Hosted worker resolves all bundled modules from `Modules/<Name>/<Version>/`
     with `Maester` at `3.0.0`, `MaesterTimerTrigger/Invoke-MaesterRun.ps1`, and
@@ -85,9 +85,9 @@ Before deploying the 3.0.0 candidate to an approved isolated lab Function App:
     cleanly in the Azure Functions PowerShell worker with zero parameter-binding
     errors.
 
-### Gate 2: Cold and Warm Start on Hosted Linux PowerShell 7.4
+### Gate 2: Cold and Warm Start on Hosted Linux PowerShell 7.6
 
-- Confirm the Function App runtime is Linux PowerShell 7.4 (.NET 8) on the target
+- Confirm the Function App runtime is Linux PowerShell 7.6 (.NET 10) on the target
   plan.
 - Use the matching candidate validator (`scripts/Invoke-FunctionValidation.ps1`)
   for each run and **complete all readback checks for Run 1 before triggering

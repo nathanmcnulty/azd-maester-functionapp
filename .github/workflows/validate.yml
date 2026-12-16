@@ -23,7 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install test dependencies
-        run: Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
+        run: |
+          if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or newer is required.' }
+          Write-Host "Validation PowerShell: $($PSVersionTable.PSVersion)"
+          Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
       - name: Check generated ARM template parity
         shell: bash
         run: |
@@ -44,6 +47,7 @@ jobs:
       - name: Run repository tests
         run: |
           Import-Module Pester -RequiredVersion 6.2.0 -Force
+          Write-Host "Validation Pester: $((Get-Module Pester).Version)"
           $result = Invoke-Pester -Path ./tests -CI -PassThru
           if ($null -eq $result -or $result.Result -ne 'Passed' -or $result.PassedCount -eq 0 -or
               $result.FailedCount -gt 0 -or $result.FailedBlocksCount -gt 0 -or $result.FailedContainersCount -gt 0 -or
@@ -60,3 +64,38 @@ jobs:
             $errors += @($fileErrors)
           }
           if ($errors.Count) { throw ($errors | Out-String) }
+
+  windows-package:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select PowerShell 7.6.6
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.6-win-x64.zip'
+          $runtime = Join-Path $env:RUNNER_TEMP 'powershell-7.6.6'
+          Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/PowerShell-7.6.6-win-x64.zip' -OutFile $archive -TimeoutSec 90
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine '02fe458be20493fbdf43f61ea20610b811ee6c738ab1676c61b9cfcd1a33c860') {
+            throw 'PowerShell archive checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $runtime
+          $runtime | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Verify Windows ZIP dispatch and cleanup
+        run: |
+          if ($PSVersionTable.PSVersion -ne [version]'7.6.6' -or -not [Environment]::Is64BitProcess) {
+            throw "Expected 64-bit PowerShell 7.6.6; observed $($PSVersionTable.PSVersion)."
+          }
+          Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 6.2.0 -Force
+          $result = Invoke-Pester -Path ./tests/PackageFailure.Tests.ps1 -PassThru
+          if ($null -eq $result -or $result.Result -ne 'Passed' -or $result.PassedCount -le 0 -or
+              $result.PassedCount -ne $result.TotalCount -or $result.FailedCount -ne 0 -or
+              $result.FailedBlocksCount -ne 0 -or $result.FailedContainersCount -ne 0 -or
+              $result.SkippedCount -ne 0 -or $result.InconclusiveCount -ne 0 -or $result.NotRunCount -ne 0) {
+            throw 'Every registered Windows ZIP case must pass without omissions.'
+          }

@@ -1,3 +1,4 @@
+#Requires -Version 7.6
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$PackageDirectory,
@@ -8,13 +9,13 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $PackageDirectory = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $work = Join-Path (Resolve-Path -LiteralPath $ScratchDirectory).Path "maester-function-$([guid]::NewGuid().ToString('N'))"
-if (-not $IsLinux -or $PSVersionTable.PSVersion.Major -ne 7 -or $PSVersionTable.PSVersion.Minor -ne 4 -or [Environment]::Version.Major -ne 8) {
-  throw 'Use the Linux PowerShell 7.4 worker family (.NET 8) for this offline qualification.'
+if (-not $IsLinux -or $PSVersionTable.PSVersion.Major -ne 7 -or $PSVersionTable.PSVersion.Minor -ne 6 -or [Environment]::Version.Major -ne 10) {
+  throw 'Use the Linux PowerShell 7.6 worker family (.NET 10) for this offline qualification.'
 }
 $env:TMPDIR = $work
 $null = New-Item -ItemType Directory -Path $work
 try {
-  foreach ($plan in 'FC1', 'Y1') {
+  foreach ($plan in 'FC1', 'B1') {
     $planZip = Join-Path $work "3.0.0-$plan.zip"
     $planApp = Join-Path $work "app-3.0.0-$plan"
     & "$repo/scripts/New-FunctionPackage.ps1" -ZipPath $planZip -Plan $plan -PackageDirectory $PackageDirectory
@@ -22,7 +23,7 @@ try {
     Write-Output "Maester 3.0.0 $plan default ZIP SHA-256: $planDigest"
     [IO.Compression.ZipFile]::ExtractToDirectory($planZip, $planApp)
     $planHost = Get-Content -LiteralPath "$planApp/host.json" -Raw | ConvertFrom-Json
-    $expectedTimeout = if ($plan -eq 'Y1') { '00:10:00' } else { '00:30:00' }
+    $expectedTimeout = '00:30:00'
     if ($planHost.functionTimeout -cne $expectedTimeout -or $planHost.managedDependency.enabled -ne $false -or
         (Import-PowerShellDataFile "$planApp/requirements.psd1").Count -ne 0 -or
         -not (Test-Path "$planApp/MaesterTimerTrigger/Invoke-MaesterRun.ps1") -or

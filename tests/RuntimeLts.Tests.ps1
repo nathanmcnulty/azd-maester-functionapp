@@ -1,0 +1,111 @@
+#Requires -Version 7.6
+BeforeAll {
+  $root = Split-Path $PSScriptRoot -Parent
+  $template = Get-Content (Join-Path $root 'infra/main.json') -Raw | ConvertFrom-Json -AsHashtable
+  $bicep = Get-Content (Join-Path $root 'infra/main.bicep') -Raw
+}
+
+Describe 'PowerShell 7.6 Function hosting contract' {
+  It 'requires PowerShell 7.6 at maintained setup, packaging and worker entry points' {
+    $entryPoints = @(Get-ChildItem (Join-Path $root 'scripts') -File | Where-Object Extension -In '.ps1', '.psm1') + @(Get-ChildItem (Join-Path $root 'src') -Recurse -File -Filter '*.ps1')
+    foreach ($entryPoint in $entryPoints) {
+      $errors = $null
+      $ast = [System.Management.Automation.Language.Parser]::ParseFile($entryPoint.FullName, [ref]$null, [ref]$errors)
+      $errors | Should -BeNullOrEmpty
+      $ast.ScriptRequirements.RequiredPSVersion | Should -Be ([version]'7.6') -Because $entryPoint.Name
+    }
+  }
+
+  It 'declares only Azure Functions input bindings and reserved worker metadata at each entry point' {
+    # The PowerShell worker rejects unbound parameters when loading a function.
+    $reserved = [string[]]@('TriggerMetadata', 'TraceContext', 'RetryContext')
+    foreach ($metadataFile in Get-ChildItem -Path (Join-Path $root 'src') -Recurse -File -Filter 'function.json') {
+      $metadata = Get-Content -LiteralPath $metadataFile.FullName -Raw | ConvertFrom-Json
+      $scriptFile = if ($metadata.PSObject.Properties['scriptFile']) { $metadata.scriptFile } else { 'run.ps1' }
+      $entryPoint = Join-Path $metadataFile.DirectoryName $scriptFile
+      $errors = $null
+      $ast = [System.Management.Automation.Language.Parser]::ParseFile($entryPoint, [ref]$null, [ref]$errors)
+      $errors | Should -BeNullOrEmpty
+      $required = [string[]]@($metadata.bindings | Where-Object direction -EQ 'in' | ForEach-Object name)
+      $actual = [string[]]@($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+      $declared = [Collections.Generic.HashSet[string]]::new($actual, [StringComparer]::OrdinalIgnoreCase)
+      $declared.ExceptWith($reserved)
+      $declared.SetEquals($required) | Should -BeTrue -Because "$entryPoint declares [$($actual -join ', ')] for [$($required -join ', ')]"
+    }
+  }
+
+  It 'passes validation IDs only from the dedicated validation trigger' {
+    $timerPath = Join-Path $TestDrive 'MaesterTimerTrigger'
+    $validationPath = Join-Path $TestDrive 'MaesterValidationTrigger'
+    $null = New-Item -ItemType Directory -Path $timerPath, $validationPath
+    Copy-Item -LiteralPath (Join-Path $root 'src/MaesterTimerTrigger/run.ps1') -Destination $timerPath
+    Copy-Item -LiteralPath (Join-Path $root 'src/MaesterValidationTrigger/run.ps1') -Destination $validationPath
+    @'
+param($Timer, $TriggerMetadata, [string]$ValidationId)
+[pscustomobject]@{
+  IsPastDue = $Timer.IsPastDue
+  Invocation = $TriggerMetadata
+  SuppliedValidationId = $PSBoundParameters.ContainsKey('ValidationId')
+  ValidationId = $ValidationId
+}
+'@ | Set-Content -LiteralPath (Join-Path $timerPath 'Invoke-MaesterRun.ps1')
+
+    $timerResult = & (Join-Path $timerPath 'run.ps1') -Timer @{ IsPastDue = $true } -TriggerMetadata 'timer-metadata'
+    $timerResult.SuppliedValidationId | Should -BeFalse
+    $timerResult.IsPastDue | Should -BeTrue
+    $timerResult.Invocation | Should -BeExactly 'timer-metadata'
+
+    $validation = Join-Path $validationPath 'run.ps1'
+    $id = [guid]::NewGuid()
+    $validationResult = & $validation -ValidationRequest $id.ToString('B').ToUpperInvariant() -TriggerMetadata 'validation-metadata'
+    $validationResult.SuppliedValidationId | Should -BeTrue
+    $validationResult.ValidationId | Should -BeExactly $id.ToString('D')
+    $validationResult.IsPastDue | Should -BeFalse
+    $validationResult.Invocation | Should -BeExactly 'validation-metadata'
+    { & $validation -ValidationRequest 'invalid' } | Should -Throw '*nonempty GUID request ID*'
+  }
+
+  It 'supports exactly Flex Consumption and App Service Basic, defaulting to Flex' {
+    @($template.parameters.functionAppPlan.allowedValues).Count | Should -Be 2
+    @($template.parameters.functionAppPlan.allowedValues) | Should -Contain 'FC1'
+    @($template.parameters.functionAppPlan.allowedValues) | Should -Contain 'B1'
+    $template.parameters.functionAppPlan.defaultValue | Should -Be 'FC1'
+    $template.variables.isFlexConsumption | Should -Be "[equals(parameters('functionAppPlan'), 'FC1')]"
+    $template.variables.isDedicatedPlan | Should -Be "[equals(parameters('functionAppPlan'), 'B1')]"
+    $resources = if ($template.resources -is [Collections.IDictionary]) { $template.resources.Values } else { $template.resources }
+    $plan = @($resources | Where-Object { $_['type'] -eq 'Microsoft.Web/serverfarms' })[0]
+    $plan.sku | Should -Be "[if(variables('isFlexConsumption'), createObject('name', 'FC1', 'tier', 'FlexConsumption'), createObject('name', parameters('functionAppPlan'), 'tier', 'Basic'))]"
+    ($template | ConvertTo-Json -Depth 100) | Should -Match "'alwaysOn', variables\('isDedicatedPlan'\)"
+  }
+
+  It 'selects PowerShell 7.6 for both supported plans without an Azure Files content share' {
+    $bicep | Should -Match "linuxFxVersion: 'PowerShell\|7\.6'"
+    $bicep | Should -Match "name: 'powershell'\s+version: '7\.6'"
+    $templateJson = $template | ConvertTo-Json -Depth 100
+    $templateJson | Should -Not -Match 'WEBSITE_CONTENTAZUREFILECONNECTIONSTRING|WEBSITE_CONTENTSHARE|isConsumptionPlan|functionAppConsumptionAppSettings|PowerShell\|7\.4'
+    $bicep | Should -Match 'appSettings: functionAppBaseAppSettings'
+    $templateJson | Should -Match "PowerShell\|7\.6"
+    $templateJson | Should -Match "'name', 'powershell', 'version', '7\.6'"
+  }
+
+  It 'accepts the same supported plans at every setup and packaging entry point' {
+    foreach ($script in 'Setup-PostDeploy.ps1', 'Deploy-FunctionCode.ps1') {
+      $tokens = $null; $errors = $null
+      $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root "scripts/$script"), [ref]$tokens, [ref]$errors)
+      $errors.Count | Should -Be 0
+      $plan = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Plan' })[0]
+      $allowed = @($plan.Attributes | Where-Object { $_.TypeName.FullName -eq 'ValidateSet' })[0]
+      @($allowed.PositionalArguments.Value).Count | Should -Be 2
+      @($allowed.PositionalArguments.Value) | Should -Contain 'FC1'
+      @($allowed.PositionalArguments.Value) | Should -Contain 'B1'
+    }
+  }
+
+  It 'uses the shared 30-minute host timeout without plan-specific rewriting' {
+    $hostConfig = Get-Content (Join-Path $root 'src/host.json') -Raw | ConvertFrom-Json
+    $hostConfig.functionTimeout | Should -Be '00:30:00'
+    $hostConfig.managedDependency.enabled | Should -BeFalse
+    $packager = Get-Content (Join-Path $root 'scripts/Deploy-FunctionCode.ps1') -Raw
+    $packager | Should -Not -Match '\.functionTimeout\s*=|switch\s*\(\$Plan\)'
+  }
+}

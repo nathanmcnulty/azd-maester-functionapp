@@ -2,8 +2,8 @@
 
 The normal `azd` deploy path (`scripts/Deploy-FunctionCode.ps1` via
 `scripts/New-FunctionPackage.ps1`) builds Maester `3.0.0` directly from
-`runtime-packages.lock.json` while preserving the existing Linux PowerShell 7.4
-worker settings for `FC1`, `B1`, and `Y1`. Both the promoted `3.0.0` package and
+`runtime-packages.lock.json` while preserving the merged Linux PowerShell 7.6
+worker settings for `FC1` and `B1`. Both the promoted `3.0.0` package and
 the offline `-Maester220Baseline` legacy-branch compatibility helper share the
 same staging, SHA-256 module verification, `managedDependency = false`
 configuration, and atomic ZIP builder.
@@ -22,7 +22,7 @@ matching the reviewed Container Apps Job evidence-gate and promotion patterns
   `([string]$ValidationRequest, $TriggerMetadata)` matching `function.json`
   (`ValidationRequest`). Both delegate to the shared runner
   `src/MaesterTimerTrigger/Invoke-MaesterRun.ps1`, preventing Azure Functions
-  PowerShell worker load failures across `FC1`, `B1`, and `Y1`.
+  PowerShell worker load failures on `FC1` and `B1`.
 - **Shipped core controls, enabled workload evidence, and `MT.1060` exclusion:**
   `src/MaesterTimerTrigger/Maester300Assessment.ps1` follows the reviewed
   Container `#69`/`#70` evidence contract: it validates `SchemaVersion = 2.1`,
@@ -103,10 +103,12 @@ matching the reviewed Container Apps Job evidence-gate and promotion patterns
 - **Clean wrapper output, post-success ZIP rotation, and verified rollback:**
   `scripts/New-FunctionPackage.ps1` logs via `Write-Host` so
   `scripts/Deploy-FunctionCode.ps1 -PassThru` emits a single strict-mode result
-  object. `Deploy-FunctionCode.ps1` submits the newly built temporary ZIP to
-  `config-zip` and rotates the previous retained ZIP to
-  `<name>.prev-<timestamp>-<sha8>.zip` **only after** `config-zip` succeeds, so
-  a failed promotion never overwrites the last known-good retained package.
+  object. `Deploy-FunctionCode.ps1` checks the selected subscription and
+  tenant before package preparation and immediately before a single bounded
+  `config-zip` submission. Unconfirmed submissions preserve the submitted
+  ZIP and the last known-good package. Inspect the existing Azure deployment
+  before sending another package. Confirmed submissions rotate the previous
+  retained ZIP to `<name>.prev-<timestamp>-<sha8>.zip`.
   Rollback validation (`scripts/Invoke-FunctionValidation.ps1 -LegacyMaester220`)
   rehashes the independently read active ZIP on mounted B1 and Linux Y1
   remote-package layouts. It rejects 3.0.0 receipts and requires a fresh
@@ -118,11 +120,7 @@ matching the reviewed Container Apps Job evidence-gate and promotion patterns
 
 ## Open Dependency Analysis (`#43`–`#48`)
 
-The Function App's open drafts `#43`–`#48` sit on an unmerged prerequisite stack
-(`#29` → `#31` → `#32` → `#43` → `#44` / `#45` → `#46` → `#47` → `#48`) that
-switches Functions to PowerShell 7.6 and removes Linux Consumption (`Y1`). That
-stack is intentionally **not** merged here so this candidate remains independently
-lab-deployable on `origin/main`'s Linux PowerShell 7.4 worker:
+The merged runtime migration uses PowerShell 7.6 on Flex Consumption and Basic. Existing Linux Consumption apps require a separate migration. The open drafts `#43`–`#48` retain their own consent and lifecycle scope:
 
 - **#43 (`feat: adopt Maester 2.3 and explicit setup consent`):** Depends on
   `#32` → `#31` → `#29`. Upgrades vendored hooks from `0.1.7` to `2.1.0` and adds
@@ -150,7 +148,7 @@ lab-deployable on `origin/main`'s Linux PowerShell 7.4 worker:
 
 | Capability | Status in 3.0.0 Candidate | Notes |
 | --- | --- | --- |
-| Hosting plans (`FC1`, `B1`, `Y1`) | Preserved | Linux PowerShell 7.4 (.NET 8); `functionTimeout` `00:30:00` (FC1/B1) or `00:10:00` (Y1); `managedDependency.enabled = false`. Both trigger entry points match their `function.json` bindings. |
+| Hosting plans (`FC1`, `B1`) | Preserved | Linux PowerShell 7.6 (.NET 10); `functionTimeout` `00:30:00`; `managedDependency.enabled = false`. Both trigger entry points match their `function.json` bindings. |
 | Locked modules (`runtime-packages.lock.json`) | Updated (`Maester 3.0.0`) | Only `Maester` changes (`2.2.0` → `3.0.0`); all other 8 locked modules remain unchanged. |
 | Assessment engine & evidence | Hardened (`MT.1060` excluded) | `Maester300Assessment.ps1` validates schema `2.1`, shipped core controls `MT.1068`/`MT.1069`, enabled workload outcomes, exact JSON/HTML SHA-256, and in-memory verified bytes. `MT.1060` (local drift-folder baseline) is intentionally excluded because the stateless Function App has no local drift-baseline folder. |
 | Optional workloads (`INCLUDE_EXCHANGE`, `INCLUDE_TEAMS`, `INCLUDE_AZURE`) | Hardened | Connection failures for enabled Exchange/Teams fail the run; `INCLUDE_AZURE=false` clears Az context during assessment; enabled workloads require executed shipped controls in both runner and external validator. |
@@ -160,14 +158,13 @@ lab-deployable on `origin/main`'s Linux PowerShell 7.4 worker:
 
 ## Reproduce Offline Qualification
 
-Use Linux PowerShell 7.4 and a writable scratch directory with at least 1 GiB
-available. The tested engine is the official [PowerShell 7.4.17 Linux x64 release](https://github.com/PowerShell/PowerShell/releases/tag/v7.4.17)
-on .NET 8.0.28. Gather the Gallery archives in `runtime-packages.lock.json` plus
-`Maester.2.2.0.nupkg` for the legacy-branch compatibility test, named
-`<name>.<version>.nupkg`.
+Use Linux PowerShell 7.6 on .NET 10 and a writable scratch directory with at least 1 GiB available.
+Gather the Gallery archives in `runtime-packages.lock.json` plus the candidate
+above, named `<name>.<version>.nupkg`. The fixture supports running with
+networking disabled and substitutes the Azure and tenant calls.
 
 ```sh
-/path/to/7.4/pwsh -NoProfile -NonInteractive \
+/path/to/7.6/pwsh -NoProfile -NonInteractive \
   -File tests/Invoke-Maester300Qualification.ps1 \
   -PackageDirectory /path/to/packages -ScratchDirectory /path/to/scratch
 ```

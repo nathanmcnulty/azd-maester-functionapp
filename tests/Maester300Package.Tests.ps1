@@ -8,6 +8,51 @@ Describe 'Maester 3.0.0 promoted package, worker binding, evidence decoder, mail
     . $adapterPath
     Import-Module (Join-Path $script:repoRoot 'scripts/FunctionConsentGate.psm1') -Force
 
+    $script:savedPath = $env:PATH
+    $fixtureBin = Join-Path $TestDrive 'promotion-cli'
+    $null = New-Item -ItemType Directory -Path $fixtureBin
+    $fixtureAz = Join-Path $fixtureBin 'az-fixture.ps1'
+    @'
+param([Parameter(ValueFromRemainingArguments)][string[]]$Arguments)
+if ($Arguments[0] -eq 'rest') {
+  Write-Output '{"id":"/subscriptions/11111111-1111-4111-8111-111111111111","subscriptionId":"11111111-1111-4111-8111-111111111111","tenantId":"22222222-2222-4222-8222-222222222222","displayName":"Fixture","state":"Enabled"}'
+  exit 0
+}
+if (($Arguments[0..3] -join ' ') -ne 'functionapp deployment source config-zip') { exit 3 }
+if ($env:PROMOTION_FIXTURE_FAILURE) {
+  Add-Content -LiteralPath $env:PROMOTION_FIXTURE_FAILURE -Value 'synthetic config-zip failure'
+  Write-Error 'synthetic config-zip failure'
+  exit 1
+}
+if ($env:SETUP_TEST_DEPLOY_MARKER) {
+  $zipPath = $Arguments[[Array]::IndexOf($Arguments, '--src') + 1]
+  $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+  try {
+    $flags = $zip.Entries.FullName -like 'exo=*'
+    Set-Content -LiteralPath $env:SETUP_TEST_DEPLOY_MARKER -Value "deployed:$flags"
+  }
+  finally { $zip.Dispose() }
+}
+exit 0
+'@ | Set-Content -LiteralPath $fixtureAz
+    if ($IsWindows) {
+      $launcher = @"
+@echo off
+"$PSHOME\pwsh.exe" -NoProfile -NonInteractive -File "$fixtureAz" %*
+exit /b %ERRORLEVEL%
+"@
+      Set-Content -LiteralPath (Join-Path $fixtureBin 'az.cmd') -Value $launcher -Encoding ascii
+    }
+    else {
+      $escapedShell = "'" + (Join-Path $PSHOME 'pwsh').Replace("'", "'\''") + "'"
+      $escapedFixture = "'" + $fixtureAz.Replace("'", "'\''") + "'"
+      $launcher = Join-Path $fixtureBin 'az'
+      @('#!/bin/sh', ('exec ' + $escapedShell + ' -NoProfile -NonInteractive -File ' + $escapedFixture + ' "$@"')) |
+        Set-Content -LiteralPath $launcher
+      & chmod +x $launcher
+    }
+    $env:PATH = $fixtureBin + [IO.Path]::PathSeparator + $script:savedPath
+
     $script:buildCandidateZip = @'
 param([string]$ZipPath, [string]$Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
 $zip = [IO.Compression.ZipFile]::Open($ZipPath, [IO.Compression.ZipArchiveMode]::Create)
@@ -89,6 +134,8 @@ Write-Host "Deployment package created: $ZipPath"
       }
     }
   }
+
+  AfterAll { $env:PATH = $script:savedPath }
 
   It 'pins Maester 3.0.0 with the verified PowerShell Gallery SHA-256 in runtime-packages.lock.json' {
     $lock = Get-Content -LiteralPath $script:lockPath -Raw | ConvertFrom-Json
@@ -410,14 +457,15 @@ function Invoke-RestMethod {
     New-Item -ItemType Directory -Path $stubDir | Out-Null
     Copy-Item -LiteralPath $script:deployPath -Destination (Join-Path $stubDir 'Deploy-FunctionCode.ps1')
     Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/FunctionValidation.Core.psm1') -Destination $stubDir
+    Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/vendor') -Destination $stubDir -Recurse
     Set-Content -LiteralPath (Join-Path $stubDir 'New-FunctionPackage.ps1') -Value $script:buildCandidateZip
 
     $harness = @'
 param([string]$DeployScript, [string]$RetainPath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-function az { $global:LASTEXITCODE = 0 }
 $result = & $DeployScript -SubscriptionId '11111111-1111-4111-8111-111111111111' `
+  -TenantId '22222222-2222-4222-8222-222222222222' `
   -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' `
   -RetainPackagePath $RetainPath -PassThru
 if ($result -is [array]) { throw "Deploy-FunctionCode.ps1 polluted success stream with $($result.Count) items." }
@@ -464,9 +512,9 @@ param([string]$DeployScript, [string]$RetainPath)
 # Keep exception messages on one plain-text line regardless of the runner's console width.
 $ErrorView = 'NormalView'
 $PSStyle.OutputRendering = 'PlainText'
-function Start-Sleep { param($Seconds) }
-function az { $global:LASTEXITCODE = 1; Write-Output 'synthetic config-zip failure' }
+$env:PROMOTION_FIXTURE_FAILURE = Join-Path (Split-Path -Parent $RetainPath) 'submissions.log'
 & $DeployScript -SubscriptionId '11111111-1111-4111-8111-111111111111' `
+  -TenantId '22222222-2222-4222-8222-222222222222' `
   -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' `
   -RetainPackagePath $RetainPath -PassThru
 '@
@@ -476,7 +524,9 @@ function az { $global:LASTEXITCODE = 1; Write-Output 'synthetic config-zip failu
     $LASTEXITCODE | Should -Be 1
     (Get-FileHash -LiteralPath $failRetainZip -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $lastGoodHash
     @(Get-ChildItem -LiteralPath $failDir -Filter '*.prev-*.zip').Count | Should -Be 0
-    @(Get-ChildItem -LiteralPath $failDir -Filter '*.build-*.zip').Count | Should -Be 0
+    @(Get-ChildItem -LiteralPath $failDir -Filter '*.build-*.zip').Count | Should -Be 1
+    @(Get-Content -LiteralPath (Join-Path $failDir 'submissions.log')).Count | Should -Be 1
+    ($failOut -join "`n") | Should -Match 'did not confirm completion'
     $failJournal = Get-Content -LiteralPath (Join-Path $failDir 'dev-function-package.baseline.json') -Raw | ConvertFrom-Json
     (Get-FileHash -LiteralPath $failJournal.baselinePackagePath).Hash | Should -Be $lastGoodHash
 
@@ -524,7 +574,7 @@ function az { $global:LASTEXITCODE = 1; Write-Output 'synthetic config-zip failu
     Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/FunctionConsentGate.psm1') -Destination (Join-Path $sandbox 'scripts/FunctionConsentGate.psm1')
     Copy-Item -LiteralPath (Join-Path $script:repoRoot 'scripts/FunctionValidation.Core.psm1') -Destination (Join-Path $sandbox 'scripts/FunctionValidation.Core.psm1')
     @'
-function Get-AzCliSubscriptionContext { param($SubscriptionId, $TenantId) return @{ tenantId = '22222222-2222-4222-8222-222222222222' } }
+function Get-AzCliSubscriptionContext { param($SubscriptionId, $TenantId) return @{ id = $SubscriptionId; tenantId = '22222222-2222-4222-8222-222222222222' } }
 function ConvertTo-BoolOrDefault { param($Value, $Default) if ([string]::IsNullOrWhiteSpace($Value)) { return $Default }; return ($Value.Trim().ToLower() -eq 'true') }
 function Invoke-GraphRestRequest {
   param($Method, $Uri, $TenantId, $Body, $ContentType)
@@ -678,7 +728,7 @@ function Invoke-RestMethod {
   throw "UNEXPECTED_ARM_GET:$Uri"
 }
 $params = @{
-  SubscriptionId = $subscriptionId; EnvironmentName = 'dev'; ResourceGroupName = $resourceGroup
+  SubscriptionId = $subscriptionId; TenantId = '22222222-2222-4222-8222-222222222222'; EnvironmentName = 'dev'; ResourceGroupName = $resourceGroup
   SecurityGroupObjectId = '55555555-5555-4555-8555-555555555555'; PermissionProfile = 'Minimal'
 }
 if ($RetainPackagePath) { $params['RetainPackagePath'] = $RetainPackagePath }
@@ -926,9 +976,9 @@ if ($DisableWorkload) { $params[$DisableWorkload] = $false }
 
     $harness = @'
 param([string]$Zip, [string]$ExpectedHash, [string]$DeployScript)
-function az { $global:LASTEXITCODE = 0 }
 try {
   & $DeployScript -SubscriptionId '11111111-1111-4111-8111-111111111111' `
+  -TenantId '22222222-2222-4222-8222-222222222222' `
     -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' `
     -PackagePath $Zip -ExpectedPackageSha256 $ExpectedHash -PassThru | ConvertTo-Json -Compress
 }

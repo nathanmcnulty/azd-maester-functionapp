@@ -1,4 +1,5 @@
-﻿[CmdletBinding()]
+#Requires -Version 7.6
+[CmdletBinding()]
 param(
   [Parameter(Mandatory = $false)]
   [string]$SubscriptionId,
@@ -35,7 +36,7 @@ param(
   [string[]]$AzureScopes,
 
   [Parameter(Mandatory = $false)]
-  [ValidateSet('FC1', 'B1', 'Y1')]
+  [ValidateSet('FC1', 'B1')]
   [string]$Plan,
 
   [Parameter(Mandatory = $false)]
@@ -83,8 +84,12 @@ if (-not $TenantId -and $env:AZURE_TENANT_ID) {
   $TenantId = $env:AZURE_TENANT_ID
 }
 
+if ([string]::IsNullOrWhiteSpace($TenantId)) {
+  throw 'TenantId is required. Pass -TenantId or set AZURE_TENANT_ID to the expected tenant.'
+}
 $azAccount = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
-if (-not $TenantId) { $TenantId = $azAccount.tenantId }
+$SubscriptionId = $azAccount.id
+$TenantId = $azAccount.tenantId
 $armToken = az account get-access-token --subscription $SubscriptionId --resource https://management.azure.com/ --query accessToken -o tsv
 $armHeaders = @{ Authorization = "Bearer $armToken" }
 if (-not $EnvironmentName) {
@@ -135,6 +140,16 @@ if (-not $PSBoundParameters.ContainsKey('PackageOnly')) {
   $PackageOnly = ConvertTo-BoolOrDefault -Value $env:PACKAGE_ONLY -Default $false
 }
 $isPackageOnly = [bool]($PackageOnly -or $SkipGraphGrantChanges)
+$hasTenantSetupClient = $false
+# In ordinary (non-package-only) mode, optional workload grant paths (Exchange.ManageAsApp, Teams Reader,
+# Azure RBAC Reader) also require the #43 tenant-owned setup client; fail closed before any writes.
+if (-not $isPackageOnly -and -not $hasTenantSetupClient -and ($IncludeExchange -or $IncludeTeams -or $IncludeAzure)) {
+  $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+  throw ('consent.setupClientPrerequisiteRequired: Provisioning optional Exchange, Teams, or Azure workload grants requires the #43 ' +
+    'tenant-owned setup client. For an already-configured managed identity, run ./scripts/Promote-FunctionPackageOnly.ps1 instead. ' +
+    'No grants or code deployment were applied.')
+}
+
 if (-not $MailSender -and $env:MAIL_SENDER) {
   $MailSender = $env:MAIL_SENDER
 }
@@ -266,7 +281,6 @@ $grantPlan = Resolve-MaesterGraphGrantPlan -PrincipalObjectId $principalId -Grap
 Write-Host ("Pre-grant Graph appRoleAssignment IDs for '$functionAppName': " + $(if ($grantPlan.CurrentAssignmentIds.Count) { $grantPlan.CurrentAssignmentIds -join ', ' } else { 'none' }))
 # The #43 tenant-owned setup client and Exchange mailbox scope verifier are not present on this branch.
 # Any grant-changing or Mail.Send path fails closed before any RBAC, Graph, Easy Auth, or code deployment writes.
-$hasTenantSetupClient = $false
 $consentDecision = Assert-MaesterConsentGate -GrantPlan $grantPlan `
   -ApproveGraphGrantChanges ([bool]$ApproveGraphGrantChanges) `
   -ApproveMailSendGrant ([bool]$ApproveMailSendGrant) `
@@ -285,14 +299,6 @@ if ($grantPlan.RequiresGrantChanges) {
     -PrincipalObjectId $principalId `
     -PermissionProfile $PermissionProfile `
     -IncludeMailSend $includeMailSend
-}
-
-# In ordinary (non-package-only) mode, optional workload grant paths (Exchange.ManageAsApp, Teams Reader,
-# Azure RBAC Reader) also require the #43 tenant-owned setup client; fail closed before any writes.
-if (-not $isPackageOnly -and -not $hasTenantSetupClient -and ($IncludeExchange -or $IncludeTeams -or $IncludeAzure)) {
-  throw ('consent.setupClientPrerequisiteRequired: Provisioning optional Exchange, Teams, or Azure workload grants requires the #43 ' +
-    'tenant-owned setup client. For an already-configured managed identity, run ./scripts/Promote-FunctionPackageOnly.ps1 instead. ' +
-    'No grants or code deployment were applied.')
 }
 
 $postGrantAssignments = @(Get-MaesterGraphAppRoleAssignments -PrincipalObjectId $principalId -TenantId $TenantId)
@@ -368,6 +374,8 @@ $azureRoleAssignmentIds = @()
 $exoServicePrincipalDisplayName = $null
 
 if (-not $isPackageOnly -and ($IncludeExchange -or $IncludeTeams)) {
+  # A stale target must terminate setup before advanced-workload role writes.
+  $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
   try {
     $scopes = @(
       'Application.Read.All',
@@ -392,26 +400,6 @@ if ($IncludeExchange -and $exchangeSetupStatus -eq 'pending') {
   $exchangeAppRoleOk = $false
   $exchangeRbacOk = $false
 
-  try {
-    $exchangeResourceAppId = '00000002-0000-0ff1-ce00-000000000000'
-    $exchangeManageAsAppRoleId = [Guid]'dc50a0fb-09a3-484d-be87-e023b12c6440'
-
-    $newAssignmentId = Grant-ServicePrincipalAppRoleAssignment -PrincipalObjectId $principalId -ResourceAppId $exchangeResourceAppId -AppRoleId $exchangeManageAsAppRoleId
-    if ($newAssignmentId) {
-      $exoAppRoleAssignmentIds += $newAssignmentId
-      Write-Host 'Assigned Exchange.ManageAsApp to the Function App managed identity.'
-    }
-    else {
-      Write-Host 'Exchange.ManageAsApp is already assigned to the Function App managed identity.'
-    }
-    $exchangeAppRoleOk = $true
-  }
-  catch {
-    $action = Resolve-StepFailureAction -StepName 'Exchange app role assignment (Exchange.ManageAsApp)' -Message $_.Exception.Message
-    if ($action -eq 'Stop') {
-      throw
-    }
-  }
 
   try {
     $miSp = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/${principalId}?`$select=id,appId,displayName"
@@ -440,7 +428,29 @@ if ($IncludeExchange -and $exchangeSetupStatus -eq 'pending') {
       Write-Verbose "Could not resolve tenant initial domain: $($_.Exception.Message)"
     }
 
-    Connect-ExchangeOnlineSilent -Organization $exoOrganization
+    Connect-ExchangeOnlineSilent -Organization $exoOrganization -TenantId $TenantId
+
+    # Acquire and validate the selected-tenant Exchange token before role changes.
+    try {
+      $exchangeResourceAppId = '00000002-0000-0ff1-ce00-000000000000'
+      $exchangeManageAsAppRoleId = [Guid]'dc50a0fb-09a3-484d-be87-e023b12c6440'
+
+      $newAssignmentId = Grant-ServicePrincipalAppRoleAssignment -PrincipalObjectId $principalId -ResourceAppId $exchangeResourceAppId -AppRoleId $exchangeManageAsAppRoleId
+      if ($newAssignmentId) {
+        $exoAppRoleAssignmentIds += $newAssignmentId
+        Write-Host 'Assigned Exchange.ManageAsApp to the Function App managed identity.'
+      }
+      else {
+        Write-Host 'Exchange.ManageAsApp is already assigned to the Function App managed identity.'
+      }
+      $exchangeAppRoleOk = $true
+    }
+    catch {
+      $action = Resolve-StepFailureAction -StepName 'Exchange app role assignment (Exchange.ManageAsApp)' -Message $_.Exception.Message
+      if ($action -eq 'Stop') {
+        throw
+      }
+    }
 
     try {
       New-ServicePrincipal -AppId $miSp.appId -ObjectId $principalId -DisplayName $miSp.displayName | Out-Null
@@ -862,6 +872,7 @@ if ($webApp) {
 
 $deployArgs = @{
   SubscriptionId    = $SubscriptionId
+  TenantId          = $TenantId
   ResourceGroupName = $resolvedResourceGroupName
   FunctionAppName   = $functionAppName
   Plan              = $Plan

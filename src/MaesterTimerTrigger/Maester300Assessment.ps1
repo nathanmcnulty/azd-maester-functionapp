@@ -1,3 +1,4 @@
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 # Deliberately separate framework health from policy compliance. These are two
@@ -431,7 +432,23 @@ function Invoke-Maester300Assessment {
     PassThru             = $true
   }
 
-  $output = @(Invoke-Maester @parameters 2>&1)
+  # Maester reads this process-wide value in shared worker runspaces.
+  $assessmentLock = [AppDomain]::CurrentDomain
+  $assessmentLockHeld = $false
+  try {
+    [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+    $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+    try {
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
+      $output = @(Invoke-Maester @parameters 2>&1)
+    }
+    finally {
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+    }
+  }
+  finally {
+    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+  }
   $verifiedReportBytes = $null
   $evidence = Get-Maester300AssessmentEvidence -Output $output -RunId $runId `
     -OutputDirectory $OutputDirectory -ExpectedTenantIds $ExpectedTenantIds `
