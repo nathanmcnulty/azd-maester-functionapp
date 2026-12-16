@@ -20,7 +20,7 @@ param(
   [switch]$IncludeTeams,
 
   [Parameter(Mandatory = $false)]
-  [ValidateSet('FC1', 'B1', 'Y1')]
+  [ValidateSet('FC1', 'B1')]
   [string]$Plan = 'FC1',
 
   [Parameter(Mandatory = $false)]

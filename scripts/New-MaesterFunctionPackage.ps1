@@ -1,8 +1,9 @@
+#Requires -Version 7.6
 [CmdletBinding()]
 param(
   [switch]$IncludeExchange,
   [switch]$IncludeTeams,
-  [ValidateSet('FC1', 'B1', 'Y1')][string]$Plan = 'FC1',
+  [ValidateSet('FC1', 'B1')][string]$Plan = 'FC1',
   [string]$ModulePackageDirectory,
   [switch]$EnableCustomTests,
   [string]$CustomPackageRoot,
@@ -57,7 +58,6 @@ try {
 
   $hostJsonPath = Join-Path $stagingPath 'host.json'
   $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
-  $hostJson.functionTimeout = if ($Plan -eq 'Y1') { '00:10:00' } else { '00:30:00' }
   $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }
   $hostJson | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $hostJsonPath -Encoding utf8
   Set-Content -LiteralPath (Join-Path $stagingPath 'requirements.psd1') -Value '@{}' -Encoding utf8

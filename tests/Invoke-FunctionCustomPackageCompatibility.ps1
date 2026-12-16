@@ -136,6 +136,10 @@ Describe 'Inert reviewed package' {
   $null = New-Item -ItemType Directory -Path $synthetic
   "Describe 'Offline built-in' { It 'OFFLINE.BUILTIN.1: Inert built-in' { 1 | Should -Be 1 } }" |
     Set-Content (Join-Path $synthetic 'BuiltIn.Tests.ps1')
+  $drift = Join-Path $synthetic 'Maester/Drift'
+  $null = New-Item -ItemType Directory -Path $drift -Force
+  "BeforeDiscovery { throw 'Drift discovery must remain disabled in the composite suite.' }" |
+    Set-Content -LiteralPath (Join-Path $drift 'MT1060Drift.tests.ps1')
   $options = @{
     OutputFolder = Join-Path $work 'reports'
     NonInteractive = $true

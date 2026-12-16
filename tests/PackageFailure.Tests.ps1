@@ -15,6 +15,7 @@ function Invoke-WebRequest {
   Set-Content -LiteralPath (Join-Path $env:TEMP 'download-attempted') -Value 'yes'
   Set-Content -LiteralPath $OutFile -Value 'untrusted bytes'
 }
+
 function az {
   $global:LASTEXITCODE = 0
   if ($args[0] -eq 'rest' -and $args -contains '--subscription') {
@@ -32,7 +33,7 @@ function az {
   }
 
   It 'rejects tampered package bytes before zip deployment on <Plan>' -ForEach @(
-    @{ Plan = 'FC1' }, @{ Plan = 'Y1' }, @{ Plan = 'B1' }
+    @{ Plan = 'FC1' }, @{ Plan = 'B1' }
   ) {
       $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive "tamper-$Plan"
       $env:RUNNER_TEST_PLAN = $Plan

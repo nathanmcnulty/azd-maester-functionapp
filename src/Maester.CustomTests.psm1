@@ -457,6 +457,10 @@ function Invoke-MaesterFunctionCustomAssessment {
     $parameters.PassThru = $true
     $parameters.SkipVersionCheck = $true
     $parameters.DisableTelemetry = $true
+    # The built-in suite now lives in the composite tree. Exclude drift there
+    # as well as in the ordinary assessment's original test directory.
+    $parameters.PesterConfiguration.Run.ExcludePath = @($parameters.PesterConfiguration.Run.ExcludePath.Value) +
+      (Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1')
     $parameters.PesterConfiguration.TestResult.Enabled = $true
     $parameters.PesterConfiguration.TestResult.OutputFormat = 'JUnitXml'
     $parameters.PesterConfiguration.TestResult.OutputPath = $junit
