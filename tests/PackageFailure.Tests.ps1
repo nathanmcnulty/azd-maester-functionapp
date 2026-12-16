@@ -68,6 +68,7 @@ Describe 'Unconfirmed Function deployment' {
   BeforeEach {
     $env:RUNNER_TEST_RESOURCE_GROUP = $null
     $env:RUNNER_TEST_TIMEOUT = $null
+    $env:RUNNER_TEST_NO_TEMP = $null
   }
   BeforeAll {
     $fixture = Join-Path $TestDrive 'deployment-fixture'
@@ -134,7 +135,14 @@ exit /b %ERRORLEVEL%
       & chmod +x $stubPath
     }
     $dispatchHarness = @'
-$env:TEMP = $env:RUNNER_TEST_TEMP_ROOT
+if ($env:RUNNER_TEST_NO_TEMP -eq '1') {
+  $env:TEMP = $null
+  $env:TMP = $env:RUNNER_TEST_TEMP_ROOT
+  $env:TMPDIR = $env:RUNNER_TEST_TEMP_ROOT
+}
+else {
+  $env:TEMP = $env:RUNNER_TEST_TEMP_ROOT
+}
 $resourceGroup = if ($env:RUNNER_TEST_RESOURCE_GROUP) { $env:RUNNER_TEST_RESOURCE_GROUP } else { 'rg-test' }
 $invoke = @{ SubscriptionId = '11111111-1111-4111-8111-111111111111'; TenantId = '22222222-2222-4222-8222-222222222222'; ResourceGroupName = $resourceGroup; FunctionAppName = 'func-test'; Plan = 'B1' }
 if ($env:RUNNER_TEST_TIMEOUT) { $invoke.DeploymentTimeoutSeconds = [int]$env:RUNNER_TEST_TIMEOUT }
@@ -145,7 +153,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     Set-Content -LiteralPath $dispatchHarnessPath -Value $dispatchHarness
   }
   AfterAll {
-    foreach ($name in 'RUNNER_TEST_TEMP_ROOT', 'RUNNER_TEST_DEPLOY_MESSAGE', 'RUNNER_TEST_DEPLOY_EXIT_CODE', 'RUNNER_TEST_DEPLOY_MODE', 'RUNNER_TEST_TIMEOUT', 'RUNNER_TEST_RESOURCE_GROUP') {
+    foreach ($name in 'RUNNER_TEST_TEMP_ROOT', 'RUNNER_TEST_DEPLOY_MESSAGE', 'RUNNER_TEST_DEPLOY_EXIT_CODE', 'RUNNER_TEST_DEPLOY_MODE', 'RUNNER_TEST_TIMEOUT', 'RUNNER_TEST_RESOURCE_GROUP', 'RUNNER_TEST_NO_TEMP') {
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
@@ -169,7 +177,11 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     (Get-FileHash $preserved[0].FullName -Algorithm SHA256).Hash |
       Should -BeExactly (Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submitted.sha256'))
   }
-  It 'removes the transport ZIP only after confirmed deployment success' {
+  It 'removes the transport ZIP only after confirmed deployment success <tempCase>' -ForEach @(
+    @{ tempCase = 'with explicit TEMP'; noTemp = '0' },
+    @{ tempCase = 'without TEMP'; noTemp = '1' }
+  ) {
+    $env:RUNNER_TEST_NO_TEMP = $noTemp
     $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $env:RUNNER_TEST_DEPLOY_MESSAGE = 'Deployment completed.'
     $env:RUNNER_TEST_DEPLOY_MODE = 'success'

@@ -43,7 +43,8 @@ $TenantId = $target.tenantId
 
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $srcPath = Join-Path -Path $projectRoot -ChildPath 'src'
-$temporaryRoot = (Resolve-Path -LiteralPath $env:TEMP -ErrorAction Stop).ProviderPath
+$temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
+$temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
 
 if (-not (Test-Path -Path $srcPath -PathType Container)) {
   throw "Function app source directory was not found: $srcPath"
