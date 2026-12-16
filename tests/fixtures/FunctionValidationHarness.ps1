@@ -24,9 +24,15 @@ function Invoke-WebRequest {
   param($Uri, $Method, $Headers, $Body, [switch]$UseBasicParsing, $ErrorAction)
   if ($Method -eq 'HEAD') {
     if ($env:VALIDATION_TEST_MODE -eq 'collision') { return [pscustomobject]@{ StatusCode = 200 } }
+    if ($env:VALIDATION_TEST_MODE -in @('forbidden', 'approved-forbidden')) {
+      $errorValue = [Exception]::new('synthetic storage response body')
+      $errorValue | Add-Member -MemberType NoteProperty -Name Response -Value ([pscustomobject]@{ StatusCode = 403 })
+      throw $errorValue
+    }
     Throw-Http404
   }
   if ($Method -eq 'POST' -and $Uri -like '*/admin/functions/MaesterValidationTrigger') {
+    Write-Host 'trigger-post-attempted'
     $global:requestId = ($Body | ConvertFrom-Json).input
     if ($env:VALIDATION_TEST_MODE -like 'approved*') {
       if (-not $global:armSubscriptionChecked) { throw 'Approved request lacked a fresh ARM subscription check.' }
@@ -64,6 +70,7 @@ function Invoke-RestMethod {
     return [pscustomobject]$response
   }
   if ($Uri -match '/listkeys\?api-version=') {
+    Write-Host 'host-key-requested'
     return [pscustomobject]@{ masterKey = 'synthetic-master-key' }
   }
   if ($Uri -match '/providers/Microsoft.Web/sites/func-test\?api-version=') {

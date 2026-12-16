@@ -75,10 +75,24 @@ Describe 'Function validation result correlation' {
     @($output) -join "`n" | Should -Match 'has no completed receipt'
   }
 
+  It 'checks receipt access before requesting a host key in <Mode> mode' -ForEach @(
+    @{ Mode = 'forbidden' }
+    @{ Mode = 'approved-forbidden' }
+  ) {
+    $env:VALIDATION_TEST_MODE = $Mode
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    $message = @($output) -join "`n"
+    $message | Should -Match 'Read access to validation receipts is required'
+    $message | Should -Not -Match 'host-key-requested|trigger-post-attempted|synthetic storage response'
+  }
+
   It 'refuses to reuse a pre-existing request receipt' {
     $env:VALIDATION_TEST_MODE = 'collision'
     $output = & pwsh -NoProfile -File $harness 2>&1
     $LASTEXITCODE | Should -Be 1
-    @($output) -join "`n" | Should -Match 'already exists'
+    $message = @($output) -join "`n"
+    $message | Should -Match 'already exists'
+    $message | Should -Not -Match 'host-key-requested|trigger-post-attempted'
   }
 }

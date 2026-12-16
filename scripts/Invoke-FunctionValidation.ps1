@@ -50,11 +50,6 @@ $storagePath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName
 $storage = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$storagePath" -Headers $armHeaders -ErrorAction Stop
 if ($storage.name -ne $StorageAccountName) { throw "The selected storage account '$StorageAccountName' was not found." }
 
-$keysPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName/host/default/listkeys?api-version=2023-12-01"
-$keys = Invoke-RestMethod -Method POST -Uri "https://management.azure.com$keysPath" -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
-$masterKey = $keys.masterKey
-if ([string]::IsNullOrWhiteSpace($masterKey)) { throw 'Function App master key was not returned.' }
-
 $storageToken = & az account get-access-token --subscription $SubscriptionId --resource https://storage.azure.com/ --query accessToken -o tsv
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($storageToken)) { throw 'Could not acquire storage token for validation.' }
 $blobHeaders = @{ Authorization = "Bearer $storageToken"; 'x-ms-version' = '2021-12-02' }
@@ -79,8 +74,18 @@ try {
   throw 'The validation receipt already exists; refusing to reuse it.'
 }
 catch {
-  if ((Get-HttpStatusCode $_) -ne 404) { throw }
+  $receiptStatus = Get-HttpStatusCode $_
+  if ($receiptStatus -eq 403) {
+    throw 'Read access to validation receipts is required on the selected storage account (HTTP 403).'
+  }
+  if ($receiptStatus -ne 404) { throw }
 }
+
+# Request the host key only after the caller has checked the receipt through Blob Storage.
+$keysPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName/host/default/listkeys?api-version=2023-12-01"
+$keys = Invoke-RestMethod -Method POST -Uri "https://management.azure.com$keysPath" -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
+$masterKey = $keys.masterKey
+if ([string]::IsNullOrWhiteSpace($masterKey)) { throw 'Function App master key was not returned.' }
 
 $triggerUrl = "https://$FunctionAppName.azurewebsites.net/admin/functions/MaesterValidationTrigger"
 $requestInput = if ($approvedDrift) { "approved-drift:$($validationId.ToString('D'))" } else { $validationId.ToString('D') }
