@@ -89,6 +89,7 @@ Describe 'Unconfirmed Function deployment' {
       '{}' | Set-Content (Join-Path $triggerDir 'function.json')
       '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
     }
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
     # This fixture starts after successful module verification, covered above.
     'param($LockPath, $DestinationRoot, $PackageNames)' | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
     $stubScriptPath = Join-Path $bin 'az-stub.ps1'
