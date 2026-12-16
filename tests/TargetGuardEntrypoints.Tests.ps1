@@ -24,8 +24,13 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
   '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $fixture 'src/host.json')
   '@{}' | Set-Content (Join-Path $fixture 'src/requirements.psd1')
   '# Offline packaging fixture' | Set-Content (Join-Path $fixture 'src/profile.ps1')
-  '# Offline timer fixture' | Set-Content (Join-Path $fixture 'src/MaesterTimerTrigger/run.ps1')
-  '# Offline runner fixture' | Set-Content (Join-Path $fixture 'src/MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+  foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
+    $triggerDir = Join-Path (Join-Path $fixture 'src') $trigger
+    New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null
+    '{}' | Set-Content (Join-Path $triggerDir 'function.json')
+    '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
+  }
+  '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
   @'
 param($LockPath, $DestinationRoot, $PackageNames)
 Write-TargetGuardEvent 'package' $PackageNames

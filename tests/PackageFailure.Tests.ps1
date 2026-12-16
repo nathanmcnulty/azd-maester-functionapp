@@ -83,8 +83,13 @@ Describe 'Unconfirmed Function deployment' {
     '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $src 'host.json')
     '@{}' | Set-Content (Join-Path $src 'requirements.psd1')
     '# Test-only packaging fixture' | Set-Content (Join-Path $src 'profile.ps1')
-    '# Offline timer fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/run.ps1')
-    '# Offline timer fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+    foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
+      $triggerDir = Join-Path $src $trigger
+      New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null
+      '{}' | Set-Content (Join-Path $triggerDir 'function.json')
+      '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
+    }
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
     # This fixture starts after successful module verification, covered above.
     'param($LockPath, $DestinationRoot, $PackageNames)' | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
     $stubScriptPath = Join-Path $bin 'az-stub.ps1'

@@ -32,7 +32,7 @@ Record `$zip.Sha256` alongside the approved manifest digest. The ZIP at `$zip.Pa
 
 On an enabled run, the runner verifies the packaged manifest and archive, checks the connected Graph and Azure tenant and the Azure subscription, and stages a private composite tree with the locked built-in suite. It checks the composite immediately before Maester discovery. It requires results for the approved custom test IDs and at least one executed custom test before passing the generated HTML to the existing report destinations. The existing validation receipt records success or failure, and the Function log records custom case outcomes and package digests. A policy assertion failure can appear in a valid assessment. A test execution error fails the run. Custom mode requires Maester mail and ambient drift input to be disabled.
 
-The normal azd hooks keep custom tests off. The current Function infrastructure declares PowerShell 7.4. Hosted custom execution remains pending a supported Linux PowerShell 7.6+ worker on the selected plan, separate authorization for the exact reviewed package and permissions, and native verification of the run, report delivery and cleanup.
+The normal azd hooks keep custom tests off and build Maester 2.2.0. The [offline Maester 3.0.0 qualification build](maester-300-qualification.md) is separate and rejects custom test activation. Hosted custom execution on Linux PowerShell 7.6 still requires approval for the exact reviewed package and permissions, plus verification of the run, report delivery and cleanup.
 
 ## Validate offline
 

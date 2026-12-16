@@ -61,6 +61,18 @@ Describe 'Inert reviewed package' {
     throw 'Packaged activation did not distinguish default-off and selected content.'
   }
 
+  $mixedAdapter = Join-Path $customRoot 'MaesterTimerTrigger/Maester300Assessment.ps1'
+  Copy-Item -LiteralPath (Join-Path $repo 'scripts/Maester300Assessment.ps1') -Destination $mixedAdapter
+  try {
+    $mixedFailure = $null
+    try { & (Join-Path $customRoot 'MaesterTimerTrigger/OfflineActivation.ps1') | Out-Null }
+    catch { $mixedFailure = $_.Exception.Message }
+    if ($mixedFailure -cne 'custom.qualificationBuildNotSupported') {
+      throw 'The offline 3.0.0 qualification build did not reject a custom ZIP stamp before authentication.'
+    }
+  }
+  finally { Remove-Item -LiteralPath $mixedAdapter -Force }
+
   $ambientRoot = Join-Path $work 'ambient-modules'
   $ambientMaester = Join-Path $ambientRoot 'Maester/2.2.0'
   $null = New-Item -ItemType Directory -Path (Join-Path $ambientMaester 'maester-tests')
@@ -76,8 +88,7 @@ Describe 'Inert reviewed package' {
     # Exercise the packaged timer's actual bundled import and test path selection without authenticating.
     $baselineTimer = Get-Content -LiteralPath (Join-Path $baselineRoot $timerRelative) -Raw
     $import = [regex]::Match($baselineTimer, "(?m)^.*Import-LockedModule -Name 'Maester' -Version '2\.2\.0'.*$")
-    $selectionStart = $baselineTimer.IndexOf('Write-Step "Temp output folder:', [StringComparison]::Ordinal)
-    $selectionStart = $baselineTimer.IndexOf([char]10, $selectionStart) + 1
+    $selectionStart = $baselineTimer.IndexOf('$moduleRoot = $maesterModule.ModuleBase', [StringComparison]::Ordinal)
     $selectionEnd = $baselineTimer.IndexOf('Write-Step "Using Maester test path:', $selectionStart)
     if (-not $import.Success -or $selectionStart -le 0 -or $selectionEnd -le $selectionStart) {
       throw 'Could not isolate the packaged timer import and test selection.'
@@ -196,6 +207,7 @@ Describe 'Inert reviewed package' {
     BaselineActivation = $activationStates[0]
     AmbientSameVersionModuleIgnored = $true
     CustomActivation = $activationStates[1]
+    QualificationCustomStampRejected = $true
     Passed = $counts.PassedCount
     Custom = $assessment.Evidence
     PolicyFinding = $policyAssessment.Evidence.Cases['CUSTOM.FIXTURE.1']

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 # Shared Maester assessment for the scheduled and validation triggers.
 # Timer-triggered Azure Function that runs Maester assessments.
 # Reads configuration from Function App application settings (environment variables).
@@ -194,6 +194,13 @@ $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
+$candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
+$isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
+if ($isMaester300Candidate) {
+  if ($approvedCustomManifestSha256) { throw 'custom.qualificationBuildNotSupported' }
+  if ($MailRecipient) { throw 'Mail must be disabled for the Maester 3.0 qualification build.' }
+}
+
 $customPackage = $null
 if ($approvedCustomManifestSha256) {
   if ($env:MAESTER_FOLDER_DRIFT) { throw 'custom.ambientDriftNotAllowed' }
@@ -213,7 +220,12 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-$maesterModule = Import-LockedModule -Name 'Maester' -Version '2.2.0' -PassThru
+if ($isMaester300Candidate) {
+  Import-LockedModule -Name 'Maester' -Version '3.0.0'
+}
+else {
+  $maesterModule = Import-LockedModule -Name 'Maester' -Version '2.2.0' -PassThru
+}
 Import-LockedModule -Name 'Pester' -Version '6.2.0'
 Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
 if ($includeExchange) {
@@ -396,102 +408,109 @@ if ($customPackage) {
 }
 Write-Step "Temp output folder: $tempRoot"
 
-$moduleRoot = $maesterModule.ModuleBase
-Write-Step "Maester module version: $($maesterModule.Version) at $moduleRoot"
-
-$testsCandidates = @(
-  (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
-  (Join-Path -Path $moduleRoot -ChildPath 'tests')
-)
-
-$testsPath = $null
-foreach ($candidate in $testsCandidates) {
-  if (-not (Test-Path -Path $candidate -PathType Container)) {
-    continue
-  }
-
-  $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($testFile) {
-    $testsPath = $candidate
-    break
-  }
-}
-
-if (-not $testsPath) {
-  throw "Could not locate Maester test files under module path '$moduleRoot'."
-}
-
-Write-Step "Using Maester test path: $testsPath"
-
-$testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
-Write-Step "Found $testFileCount test file(s)"
-
-$pesterConfig = [PesterConfiguration]@{
-  Run = @{
-    # Drift is not enabled by this host; exclude it before input discovery.
-    ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
-  }
-  TestRegistry = @{
-    Enabled = $false
-  }
-}
-
-$maesterInvokeParameters = @{
-  Path                = $testsPath
-  OutputFolder        = $tempRoot
-  NonInteractive      = $true
-  PesterConfiguration = $pesterConfig
-}
-
-if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
-  $maesterInvokeParameters['MailRecipient'] = $MailRecipient
-  $maesterInvokeParameters['MailUserId'] = $MailRecipient
-  Write-Output "Email notifications enabled for recipient: $MailRecipient"
-}
-
-Write-Step "Running Invoke-Maester from test path '$testsPath'"
-# The upstream suite reads a process-wide value shared by all worker runspaces.
-$assessmentLock = [AppDomain]::CurrentDomain
-$assessmentLockHeld = $false
-try {
-  [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
-  $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
-  try {
-    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
-    if ($customPackage) {
-      $customAssessment = Invoke-MaesterFunctionCustomAssessment $customPackage $testsPath $maesterInvokeParameters
-      Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
-    } else {
-      Invoke-Maester @maesterInvokeParameters
-    }
-  }
-  finally {
-    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
-  }
-}
-catch {
-  throw "Invoke-Maester failed: $($_.Exception.Message)"
-}
-finally {
-  if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
-}
-Write-Step 'Invoke-Maester execution completed'
-
-# ──────────────────────────────────────────────
-# Locate generated report
-# ──────────────────────────────────────────────
-
-$generatedHtml = if ($customAssessment) {
-  Get-Item -LiteralPath $customAssessment.ReportPath -ErrorAction Stop
-} else {
-  Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-}
-if ($generatedHtml -and $generatedHtml.Length -gt 0) {
-  $outputHtmlPath = $generatedHtml.FullName
-  Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
+if ($isMaester300Candidate) {
+  . $candidateAdapter
+  $outputHtmlPath = Invoke-Maester300Assessment -OutputDirectory $tempRoot
 }
 else {
-  throw 'Invoke-Maester did not generate a nonempty HTML report.'
+  $moduleRoot = $maesterModule.ModuleBase
+  Write-Step "Maester module version: $($maesterModule.Version) at $moduleRoot"
+
+  $testsCandidates = @(
+    (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
+    (Join-Path -Path $moduleRoot -ChildPath 'tests')
+  )
+
+  $testsPath = $null
+  foreach ($candidate in $testsCandidates) {
+    if (-not (Test-Path -Path $candidate -PathType Container)) {
+      continue
+    }
+
+    $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($testFile) {
+      $testsPath = $candidate
+      break
+    }
+  }
+
+  if (-not $testsPath) {
+    throw "Could not locate Maester test files under module path '$moduleRoot'."
+  }
+
+  Write-Step "Using Maester test path: $testsPath"
+
+  $testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
+  Write-Step "Found $testFileCount test file(s)"
+
+  $pesterConfig = [PesterConfiguration]@{
+    Run = @{
+      # Drift is not enabled by this host; exclude it before input discovery.
+      ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
+    }
+    TestRegistry = @{
+      Enabled = $false
+    }
+  }
+
+  $maesterInvokeParameters = @{
+    Path                = $testsPath
+    OutputFolder        = $tempRoot
+    NonInteractive      = $true
+    PesterConfiguration = $pesterConfig
+  }
+
+  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+    $maesterInvokeParameters['MailRecipient'] = $MailRecipient
+    $maesterInvokeParameters['MailUserId'] = $MailRecipient
+    Write-Output "Email notifications enabled for recipient: $MailRecipient"
+  }
+
+  Write-Step "Running Invoke-Maester from test path '$testsPath'"
+  # The upstream suite reads a process-wide value shared by all worker runspaces.
+  $assessmentLock = [AppDomain]::CurrentDomain
+  $assessmentLockHeld = $false
+  try {
+    [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+    $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+    try {
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
+      if ($customPackage) {
+        $customAssessment = Invoke-MaesterFunctionCustomAssessment $customPackage $testsPath $maesterInvokeParameters
+        Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
+      } else {
+        Invoke-Maester @maesterInvokeParameters
+      }
+    }
+    finally {
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+    }
+  }
+  catch {
+    throw "Invoke-Maester failed: $($_.Exception.Message)"
+  }
+  finally {
+    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+  }
+  Write-Step 'Invoke-Maester execution completed'
+
+  # ──────────────────────────────────────────────
+  # Locate generated report
+  # ──────────────────────────────────────────────
+
+  $generatedHtml = if ($customAssessment) {
+    Get-Item -LiteralPath $customAssessment.ReportPath -ErrorAction Stop
+  } else {
+    Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  }
+  if ($generatedHtml -and $generatedHtml.Length -gt 0) {
+    $outputHtmlPath = $generatedHtml.FullName
+    Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
+  }
+  else {
+    throw 'Invoke-Maester did not generate a nonempty HTML report.'
+  }
+
 }
 
 Write-Step 'Maester run completed. Report generated successfully.'
