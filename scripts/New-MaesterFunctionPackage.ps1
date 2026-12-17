@@ -90,7 +90,33 @@ try {
   }
 
   $zipPath = Join-Path $workspace 'function-app.zip'
-  [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipPath)
+  if ($IsWindows) {
+    [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipPath)
+  } else {
+    $zipOptions = [IO.FileStreamOptions]::new()
+    $zipOptions.Mode = [IO.FileMode]::CreateNew
+    $zipOptions.Access = [IO.FileAccess]::ReadWrite
+    $zipOptions.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+    $zipStream = [IO.File]::Open($zipPath, $zipOptions)
+    try {
+      [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipStream)
+      $archive = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Update, $true)
+      try {
+        # Flex extracts these modes. Store regular files as 0644 while keeping staging private.
+        foreach ($entry in $archive.Entries) {
+          if ($entry.Name) {
+            $entry.ExternalAttributes = ($entry.ExternalAttributes -band 0xFFFF) -bor 0x81A40000
+          }
+        }
+      }
+      finally {
+        $archive.Dispose()
+      }
+    }
+    finally {
+      $zipStream.Dispose()
+    }
+  }
   Remove-Item -LiteralPath $stagingPath -Recurse -Force
   [pscustomobject]@{
     Path = $zipPath
