@@ -23,6 +23,10 @@ function Invoke-MaesterFunctionCustomAssessment($Package, $BuiltInTestsPath, $In
   if ($InvokeParameters.ContainsKey('MailRecipient') -or $InvokeParameters.ContainsKey('MailUserId')) {
     throw 'Unexpected custom mail settings.'
   }
+  if ($env:FUNCTION_CUSTOM_FIXTURE_INVALID -ceq 'true') {
+    $result = [pscustomobject]@{ Tests = @(); CurrentVersion = 'private fixture value' }
+    Assert-FunctionCustomAssessment @($result) '' $InvokeParameters.OutputFolder
+  }
   $path = Join-Path $InvokeParameters.OutputFolder 'custom.html'
   [IO.File]::WriteAllText($path, '<html>synthetic custom report</html>')
   [pscustomobject]@{ ReportPath = $path; Evidence = @{ Synthetic = $true } }
@@ -95,7 +99,7 @@ Set-Alias Invoke-RestMethod Invoke-FixturePut
 $settings = @{
   STORAGE_ACCOUNT_NAME = 'fixture'; WEB_APP_NAME = 'fixture'; WEB_APP_RESOURCE_GROUP_NAME = 'fixture'
   INCLUDE_EXCHANGE = 'false'; INCLUDE_TEAMS = 'false'; INCLUDE_AZURE = 'false'
-  MAIL_RECIPIENT = ''; MAESTER_FOLDER_DRIFT = ''
+  MAIL_RECIPIENT = ''; MAESTER_FOLDER_DRIFT = ''; FUNCTION_CUSTOM_FIXTURE_INVALID = ''
 }
 $saved = @{}
 foreach ($name in $settings.Keys) {
@@ -110,7 +114,7 @@ $requests = @{
 }
 try {
   foreach ($case in 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'ArchiveFailure',
-      'ReceiptUploadFailure', 'ReceiptResponseLost', 'ClaimResponseLost') {
+      'ReceiptUploadFailure', 'ReceiptResponseLost', 'ClaimResponseLost', 'AssessmentInvalid') {
     $requests.Puts.Clear()
     $requests.Tokens.Clear()
     $requests.Stored.Clear()
@@ -121,12 +125,15 @@ try {
     $archivePath = "/archive/validation/$request.html.gz"
     $receiptPath = "/validation/$request.json"
     $failArchive = $case -ceq 'ArchiveFailure'
+    $hasArchive = $case -cnotin 'ClaimResponseLost', 'AssessmentInvalid'
+    $env:FUNCTION_CUSTOM_FIXTURE_INVALID = if ($case -ceq 'AssessmentInvalid') { 'true' } else { '' }
     $isolated = $case -cnotin 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer'
     $expectedFailure = switch -CaseSensitive ($case) {
       ArchiveFailure { 'Synthetic archive upload failure' }
       ReceiptUploadFailure { 'Synthetic receipt upload failure' }
       ReceiptResponseLost { 'Synthetic response lost after commit' }
       ClaimResponseLost { 'Synthetic response lost after commit' }
+      AssessmentInvalid { 'Invoke-Maester failed: custom.assessmentInvalid.currentVersion' }
     }
     $requests.Failure = $null
     if ($case.EndsWith('Timer')) {
@@ -141,11 +148,17 @@ try {
     if ($case -ceq 'ClaimResponseLost' -and $output -match 'Running Invoke-Maester') {
       throw 'An ambiguous claim admitted the invocation to assessment.'
     }
+    if ($case -ceq 'AssessmentInvalid' -and
+        (-not ($output -cmatch 'FATAL ERROR: Invoke-Maester failed: custom\.assessmentInvalid\.currentVersion$') -or
+        $output -match 'private fixture value')) {
+      throw 'The fatal diagnostic did not preserve only the fixed identifier.'
+    }
 
     $expectedPaths = @(
       if ($isolated) {
         $claimPath
-        if ($case -cne 'ClaimResponseLost') { $archivePath; $receiptPath }
+        if ($hasArchive) { $archivePath }
+        if ($case -cne 'ClaimResponseLost') { $receiptPath }
       }
       else {
         '/archive/maester-report-*.html.gz'; '/latest/latest.html'; '/api/vfs/site/wwwroot/index.html'
@@ -156,7 +169,7 @@ try {
     for ($i = 0; $i -lt $expectedPaths.Count; $i++) {
       if ($requests.Puts[$i].Path -cnotlike $expectedPaths[$i]) { throw "$case wrote unexpected object: $($requests.Puts[$i].Path)" }
     }
-    if ($case -cne 'ClaimResponseLost') {
+    if ($hasArchive) {
       $archiveIndex = [int]$isolated
       $archive = $requests.Puts[$archiveIndex]
       if ($archive.Type -cne 'application/gzip' -or $archive.Headers['x-ms-blob-content-encoding'] -cne 'gzip' -or
@@ -170,7 +183,7 @@ try {
         throw "$case requested a token outside private storage."
       }
       $expectedObjects = @($claimPath)
-      if ($case -cnotin 'ArchiveFailure', 'ClaimResponseLost') { $expectedObjects += $archivePath }
+      if ($hasArchive -and -not $failArchive) { $expectedObjects += $archivePath }
       if ($case -cnotin 'ReceiptUploadFailure', 'ClaimResponseLost') { $expectedObjects += $receiptPath }
       if ((($requests.Stored.Keys | Sort-Object) -join ',') -cne (($expectedObjects | Sort-Object) -join ',')) {
         throw "$case stored unexpected objects: $($requests.Stored.Keys -join ', ')"
@@ -180,8 +193,14 @@ try {
       throw "$case changed ordinary report publication."
     }
     if (-not $case.EndsWith('Timer') -and $case -cne 'ClaimResponseLost') {
-      $status = if ($failArchive) { 'Failed' } else { 'Succeeded' }
+      $status = if ($failArchive -or $case -ceq 'AssessmentInvalid') { 'Failed' } else { 'Succeeded' }
       Assert-FixtureRecord $requests.Puts[-1] $status -CreateOnly:$isolated
+      if ($case -ceq 'AssessmentInvalid') {
+        $receipt = [Text.Encoding]::UTF8.GetString($requests.Puts[-1].Bytes) | ConvertFrom-Json -AsHashtable
+        if (($receipt.Keys | Sort-Object) -join ',' -cne 'completedAt,invocationId,schemaVersion,status,validationId') {
+          throw 'The failed receipt contains unexpected fields.'
+        }
+      }
     }
     if ($isolated) {
       $storedBeforeReplay = @{} + $requests.Stored

@@ -1,3 +1,42 @@
+Describe 'Function custom assessment diagnostics' -Skip:(-not $IsLinux) {
+  BeforeAll {
+    Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/Maester.CustomTests.psm1') -Force
+  }
+
+  It 'reports the expected result for <Case>' -ForEach @(
+    @{ Case = 'currentVersion'; Change = { param($result) $result.CurrentVersion = 'private marker' } }
+    @{ Case = 'endOfJson'; Change = { param($result) $result.EndOfJson = 'private marker' } }
+    @{ Case = 'testsEmpty'; Change = { param($result) $result.Tests = @() } }
+    @{ Case = 'totalCount'; Change = { param($result) $result.TotalCount = 2 } }
+    @{ Case = 'errorCount'; Change = { param($result) $result.ErrorCount = 1 } }
+    @{ Case = 'rowStatus'; Change = { param($result) $result.Tests[0].Result = 'private marker' } }
+    @{ Case = 'junitRoot'; Change = { param($result, $xml) $xml.Replace('<testsuites', '<private') } }
+    @{ Case = 'junitErrors'; Change = { param($result, $xml) $xml.Replace('errors="0"', 'errors="1"') } }
+    @{ Case = 'junitTestCount'; Change = { param($result, $xml) $xml.Replace('tests="1"', 'tests="2"') } }
+    @{ Case = 'valid assessment'; Change = {} }
+  ) {
+    $folder = (Get-Item -LiteralPath $TestDrive).FullName
+    $report = Join-Path $folder 'report.html'
+    $junit = Join-Path $folder 'pester.xml'
+    Set-Content -LiteralPath $report -Value '<html>fixture</html>'
+    $result = [pscustomobject]@{
+      CurrentVersion = '2.2.0'; EndOfJson = 'EndOfJson'; TotalCount = 1; ErrorCount = 0
+      Tests = @([pscustomobject]@{ Result = 'Passed'; ErrorRecord = @() })
+      OutputFiles = @{ OutputHtmlFile = $report }
+    }
+    $validXml = '<testsuites errors="0" tests="1" />'
+    $changedXml = & $Change $result $validXml
+    Set-Content -LiteralPath $junit -Value ($changedXml ?? $validXml)
+
+    $expected = if ($Case -ceq 'valid assessment') { $report } else { "custom.assessmentInvalid.$Case" }
+    $actual = InModuleScope Maester.CustomTests -Parameters @{ Result = $result; Junit = $junit; Folder = $folder } {
+      try { Assert-FunctionCustomAssessment @($Result) $Junit $Folder }
+      catch { $_.Exception.Message }
+    }
+    $actual | Should -BeExactly $expected
+  }
+}
+
 Describe 'Reviewed local custom packages' -Skip:(-not $IsLinux) {
   BeforeAll {
     $repo = Split-Path $PSScriptRoot -Parent

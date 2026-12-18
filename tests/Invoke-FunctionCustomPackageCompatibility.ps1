@@ -182,7 +182,7 @@ Describe 'Inert reviewed package' {
   $failure = $null
   try { $null = Invoke-MaesterFunctionCustomAssessment (Read-MaesterCustomPackage $bad.Path $bad.ManifestSha256) $synthetic $options }
   catch { $failure = $_.Exception.Message }
-  if ($failure -cnotin @('custom.assessmentExecutionFailed','custom.assessmentInvalid')) {
+  if ($failure -cne 'custom.assessmentExecutionFailed') {
     throw "Unexpected failure classification: $failure"
   }
   'function Get-FixtureNumber { Write-Error "offline synthetic nonterminating error" -ErrorAction Continue; 42 }' |
@@ -205,7 +205,8 @@ Describe 'Inert reviewed package' {
     -BaselineApp $baselineRoot -CustomApp $customRoot -SyntheticTests $synthetic -Tenant $tenant -Subscription $subscription
   $expectedPublication = @('OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'ArchiveFailure')
   $expectedReplay = @('ReceiptUploadFailure', 'ReceiptResponseLost', 'ClaimResponseLost')
-  if (($reportIsolation -join ',') -cne (($expectedPublication + $expectedReplay) -join ',')) {
+  $expectedDiagnostic = @('AssessmentInvalid')
+  if (($reportIsolation -join ',') -cne (($expectedPublication + $expectedReplay + $expectedDiagnostic) -join ',')) {
     throw 'Publication and replay checks did not complete all cases.'
   }
   if ($global:FunctionCustomTransportAttempts -ne 0) { throw 'Unplanned transport during publication checks.' }
@@ -223,6 +224,7 @@ Describe 'Inert reviewed package' {
     NonterminatingFailure = $nonterminatingFailure
     ReportIsolation = $reportIsolation[0..4]
     ReplayControls = @($reportIsolation[3..7])
+    DiagnosticReceipt = $reportIsolation[8]
     TransportAttempts = $global:FunctionCustomTransportAttempts
     CleanedPrivateStaging = $true
   } | ConvertTo-Json -Depth 7

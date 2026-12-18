@@ -396,12 +396,15 @@ function Assert-FunctionCustomAssessment {
   if ($results.Count -ne 1) { throw 'custom.resultMissingOrAmbiguous' }
   $result = $results[0]
   $tests = @($result.Tests)
-  if ([string]$result.CurrentVersion -cne '2.2.0' -or $result.EndOfJson -cne 'EndOfJson' -or
-      $tests.Count -eq 0 -or $result.TotalCount -ne $tests.Count -or $result.ErrorCount -ne 0) {
-    throw 'custom.assessmentInvalid'
-  }
+  # These identifiers survive the runner's message-only wrapper. Keep them
+  # literal so they never include assessment or JUnit contents.
+  if ([string]$result.CurrentVersion -cne '2.2.0') { throw 'custom.assessmentInvalid.currentVersion' }
+  if ($result.EndOfJson -cne 'EndOfJson') { throw 'custom.assessmentInvalid.endOfJson' }
+  if ($tests.Count -eq 0) { throw 'custom.assessmentInvalid.testsEmpty' }
+  if ($result.TotalCount -ne $tests.Count) { throw 'custom.assessmentInvalid.totalCount' }
+  if ($result.ErrorCount -ne 0) { throw 'custom.assessmentInvalid.errorCount' }
   foreach ($test in $tests) {
-    if ($test.Result -cnotin @('Passed','Failed','Skipped','NotRun','Investigate')) { throw 'custom.assessmentInvalid' }
+    if ($test.Result -cnotin @('Passed','Failed','Skipped','NotRun','Investigate')) { throw 'custom.assessmentInvalid.rowStatus' }
     $records = @($test.ErrorRecord | Where-Object { $null -ne $_ })
     $allowed = switch -CaseSensitive ($test.Result) {
       'Failed' { 'PesterAssertionFailed' }
@@ -423,8 +426,9 @@ function Assert-FunctionCustomAssessment {
     $xml.XmlResolver = $null
     $xml.Load($reader)
   } finally { $reader.Dispose() }
-  if ($xml.DocumentElement.get_Name() -cne 'testsuites' -or $xml.DocumentElement.GetAttribute('errors') -cne '0' -or
-      $xml.DocumentElement.GetAttribute('tests') -cne [string]$tests.Count) { throw 'custom.assessmentInvalid' }
+  if ($xml.DocumentElement.get_Name() -cne 'testsuites') { throw 'custom.assessmentInvalid.junitRoot' }
+  if ($xml.DocumentElement.GetAttribute('errors') -cne '0') { throw 'custom.assessmentInvalid.junitErrors' }
+  if ($xml.DocumentElement.GetAttribute('tests') -cne [string]$tests.Count) { throw 'custom.assessmentInvalid.junitTestCount' }
 
   $report = Get-Item -LiteralPath $result.OutputFiles.OutputHtmlFile -ErrorAction Stop
   if ($report.PSIsContainer -or $report.Length -le 0 -or
