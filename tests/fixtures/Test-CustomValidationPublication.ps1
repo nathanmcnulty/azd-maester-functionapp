@@ -20,8 +20,8 @@ foreach ($app in $BaselineApp, $CustomApp) {
 
 @'
 function Invoke-MaesterFunctionCustomAssessment($Package, $BuiltInTestsPath, $InvokeParameters, [switch]$UseLockedTestCompatibility) {
-  if ([bool]$UseLockedTestCompatibility -ne ($env:FUNCTION_CUSTOM_FIXTURE_LOCKED_COMPAT -ceq 'true')) {
-    throw 'Unexpected locked test compatibility selection.'
+  if (-not $UseLockedTestCompatibility) {
+    throw 'Approved custom assessment did not enable locked test compatibility.'
   }
   if ($InvokeParameters.ContainsKey('MailRecipient') -or $InvokeParameters.ContainsKey('MailUserId')) {
     throw 'Unexpected custom mail settings.'
@@ -46,7 +46,10 @@ function Get-FixtureToken {
   @{ Token = ConvertTo-SecureString 'fixture-token' -AsPlainText -Force }
 }
 function Invoke-FixtureMaester {
-  param($Path, $OutputFolder, $PesterConfiguration, [switch]$NonInteractive)
+  param($Path, $OutputFolder, $PesterConfiguration, [switch]$NonInteractive, [switch]$UseLockedTestCompatibility)
+  if ($PSBoundParameters.ContainsKey('UseLockedTestCompatibility')) {
+    throw 'Ordinary assessment received the custom compatibility switch.'
+  }
   $requests.OutputFolders.Add($OutputFolder)
   [IO.File]::WriteAllText((Join-Path $OutputFolder 'ordinary.html'), '<html>synthetic ordinary report</html>')
 }
@@ -102,7 +105,7 @@ Set-Alias Invoke-RestMethod Invoke-FixturePut
 $settings = @{
   STORAGE_ACCOUNT_NAME = 'fixture'; WEB_APP_NAME = 'fixture'; WEB_APP_RESOURCE_GROUP_NAME = 'fixture'
   INCLUDE_EXCHANGE = 'false'; INCLUDE_TEAMS = 'false'; INCLUDE_AZURE = 'false'
-  MAIL_RECIPIENT = ''; MAESTER_FOLDER_DRIFT = ''; FUNCTION_CUSTOM_FIXTURE_INVALID = ''; FUNCTION_CUSTOM_FIXTURE_LOCKED_COMPAT = ''
+  MAIL_RECIPIENT = ''; MAESTER_FOLDER_DRIFT = ''; FUNCTION_CUSTOM_FIXTURE_INVALID = ''
 }
 $saved = @{}
 foreach ($name in $settings.Keys) {
@@ -121,7 +124,8 @@ try {
     $requests.Puts.Clear()
     $requests.Tokens.Clear()
     $requests.Stored.Clear()
-    $app = if ($case.StartsWith('Ordinary')) { $BaselineApp } else { $CustomApp }
+    $ordinary = $case.StartsWith('Ordinary')
+    $app = if ($ordinary) { $BaselineApp } else { $CustomApp }
     $request = [guid]::NewGuid().ToString('D')
     $invocation = [guid]::NewGuid().ToString('D')
     $claimPath = "/validation/claims/$request.json"
@@ -130,7 +134,6 @@ try {
     $failArchive = $case -ceq 'ArchiveFailure'
     $hasArchive = $case -cnotin 'ClaimResponseLost', 'AssessmentInvalid'
     $env:FUNCTION_CUSTOM_FIXTURE_INVALID = if ($case -ceq 'AssessmentInvalid') { 'true' } else { '' }
-    $env:FUNCTION_CUSTOM_FIXTURE_LOCKED_COMPAT = if ($case -cne 'CustomTimer') { 'true' } else { '' }
     $isolated = $case -cnotin 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer'
     $expectedFailure = switch -CaseSensitive ($case) {
       ArchiveFailure { 'Synthetic archive upload failure' }
@@ -140,6 +143,7 @@ try {
       AssessmentInvalid { 'Invoke-Maester failed: custom.assessmentInvalid.currentVersion' }
     }
     $requests.Failure = $null
+    $ordinaryRunsBefore = $requests.OutputFolders.Count
     if ($case.EndsWith('Timer')) {
       $output = @(& "$app/MaesterTimerTrigger/run.ps1" -Timer @{ IsPastDue = $false })
     }
@@ -148,6 +152,10 @@ try {
     }
     if ($requests.Failure -cne $expectedFailure -or ($expectedFailure -and $output -match 'Function trigger completed successfully')) {
       throw "$case had unexpected completion: $($requests.Failure)"
+    }
+    if (($requests.OutputFolders.Count - $ordinaryRunsBefore) -ne [int]$ordinary -or
+        ($case -cin 'CustomTimer', 'CustomValidation' -and -not ($output -match 'Custom test execution evidence:'))) {
+      throw "$case did not use the expected assessment path."
     }
     if ($case -ceq 'ClaimResponseLost' -and $output -match 'Running Invoke-Maester') {
       throw 'An ambiguous claim admitted the invocation to assessment.'

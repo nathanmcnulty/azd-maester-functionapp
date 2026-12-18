@@ -501,7 +501,7 @@ else {
       [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
       if ($customPackage) {
         $customAssessment = Invoke-MaesterFunctionCustomAssessment $customPackage $testsPath $maesterInvokeParameters `
-          -UseLockedTestCompatibility:$isCustomValidation
+          -UseLockedTestCompatibility
         Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
       } else {
         Invoke-Maester @maesterInvokeParameters
