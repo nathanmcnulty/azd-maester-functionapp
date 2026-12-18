@@ -177,9 +177,12 @@ $validationInvocationId = $null
 if ($ValidationId) {
   $requestGuid = [guid]::Empty
   $invocationGuid = [guid]::Empty
+  # The PowerShell worker adds FunctionName and InvocationId at the top level.
   if (-not [guid]::TryParse($ValidationId, [ref]$requestGuid) -or $requestGuid -eq [guid]::Empty -or
-      -not $TriggerMetadata -or $TriggerMetadata.sys.MethodName -ne 'MaesterValidationTrigger' -or
-      -not [guid]::TryParse([string]$TriggerMetadata.sys.RandGuid, [ref]$invocationGuid) -or $invocationGuid -eq [guid]::Empty) {
+      $TriggerMetadata -isnot [hashtable] -or
+      $TriggerMetadata['FunctionName'] -isnot [string] -or $TriggerMetadata['FunctionName'] -cne 'MaesterValidationTrigger' -or
+      $TriggerMetadata['InvocationId'] -isnot [string] -or
+      -not [guid]::TryParseExact($TriggerMetadata['InvocationId'], 'D', [ref]$invocationGuid) -or $invocationGuid -eq [guid]::Empty) {
     throw 'Validation invocation metadata is missing or invalid.'
   }
   $ValidationId = $requestGuid.ToString('D')

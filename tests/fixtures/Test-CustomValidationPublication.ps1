@@ -68,7 +68,7 @@ function Invoke-FixturePut {
 
 function Invoke-FixtureValidation {
   param($Invocation)
-  $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $Invocation } }
+  $metadata = @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = $Invocation }
   try { & "$app/MaesterValidationTrigger/run.ps1" -ValidationRequest $request -TriggerMetadata $metadata }
   catch { $requests.Failure = $_.Exception.Message }
 }

@@ -267,7 +267,7 @@ Describe 'Mixed Maester build refusal through Function wrappers' {
     $replacement = '$approvedCustomManifestSha256 = ' + "'$('a' * 64)'"
     $source.Replace($stamp, $replacement) | Microsoft.PowerShell.Management\Set-Content -LiteralPath $runner
     $method = "Maester${Trigger}Trigger"
-    $arguments = @{ TriggerMetadata = @{ sys = @{ MethodName = $method; RandGuid = $invocation } } }
+    $arguments = @{ TriggerMetadata = @{ FunctionName = $method; InvocationId = $invocation } }
     if ($Trigger -eq 'Timer') { $arguments.Timer = @{ IsPastDue = $false } }
     else { $arguments.ValidationRequest = $request }
 
@@ -276,9 +276,24 @@ Describe 'Mixed Maester build refusal through Function wrappers' {
       Should -BeExactly 'Auth=0, Token=0, Publication=0, Receipt=0'
   }
 
-  It 'still writes a correlated failed receipt for a valid validation invocation with incompatible mail settings' {
+  It 'writes a correlated failed receipt for worker-shaped <Dispatch> metadata with incompatible mail settings' -ForEach @(
+    @{ Dispatch = 'manual'; BindingMetadata = @{} }
+    @{ Dispatch = 'queue'; BindingMetadata = @{
+        Id = 'cb829194-a967-4b65-8f7f-9a6308626610'
+        DequeueCount = 1
+        sys = [pscustomobject]@{
+          MethodName = 'Functions.MaesterValidationTrigger'
+          RandGuid = 'ddc1b9f6-d728-420d-a721-33a4df528651'
+        }
+      }
+    }
+  ) {
     $env:MAIL_RECIPIENT = 'fixture@example.invalid'
-    $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocation } }
+    $metadata = $BindingMetadata + @{
+      FunctionName = 'MaesterValidationTrigger'
+      FunctionDirectory = "$app/MaesterValidationTrigger"
+      InvocationId = $invocation
+    }
 
     { & "$app/MaesterValidationTrigger/run.ps1" -ValidationRequest $request -TriggerMetadata $metadata } |
       Should -Throw -ExpectedMessage 'Mail must be disabled for the Maester 3.0 qualification build.'
@@ -290,5 +305,39 @@ Describe 'Mixed Maester build refusal through Function wrappers' {
     $receipt.validationId | Should -BeExactly $request
     $receipt.invocationId | Should -BeExactly $invocation
     $receipt.status | Should -BeExactly 'Failed'
+  }
+
+  It 'rejects <Scenario> before auth, claim, publication, or receipt' -ForEach @(
+    @{ Scenario = 'missing worker metadata'; Changes = { $null } }
+    @{ Scenario = 'missing function name despite a matching binding name'; Changes = {
+        $metadata.Remove('FunctionName')
+        $metadata.sys = @{ MethodName = 'MaesterValidationTrigger' }
+        $metadata
+      }
+    }
+    @{ Scenario = 'wrong function name despite a matching binding name'; Changes = {
+        $metadata.FunctionName = 'MaesterTimerTrigger'
+        $metadata.sys = @{ MethodName = 'MaesterValidationTrigger' }
+        $metadata
+      }
+    }
+    @{ Scenario = 'wrong function name casing'; Changes = { $metadata.FunctionName = 'maestervalidationtrigger'; $metadata } }
+    @{ Scenario = 'missing native ID despite a valid queue ID and binding GUID'; Changes = {
+        $metadata.Remove('InvocationId')
+        $metadata.Id = $request
+        $metadata.sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $request }
+        $metadata
+      }
+    }
+    @{ Scenario = 'invalid native ID'; Changes = { $metadata.InvocationId = 'invalid'; $metadata } }
+    @{ Scenario = 'empty native GUID'; Changes = { $metadata.InvocationId = [guid]::Empty.ToString('D'); $metadata } }
+  ) {
+    $metadata = @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = $invocation }
+    $invalidMetadata = & $Changes
+
+    { & "$app/MaesterValidationTrigger/run.ps1" -ValidationRequest $request -TriggerMetadata $invalidMetadata } |
+      Should -Throw -ExpectedMessage 'Validation invocation metadata is missing or invalid.'
+    "Auth=$($attempts.Auth), Token=$($attempts.Token), Publication=$($attempts.Publication), Receipt=$($attempts.Receipt)" |
+      Should -BeExactly 'Auth=0, Token=0, Publication=0, Receipt=0'
   }
 }
