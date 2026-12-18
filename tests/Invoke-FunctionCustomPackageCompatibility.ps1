@@ -226,6 +226,7 @@ Describe 'Private block marker' {
     throw 'Locked lifecycle failure did not produce the expected bounded diagnostics and rejection.'
   }
   Remove-Item -LiteralPath $discoveryPath, (Join-Path $synthetic 'PrivateExecution.Tests.ps1')
+  $lockedCompatibility = & (Join-Path $PSScriptRoot 'fixtures/Test-LockedAssessmentCompatibility.ps1') $package $locked $work
   $privateAfter = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'maester-function-custom-*' | Sort-Object Name | ForEach-Object Name)
   if (($privateBefore -join ',') -cne ($privateAfter -join ',') -or $global:FunctionCustomTransportAttempts -ne 0) {
     throw 'Offline transport or private staging cleanup failed.'
@@ -253,6 +254,7 @@ Describe 'Private block marker' {
     NonterminatingFailure = $nonterminatingFailure
     LifecycleFailure = $lifecycleFailure
     LifecycleDiagnostics = $lifecycleMessages
+    LockedTestCompatibility = $lockedCompatibility
     ReportIsolation = $reportIsolation[0..4]
     ReplayControls = @($reportIsolation[3..7])
     DiagnosticReceipt = $reportIsolation[8]

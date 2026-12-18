@@ -19,7 +19,10 @@ foreach ($app in $BaselineApp, $CustomApp) {
 }
 
 @'
-function Invoke-MaesterFunctionCustomAssessment($Package, $BuiltInTestsPath, $InvokeParameters) {
+function Invoke-MaesterFunctionCustomAssessment($Package, $BuiltInTestsPath, $InvokeParameters, [switch]$UseLockedTestCompatibility) {
+  if ([bool]$UseLockedTestCompatibility -ne ($env:FUNCTION_CUSTOM_FIXTURE_LOCKED_COMPAT -ceq 'true')) {
+    throw 'Unexpected locked test compatibility selection.'
+  }
   if ($InvokeParameters.ContainsKey('MailRecipient') -or $InvokeParameters.ContainsKey('MailUserId')) {
     throw 'Unexpected custom mail settings.'
   }
@@ -99,7 +102,7 @@ Set-Alias Invoke-RestMethod Invoke-FixturePut
 $settings = @{
   STORAGE_ACCOUNT_NAME = 'fixture'; WEB_APP_NAME = 'fixture'; WEB_APP_RESOURCE_GROUP_NAME = 'fixture'
   INCLUDE_EXCHANGE = 'false'; INCLUDE_TEAMS = 'false'; INCLUDE_AZURE = 'false'
-  MAIL_RECIPIENT = ''; MAESTER_FOLDER_DRIFT = ''; FUNCTION_CUSTOM_FIXTURE_INVALID = ''
+  MAIL_RECIPIENT = ''; MAESTER_FOLDER_DRIFT = ''; FUNCTION_CUSTOM_FIXTURE_INVALID = ''; FUNCTION_CUSTOM_FIXTURE_LOCKED_COMPAT = ''
 }
 $saved = @{}
 foreach ($name in $settings.Keys) {
@@ -127,6 +130,7 @@ try {
     $failArchive = $case -ceq 'ArchiveFailure'
     $hasArchive = $case -cnotin 'ClaimResponseLost', 'AssessmentInvalid'
     $env:FUNCTION_CUSTOM_FIXTURE_INVALID = if ($case -ceq 'AssessmentInvalid') { 'true' } else { '' }
+    $env:FUNCTION_CUSTOM_FIXTURE_LOCKED_COMPAT = if ($case -cne 'CustomTimer') { 'true' } else { '' }
     $isolated = $case -cnotin 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer'
     $expectedFailure = switch -CaseSensitive ($case) {
       ArchiveFailure { 'Synthetic archive upload failure' }

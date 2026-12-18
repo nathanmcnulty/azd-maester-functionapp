@@ -346,6 +346,144 @@ function Assert-MaesterCustomComposite {
   }
 }
 
+function Repair-FunctionCustomBuiltInTests {
+  param([string]$TestsPath, $Inventory)
+  $whatIf = 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1'
+  $mdi = 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'
+  $original = @{
+    $whatIf = '4eafa3104aa711bb186e0633ac1ef8ba9074f9160af8573d35570559b03ba384'
+    $mdi = '178842316bd94c8ef400a0a7f3a64ad8f04664c84085bdd46ae49ec8d8983395'
+  }
+  $effective = @{
+    $whatIf = '957ac886df9fffbeb75ba5f27ce0735057142f8bedea383d80ffe4858d138939'
+    $mdi = '817ca9c49ebb2c6875720daba462bc685a4e3b80655e737d5aa979a622f1261e'
+  }
+  $sources = @{}
+  foreach ($relative in $whatIf, $mdi) {
+    if (-not $Inventory.ContainsKey($relative)) { throw 'custom.compatibilitySourceUnrecognized' }
+    $bytes = Read-CustomLocalFile (Join-Path $TestsPath $relative) $script:MaxFile
+    if ((Get-CustomHash $bytes) -cne $original[$relative]) { throw 'custom.compatibilitySourceUnrecognized' }
+    $sources[$relative] = $script:Utf8.GetString($bytes)
+  }
+
+  # Same What If source and changes as Automation ddfa27a.
+  $replacements = @(
+    @('$RegularUsers = Get-MtUser -Count 5 -UserType ''Member''', '$RegularUsers = @(Get-MtUser -Count 5 -UserType ''Member'')'),
+    @('$AdminUsers = Get-MtUser -Count 5 -UserType ''Admin''', '$AdminUsers = @(Get-MtUser -Count 5 -UserType ''Admin'')'),
+    @('$EmergencyAccessUsers = Get-MtUser -Count 5 -UserType ''EmergencyAccess''', '$EmergencyAccessUsers = @(Get-MtUser -Count 5 -UserType ''EmergencyAccess'')'),
+    @('$RegularUsers = $RegularUsers | Where-Object { $_.id -notin $EmergencyAccessUsers.id }', '$RegularUsers = @($RegularUsers | Where-Object { $_.id -notin $EmergencyAccessUsers.id })'),
+    @('$AdminUsers = $AdminUsers | Where-Object { $_.id -notin $EmergencyAccessUsers.id }', '$AdminUsers = @($AdminUsers | Where-Object { $_.id -notin $EmergencyAccessUsers.id })'),
+    @('-ForEach @( $RegularUsers ) {', '-ForEach @( $RegularUsers ) -AllowNullOrEmptyForEach {'),
+    @('-ForEach @( $EmergencyAccessUsers ) {', '-ForEach @( $EmergencyAccessUsers ) -AllowNullOrEmptyForEach {')
+  )
+  foreach ($pair in $replacements) { $sources[$whatIf] = $sources[$whatIf].Replace($pair[0], $pair[1]) }
+
+  # Invoke-MtGraphRequest enumerates value, so its output cannot distinguish a
+  # successful empty collection from an absent response. Read the same Graph
+  # resource as HTTP, keeping paging and the populated test body.
+  $mdiDiscovery = @'
+BeforeDiscovery {
+    function Stop-MdiDiscovery([string]$Reason) {
+        Write-Host "custom.mdiDiagnostic reason=$Reason"
+        throw "custom.mdi.$Reason"
+    }
+
+    try {
+        $endpoint = [uri](Get-MgEnvironment -Name (Get-MgContext -ErrorAction Stop).Environment -ErrorAction Stop).GraphEndpoint
+        $uri = [uri]::new($endpoint, '/beta/security/identities/healthIssues')
+    } catch {
+        Stop-MdiDiscovery 'graphContext'
+    }
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $MdiAllHealthIssues = [System.Collections.Generic.List[object]]::new()
+    do {
+        if (-not $seen.Add($uri.AbsoluteUri)) { Stop-MdiDiscovery 'invalidNextLink' }
+        $httpStatus = $null
+        try {
+            $response = Invoke-MgGraphRequest -Method GET -Uri $uri -Headers @{ ConsistencyLevel = 'eventual' } `
+                -OutputType HttpResponseMessage -StatusCodeVariable httpStatus -SkipHttpErrorCheck -Verbose:$false -Debug:$false -ErrorAction Stop
+        } catch [System.Net.Http.HttpRequestException], [System.OperationCanceledException], [System.TimeoutException] {
+            Stop-MdiDiscovery 'transport'
+        } catch {
+            if ($_.CategoryInfo.Category -eq 'AuthenticationError') { Stop-MdiDiscovery 'sdkAuthentication' }
+            Stop-MdiDiscovery 'request'
+        }
+        try {
+            # The SDK can return a string for text/plain even in raw response mode.
+            if ($response -is [System.Net.Http.HttpResponseMessage]) { $httpStatus = [int]$response.StatusCode }
+            $reason = switch ($httpStatus) {
+                200 { $null }
+                401 { 'http401' }
+                403 { 'http403' }
+                404 { 'http404' }
+                429 { 'http429' }
+                { $_ -ge 500 -and $_ -le 599 } { 'http5xx' }
+                $null { 'missingResponse' }
+                default { 'httpUnexpected' }
+            }
+            if ($reason) { Stop-MdiDiscovery $reason }
+            if ($response -isnot [System.Net.Http.HttpResponseMessage]) { Stop-MdiDiscovery 'invalidResponseType' }
+            try { $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
+            catch { Stop-MdiDiscovery 'responseRead' }
+            try { $page = ConvertFrom-Json -InputObject $body -AsHashtable -NoEnumerate -ErrorAction Stop }
+            catch { Stop-MdiDiscovery 'invalidJson' }
+        } finally {
+            if ($response -is [System.Net.Http.HttpResponseMessage]) { $response.Dispose() }
+        }
+        if ($page -isnot [System.Collections.IDictionary] -or $page.Contains('error') -or $page['value'] -isnot [array]) {
+            Stop-MdiDiscovery 'invalidCollection'
+        }
+        foreach ($issue in $page['value']) {
+            if ($issue -isnot [System.Collections.IDictionary] -or
+                $issue['displayName'] -isnot [string] -or [string]::IsNullOrWhiteSpace($issue['displayName']) -or
+                $issue['status'] -isnot [string] -or [string]::IsNullOrWhiteSpace($issue['status']) -or
+                $issue['severity'] -isnot [string] -or [string]::IsNullOrWhiteSpace($issue['severity'])) {
+                Stop-MdiDiscovery 'invalidIssue'
+            }
+            $MdiAllHealthIssues.Add($issue)
+        }
+        $next = $null
+        if ($page.Contains('@odata.nextLink') -and
+            ($page['@odata.nextLink'] -isnot [string] -or
+             -not [uri]::TryCreate($page['@odata.nextLink'], [UriKind]::Absolute, [ref]$next) -or
+             $next.Scheme -cne 'https' -or $next.Authority -ine $uri.Authority -or
+             $next.AbsolutePath -ine $uri.AbsolutePath -or $next.UserInfo -or $next.Fragment)) {
+            Stop-MdiDiscovery 'invalidNextLink'
+        }
+        $uri = $next
+    } while ($uri)
+
+'@
+  $mdiEmpty = @'
+if ($MdiAllHealthIssues.Count -eq 0) {
+    Write-Host 'custom.mdiDiagnostic reason=confirmedEmpty'
+    Describe "Defender for Identity health issues" -Tag "Maester", "Defender", "MDI", "MT.1059" {
+        It "MT.1059: MDI Health Issues - empty collection" -Tag "MT.1059" {
+            Add-MtTestResultDetail -SkippedBecause Custom -SkippedCustomReason 'Microsoft Graph returned an empty Defender for Identity health issues collection.'
+        }
+    }
+}
+'@
+  $bodyStart = $sources[$mdi].IndexOf('    $MdiHealthIssues =', [StringComparison]::Ordinal)
+  $crlf = "`r`n"
+  $mdiBody = $sources[$mdi].Substring($bodyStart).Replace('-ForEach $MdiHealthIssuesGrouped {',
+    '-ForEach $MdiHealthIssuesGrouped -AllowNullOrEmptyForEach:($MdiAllHealthIssues.Count -eq 0) {')
+  $sources[$mdi] = $mdiDiscovery.Replace("`n", $crlf) + $crlf + $mdiBody +
+    $crlf + $mdiEmpty.Replace("`n", $crlf) + $crlf
+
+  $patched = @{}
+  foreach ($relative in $whatIf, $mdi) {
+    $patched[$relative] = $script:Utf8.GetBytes($sources[$relative])
+    if ((Get-CustomHash $patched[$relative]) -cne $effective[$relative]) { throw 'custom.compatibilityPatchInvalid' }
+  }
+  foreach ($relative in $whatIf, $mdi) {
+    [IO.File]::WriteAllBytes((Join-Path $TestsPath $relative), $patched[$relative])
+    $Inventory[$relative] = $effective[$relative].ToUpperInvariant()
+  }
+  Assert-MaesterCustomComposite $TestsPath $Inventory
+  Write-Host "custom.testCompatibility caWhatIf=$($original[$whatIf])/$($effective[$whatIf]) defenderMdi=$($original[$mdi])/$($effective[$mdi])"
+}
+
 function Assert-MaesterCustomTarget {
   param($Package, [string]$GraphTenantId, [string]$AzureTenantId, [string]$AzureSubscriptionId)
   if ($GraphTenantId -ine $Package.Manifest.TenantId -or $AzureTenantId -ine $GraphTenantId -or
@@ -500,7 +638,8 @@ function Invoke-MaesterFunctionCustomAssessment {
   param(
     [Parameter(Mandatory)]$Package,
     [Parameter(Mandatory)][string]$BuiltInTestsPath,
-    [Parameter(Mandatory)][hashtable]$InvokeParameters
+    [Parameter(Mandatory)][hashtable]$InvokeParameters,
+    [switch]$UseLockedTestCompatibility
   )
   $ErrorActionPreference = 'Stop'
   if ($env:MAESTER_FOLDER_DRIFT) { throw 'custom.ambientDriftNotAllowed' }
@@ -513,6 +652,7 @@ function Invoke-MaesterFunctionCustomAssessment {
     $builtInInventory = Get-CustomCompositeInventory $BuiltInTestsPath
     Copy-Item -LiteralPath $BuiltInTestsPath -Destination $testsPath -Recurse -Force
     Assert-MaesterCustomComposite $testsPath $builtInInventory
+    if ($UseLockedTestCompatibility) { Repair-FunctionCustomBuiltInTests $testsPath $builtInInventory }
     $inventory = Add-MaesterCustomTests $Package $testsPath
     $junit = Join-Path $workspace 'pester.xml'
     $parameters = $InvokeParameters.Clone()
