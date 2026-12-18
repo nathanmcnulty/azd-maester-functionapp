@@ -63,7 +63,7 @@ Describe 'Function validation result correlation' {
 
   It 'rejects approved mode at the actual trigger before authentication when no package is present' {
     $trigger = Join-Path (Split-Path $PSScriptRoot -Parent) 'src/MaesterValidationTrigger/run.ps1'
-    $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = [guid]::NewGuid().ToString('D') } }
+    $metadata = @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = [guid]::NewGuid().ToString('D') }
     { & $trigger -ValidationRequest 'approved-drift:33333333-3333-4333-8333-333333333333' -TriggerMetadata $metadata } |
       Should -Throw '*drift.approvedPackageMissing*'
   }
@@ -108,5 +108,92 @@ Describe 'Function validation result correlation' {
     $message = @($output) -join "`n"
     $message | Should -Match 'already exists'
     $message | Should -Not -Match 'host-key-requested|trigger-post-attempted'
+  }
+}
+
+Describe 'PowerShell worker validation metadata through the Function wrapper' {
+  BeforeAll {
+    $app = Join-Path $TestDrive 'worker-app'
+    $null = New-Item -ItemType Directory -Path $app
+    $source = Join-Path $PSScriptRoot '../src'
+    Copy-Item -LiteralPath (Join-Path $source 'MaesterValidationTrigger'),
+      (Join-Path $source 'MaesterTimerTrigger') -Destination $app -Recurse
+    $trigger = Join-Path $app 'MaesterValidationTrigger/run.ps1'
+    $request = '33333333-3333-4333-8333-333333333333'
+    $invocation = '42418907-3b78-4c2a-8b29-26659755af4c'
+    $bindingMetadata = @{
+      Id = 'cb829194-a967-4b65-8f7f-9a6308626610'
+      sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = 'ddc1b9f6-d728-420d-a721-33a4df528651' }
+    }
+
+    function Connect-AzAccount { $attempts.Auth++; throw 'Unexpected Azure sign-in.' }
+    function Connect-MgGraph { $attempts.Auth++; throw 'Unexpected Graph sign-in.' }
+    function Get-AzAccessToken {
+      param($ResourceUrl, [switch]$AsSecureString)
+      $attempts.Token++
+      $ResourceUrl | Should -BeExactly 'https://storage.azure.com/'
+      @{ Token = ConvertTo-SecureString 'offline' -AsPlainText -Force }
+    }
+    function Invoke-RestMethod {
+      [CmdletBinding()]
+      param($Method, $Uri, $Headers, $InFile, $ContentType)
+      $attempts.Publication++
+      $Method | Should -BeExactly 'Put'
+      $Uri | Should -BeExactly "https://offline.blob.core.windows.net/validation/$request.json"
+      $ContentType | Should -BeExactly 'application/json'
+      $attempts.Receipt = Get-Content -LiteralPath $InFile -Raw | ConvertFrom-Json
+    }
+  }
+
+  BeforeEach {
+    $originalStorage = $env:STORAGE_ACCOUNT_NAME
+    $env:STORAGE_ACCOUNT_NAME = 'offline'
+    $attempts = @{ Auth = 0; Token = 0; Publication = 0; Receipt = $null }
+  }
+
+  AfterEach {
+    $env:STORAGE_ACCOUNT_NAME = $originalStorage
+  }
+
+  It 'correlates the failed receipt to the worker invocation for <Dispatch> dispatch' -ForEach @(
+    @{ Dispatch = 'manual'; Queue = $false }
+    @{ Dispatch = 'queue'; Queue = $true }
+  ) {
+    $metadata = @{
+      FunctionName = 'MaesterValidationTrigger'
+      FunctionDirectory = (Split-Path -Parent $trigger)
+      InvocationId = $invocation
+    }
+    if ($Queue) { $metadata += $bindingMetadata }
+
+    { & $trigger -ValidationRequest $request -TriggerMetadata $metadata } |
+      Should -Throw "*Required locked module 'Az.Accounts/5.5.3' is missing from the function package.*"
+    $attempts.Auth | Should -Be 0
+    $attempts.Token | Should -Be 1
+    $attempts.Publication | Should -Be 1
+    $attempts.Receipt.validationId | Should -BeExactly $request
+    $attempts.Receipt.invocationId | Should -BeExactly $invocation
+    $attempts.Receipt.status | Should -BeExactly 'Failed'
+  }
+
+  It 'rejects <Scenario> before authentication or publication' -ForEach @(
+    @{ Scenario = 'missing worker metadata'; Change = { $null } }
+    @{ Scenario = 'a missing function name'; Change = { $metadata.Remove('FunctionName'); $metadata } }
+    @{ Scenario = 'the timer function name'; Change = { $metadata.FunctionName = 'MaesterTimerTrigger'; $metadata } }
+    @{ Scenario = 'incorrect function name casing'; Change = { $metadata.FunctionName = 'maestervalidationtrigger'; $metadata } }
+    @{ Scenario = 'a missing native ID'; Change = { $metadata.Remove('InvocationId'); $metadata } }
+    @{ Scenario = 'a malformed native ID'; Change = { $metadata.InvocationId = 'invalid'; $metadata } }
+    @{ Scenario = 'a noncanonical native ID'; Change = { $metadata.InvocationId = ([guid]$invocation).ToString('B'); $metadata } }
+    @{ Scenario = 'a non-string native ID'; Change = { $metadata.InvocationId = [guid]$invocation; $metadata } }
+    @{ Scenario = 'an empty native GUID'; Change = { $metadata.InvocationId = [guid]::Empty.ToString('D'); $metadata } }
+  ) {
+    $metadata = $bindingMetadata + @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = $invocation }
+    $invalidMetadata = & $Change
+
+    { & $trigger -ValidationRequest $request -TriggerMetadata $invalidMetadata } |
+      Should -Throw '*Validation invocation metadata is missing or invalid.*'
+    $attempts.Auth | Should -Be 0
+    $attempts.Token | Should -Be 0
+    $attempts.Publication | Should -Be 0
   }
 }

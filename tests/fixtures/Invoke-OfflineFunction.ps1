@@ -351,7 +351,8 @@ $ambientDriftFixture = Join-Path $Workspace 'unapproved-drift-path'
 [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $ambientDriftFixture, 'Process')
 try {
   & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
-    sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocationId }
+    FunctionName = 'MaesterValidationTrigger'
+    InvocationId = $invocationId
   }
   if ($expectedFailure) { throw 'Expected the Function invocation to fail.' }
 }

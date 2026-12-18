@@ -89,6 +89,7 @@ Describe 'Unconfirmed Function deployment' {
     $null = New-Item -ItemType Directory -Path $scripts, (Join-Path $src 'MaesterTimerTrigger'), $bin
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/vendor') -Destination $scripts -Recurse
     '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $src 'host.json')
     '@{}' | Set-Content (Join-Path $src 'requirements.psd1')
@@ -176,6 +177,38 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
+  It 'writes a private ordinary ZIP with regular 0644 entries from restrictive source files' -Skip:$IsWindows {
+    $source = Join-Path $src 'host.json'
+    $scriptPath = Join-Path $src 'MaesterTimerTrigger/run.ps1'
+    $originalMode = [IO.File]::GetUnixFileMode($source)
+    $originalScriptMode = [IO.File]::GetUnixFileMode($scriptPath)
+    $privateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+    $executableMode = $privateMode -bor [IO.UnixFileMode]::UserExecute
+    $packagePath = Join-Path $TestDrive 'ordinary.zip'
+    try {
+      [IO.File]::SetUnixFileMode($source, $privateMode)
+      [IO.File]::SetUnixFileMode($scriptPath, $executableMode)
+      & (Join-Path $scripts 'New-FunctionPackage.ps1') -ZipPath $packagePath
+      [IO.File]::GetUnixFileMode($packagePath) | Should -Be $privateMode
+      $zip = [IO.Compression.ZipFile]::OpenRead($packagePath)
+      try {
+        $zip.GetEntry('host.json') | Should -Not -BeNullOrEmpty
+        foreach ($entry in $zip.Entries) {
+          if ($entry.Name) {
+            (($entry.ExternalAttributes -shr 16) -band 0xFFFF) | Should -Be 0x81A4 -Because $entry.FullName
+          }
+        }
+      }
+      finally { $zip.Dispose() }
+      [IO.File]::GetUnixFileMode($source) | Should -Be $privateMode
+      [IO.File]::GetUnixFileMode($scriptPath) | Should -Be $executableMode
+    }
+    finally {
+      [IO.File]::SetUnixFileMode($source, $originalMode)
+      [IO.File]::SetUnixFileMode($scriptPath, $originalScriptMode)
+    }
+  }
+
   It 'preserves the exact submitted ZIP and does not resubmit after <case>' -ForEach @(
     @{case='an active server timeout'; message='ERROR: Timeout reached by the command, however, the deployment operation is still on-going.'},
     @{case='an unspecified CLI failure'; message='ERROR: Unable to retrieve deployment status.'}

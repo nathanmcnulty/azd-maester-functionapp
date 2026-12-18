@@ -147,9 +147,6 @@ if ($buildApprovedDrift) {
       throw "Refusing to overwrite an existing deployment package: $zipPath"
     }
 
-    # Use .NET compression to create the zip reliably
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-
     if ($IsWindows) {
       $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
       $acl = [Security.AccessControl.FileSecurity]::new()
@@ -161,12 +158,12 @@ if ($buildApprovedDrift) {
     else {
       $options = [IO.FileStreamOptions]::new()
       $options.Mode = [IO.FileMode]::CreateNew
-      $options.Access = [IO.FileAccess]::Write
+      $options.Access = [IO.FileAccess]::ReadWrite
       $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
       $stream = [IO.File]::Open($zipPath, $options)
     }
     $ownsZip = $true
-    try { [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $stream) }
+    try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $stream }
     finally { $stream.Dispose() }
 
     $zipSizeKB = [math]::Round((Get-Item -LiteralPath $zipPath -Force).Length / 1024, 1)
@@ -175,6 +172,7 @@ if ($buildApprovedDrift) {
     # This ZIP contains explicitly approved private input data. A native submission
     # requires its own reviewed artifact, target and runtime approval.
     [IO.File]::Move($zipPath, $ApprovedDriftOutputPath, $false)
+    $ownsZip = $false
     [pscustomobject]@{
       Path = $ApprovedDriftOutputPath
       Sha256 = (Get-FileHash -LiteralPath $ApprovedDriftOutputPath -Algorithm SHA256).Hash.ToLowerInvariant()

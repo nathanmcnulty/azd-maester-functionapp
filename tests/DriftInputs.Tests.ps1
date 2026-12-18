@@ -337,6 +337,52 @@ Describe 'Function package approval and validation request binding' {
         { Get-FunctionDriftRequest @request } | Should -Throw '*drift.validationRequestMismatch*'
     }
 
+    It 'writes a private approved ZIP with regular 0644 entries and intact approved input bytes' -Skip:$IsWindows {
+        $f = New-FunctionApprovalFixture
+        $parameters = $f.Arguments
+        $repo = Split-Path -Parent $PSScriptRoot
+        $scripts = Join-Path $parameters.PackageRoot 'scripts'
+        $src = Join-Path $parameters.PackageRoot 'src'
+        $null = New-Item -ItemType Directory -Path $scripts
+        Copy-Item -LiteralPath (Join-Path $repo 'src') -Destination $src -Recurse
+        Copy-Item -LiteralPath (Join-Path $repo 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
+        Copy-Item -LiteralPath (Join-Path $repo 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
+        Copy-Item -LiteralPath (Join-Path $repo 'runtime-packages.lock.json') -Destination $parameters.PackageRoot
+        # Locked-module verification is exercised by the compatibility replay.
+        'param($LockPath, $DestinationRoot, $PackageNames, $PackageDirectory)' |
+            Set-Content -LiteralPath (Join-Path $scripts 'Install-LockedModules.ps1')
+        $privateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+        $source = Join-Path $src 'host.json'
+        [IO.File]::SetUnixFileMode($source, $privateMode)
+        $zipPath = Join-Path $parameters.PackageRoot 'approved.zip'
+
+        $package = & (Join-Path $scripts 'Deploy-FunctionCode.ps1') -SubscriptionId $f.Fixture.Args.TenantId `
+            -ResourceGroupName 'rg-fixture' -FunctionAppName $parameters.FunctionAppName `
+            -ApprovedDriftApprovalPath $parameters.ApprovalPath -ApprovedDriftApprovalSha256 $parameters.ExpectedApprovalSha256 `
+            -ApprovedDriftInputRoot $parameters.InputRoot -ApprovedDriftOutputPath $zipPath `
+            -ApprovedDriftModulePackageDirectory $parameters.PackageRoot
+
+        $package.Path | Should -BeExactly $zipPath
+        $package.Sha256 | Should -BeExactly (Get-FileHash -LiteralPath $zipPath).Hash.ToLowerInvariant()
+        [IO.File]::GetUnixFileMode($zipPath) | Should -Be $privateMode
+        $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            $zip.GetEntry('host.json') | Should -Not -BeNullOrEmpty
+            foreach ($entry in $zip.Entries) {
+                if ($entry.Name) {
+                    (($entry.ExternalAttributes -shr 16) -band 0xFFFF) | Should -Be 0x81A4 -Because $entry.FullName
+                }
+            }
+            foreach ($inputFile in Get-ChildItem -LiteralPath $parameters.InputRoot -File) {
+                $stream = $zip.GetEntry("ApprovedDrift/inputs/$($inputFile.Name)").Open()
+                try { (Get-FileHash -InputStream $stream).Hash | Should -BeExactly (Get-FileHash $inputFile.FullName).Hash }
+                finally { $stream.Dispose() }
+            }
+        }
+        finally { $zip.Dispose() }
+        [IO.File]::GetUnixFileMode($source) | Should -Be $privateMode
+    }
+
     It 'publishes no package when the independent approval or selected current manifest changes' {
         $f = New-FunctionApprovalFixture
         $parameters = $f.Arguments

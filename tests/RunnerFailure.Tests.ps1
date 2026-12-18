@@ -231,7 +231,7 @@ function Invoke-RestMethod {
     }
     else {
       $requestId = '00000000-0000-0000-0000-000000000002'
-      $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = [guid]::NewGuid() } }
+      $metadata = @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = [guid]::NewGuid().ToString('D') }
       { & (Join-Path $validation 'run.ps1') -ValidationRequest "approved-drift:$requestId" -TriggerMetadata $metadata } |
         Should -Throw '*drift.requiresMaester220*'
     }
