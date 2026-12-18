@@ -177,35 +177,58 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
-  It 'writes a private ordinary ZIP with regular 0644 entries from restrictive source files' -Skip:$IsWindows {
+  It 'builds an ordinary ZIP with intact Function content and portable POSIX modes' {
     $source = Join-Path $src 'host.json'
     $scriptPath = Join-Path $src 'MaesterTimerTrigger/run.ps1'
-    $originalMode = [IO.File]::GetUnixFileMode($source)
-    $originalScriptMode = [IO.File]::GetUnixFileMode($scriptPath)
-    $privateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
-    $executableMode = $privateMode -bor [IO.UnixFileMode]::UserExecute
     $packagePath = Join-Path $TestDrive 'ordinary.zip'
+    if (-not $IsWindows) {
+      $originalMode = [IO.File]::GetUnixFileMode($source)
+      $originalScriptMode = [IO.File]::GetUnixFileMode($scriptPath)
+      $privateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+      $executableMode = $privateMode -bor [IO.UnixFileMode]::UserExecute
+    }
+
     try {
-      [IO.File]::SetUnixFileMode($source, $privateMode)
-      [IO.File]::SetUnixFileMode($scriptPath, $executableMode)
+      if (-not $IsWindows) {
+        [IO.File]::SetUnixFileMode($source, $privateMode)
+        [IO.File]::SetUnixFileMode($scriptPath, $executableMode)
+      }
       & (Join-Path $scripts 'New-FunctionPackage.ps1') -ZipPath $packagePath
-      [IO.File]::GetUnixFileMode($packagePath) | Should -Be $privateMode
-      $zip = [IO.Compression.ZipFile]::OpenRead($packagePath)
-      try {
-        $zip.GetEntry('host.json') | Should -Not -BeNullOrEmpty
-        foreach ($entry in $zip.Entries) {
-          if ($entry.Name) {
-            (($entry.ExternalAttributes -shr 16) -band 0xFFFF) | Should -Be 0x81A4 -Because $entry.FullName
-          }
+
+      $extracted = Join-Path $TestDrive 'ordinary-extracted'
+      [IO.Compression.ZipFile]::ExtractToDirectory($packagePath, $extracted)
+      $hostConfig = Get-Content -LiteralPath (Join-Path $extracted 'host.json') -Raw | ConvertFrom-Json
+      $hostConfig.functionTimeout | Should -BeExactly '00:30:00'
+      $hostConfig.managedDependency.enabled | Should -BeFalse
+      (Import-PowerShellDataFile -LiteralPath (Join-Path $extracted 'requirements.psd1')).Count | Should -Be 0
+      foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
+        foreach ($file in 'function.json', 'run.ps1') {
+          $member = Join-Path $trigger $file
+          (Get-FileHash -LiteralPath (Join-Path $extracted $member)).Hash |
+            Should -BeExactly (Get-FileHash -LiteralPath (Join-Path $src $member)).Hash -Because $member
         }
       }
-      finally { $zip.Dispose() }
-      [IO.File]::GetUnixFileMode($source) | Should -Be $privateMode
-      [IO.File]::GetUnixFileMode($scriptPath) | Should -Be $executableMode
+
+      if (-not $IsWindows) {
+        [IO.File]::GetUnixFileMode($packagePath) | Should -Be $privateMode
+        $zip = [IO.Compression.ZipFile]::OpenRead($packagePath)
+        try {
+          foreach ($entry in $zip.Entries) {
+            if ($entry.Name) {
+              (($entry.ExternalAttributes -shr 16) -band 0xFFFF) | Should -Be 0x81A4 -Because $entry.FullName
+            }
+          }
+        }
+        finally { $zip.Dispose() }
+        [IO.File]::GetUnixFileMode($source) | Should -Be $privateMode
+        [IO.File]::GetUnixFileMode($scriptPath) | Should -Be $executableMode
+      }
     }
     finally {
-      [IO.File]::SetUnixFileMode($source, $originalMode)
-      [IO.File]::SetUnixFileMode($scriptPath, $originalScriptMode)
+      if (-not $IsWindows) {
+        [IO.File]::SetUnixFileMode($source, $originalMode)
+        [IO.File]::SetUnixFileMode($scriptPath, $originalScriptMode)
+      }
     }
   }
 
