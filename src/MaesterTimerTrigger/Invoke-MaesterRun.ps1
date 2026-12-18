@@ -79,26 +79,32 @@ function Set-BlobContent {
   Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -InFile $SourcePath -ContentType $ContentType -ErrorAction Stop | Out-Null
 }
 
-function Write-ValidationReceipt {
-  param([Parameter(Mandatory)][ValidateSet('Succeeded', 'Failed')][string]$Status)
+function Write-ValidationRecord {
+  param([Parameter(Mandatory)][ValidateSet('Claimed', 'Succeeded', 'Failed')][string]$Status)
   if (-not $ValidationId) { return }
   if ([string]::IsNullOrWhiteSpace($StorageAccountName)) {
-    throw 'Validation receipt cannot be written without STORAGE_ACCOUNT_NAME.'
+    throw 'Validation record cannot be written without STORAGE_ACCOUNT_NAME.'
   }
-  $receiptPath = [IO.Path]::GetTempFileName()
+  $blobName = "$ValidationId.json"
+  $timestampField = 'completedAt'
+  if ($Status -eq 'Claimed') {
+    $blobName = "claims/$ValidationId.json"
+    $timestampField = 'claimedAt'
+  }
+  $recordPath = [IO.Path]::GetTempFileName()
   try {
     [pscustomobject]@{
       schemaVersion = 1
       validationId = $ValidationId
       invocationId = $validationInvocationId
       status = $Status
-      completedAt = (Get-Date).ToUniversalTime().ToString('o')
-    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath -Encoding utf8
+      $timestampField = (Get-Date).ToUniversalTime().ToString('o')
+    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $recordPath -Encoding utf8 -ErrorAction Stop
     $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
-    Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName "$ValidationId.json" `
-      -SourcePath $receiptPath -StorageToken $token -ContentType 'application/json' -AccessTier 'Hot'
+    Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName $blobName `
+      -SourcePath $recordPath -StorageToken $token -ContentType 'application/json' -AccessTier 'Hot' -CreateOnly:$isCustomValidation
   }
-  finally { Remove-Item -LiteralPath $receiptPath -Force -ErrorAction SilentlyContinue }
+  finally { Remove-Item -LiteralPath $recordPath -Force -ErrorAction SilentlyContinue }
 }
 
 function Compress-GzipFile {
@@ -191,6 +197,9 @@ if ($isMaester300Candidate -and $approvedCustomManifestSha256) {
   throw 'custom.qualificationBuildNotSupported'
 }
 
+$isCustomValidation = [bool]($approvedCustomManifestSha256 -and $ValidationId)
+$ownsValidationClaim = $false
+$successReceiptAttempted = $false
 try {
 
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
@@ -273,6 +282,12 @@ catch {
 if ($customPackage) {
   $customAzContext = Get-AzContext -ErrorAction Stop
   Assert-MaesterCustomTarget $customPackage $tenantId $customAzContext.Tenant.Id $customAzContext.Subscription.Id
+  if ($isCustomValidation) {
+    # Only a confirmed conditional create admits this invocation. Keep the claim
+    # even when the assessment, archive, or terminal receipt cannot complete.
+    Write-ValidationRecord -Status 'Claimed'
+    $ownsValidationClaim = $true
+  }
 }
 
 $moera = $null
@@ -525,17 +540,17 @@ Write-Step 'Maester run completed. Report generated successfully.'
 # Upload results to storage
 # ──────────────────────────────────────────────
 
-if ($customPackage -and $ValidationId) {
-  if ([string]::IsNullOrWhiteSpace($StorageAccountName)) {
-    throw 'Custom validation report cannot be written without STORAGE_ACCOUNT_NAME.'
-  }
+if ($isCustomValidation) {
   $storageToken = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
   $validationReportBlob = "validation/$ValidationId.html.gz"
   $compressedArchivePath = Join-Path $tempRoot 'validation-report.html.gz'
   Compress-GzipFile -InputPath $outputHtmlPath -OutputPath $compressedArchivePath
   Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $validationReportBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip' -CreateOnly
   Write-Step "Uploaded custom validation report: $ExportContainer/$validationReportBlob"
-  Write-ValidationReceipt -Status 'Succeeded'
+  # A failed response may mean the success receipt was committed. Attempt
+  # publication once and leave its outcome to the validation reader.
+  $successReceiptAttempted = $true
+  Write-ValidationRecord -Status 'Succeeded'
   Write-Step 'Function trigger completed successfully'
   return
 }
@@ -580,13 +595,13 @@ elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
 }
 
 Write-Step "Function trigger completed successfully"
-Write-ValidationReceipt -Status 'Succeeded'
+Write-ValidationRecord -Status 'Succeeded'
 
 }
 catch {
   $runError = $_
-  if ($ValidationId) {
-    try { Write-ValidationReceipt -Status 'Failed' }
+  if ($ValidationId -and (-not $isCustomValidation -or ($ownsValidationClaim -and -not $successReceiptAttempted))) {
+    try { Write-ValidationRecord -Status 'Failed' }
     catch { Write-Warning "Could not write failed validation receipt: $($_.Exception.Message)" }
   }
   Write-Step "FATAL ERROR: $($runError.Exception.Message)"

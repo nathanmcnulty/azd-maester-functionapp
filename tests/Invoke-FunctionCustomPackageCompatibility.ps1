@@ -203,7 +203,11 @@ Describe 'Inert reviewed package' {
   }
   $reportIsolation = & (Join-Path $PSScriptRoot 'fixtures/Test-CustomValidationPublication.ps1') `
     -BaselineApp $baselineRoot -CustomApp $customRoot -SyntheticTests $synthetic -Tenant $tenant -Subscription $subscription
-  if (@($reportIsolation).Count -ne 5) { throw 'Publication checks did not complete all five cases.' }
+  $expectedPublication = @('OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'ArchiveFailure')
+  $expectedReplay = @('ReceiptUploadFailure', 'ReceiptResponseLost', 'ClaimResponseLost')
+  if (($reportIsolation -join ',') -cne (($expectedPublication + $expectedReplay) -join ',')) {
+    throw 'Publication and replay checks did not complete all cases.'
+  }
   if ($global:FunctionCustomTransportAttempts -ne 0) { throw 'Unplanned transport during publication checks.' }
   [ordered]@{
     Maester = $runtimeMaester.Version.ToString()
@@ -217,7 +221,8 @@ Describe 'Inert reviewed package' {
     PolicyFinding = $policyAssessment.Evidence.Cases['CUSTOM.FIXTURE.1']
     ExecutionFailure = $failure
     NonterminatingFailure = $nonterminatingFailure
-    ReportIsolation = $reportIsolation
+    ReportIsolation = $reportIsolation[0..4]
+    ReplayControls = @($reportIsolation[3..7])
     TransportAttempts = $global:FunctionCustomTransportAttempts
     CleanedPrivateStaging = $true
   } | ConvertTo-Json -Depth 7

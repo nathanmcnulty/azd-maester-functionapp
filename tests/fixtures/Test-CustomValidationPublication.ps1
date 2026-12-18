@@ -51,8 +51,37 @@ function Invoke-FixturePut {
       $target.Host -cnotin 'fixture.blob.core.windows.net', 'fixture.scm.azurewebsites.net') {
     throw "Unexpected synthetic request to '$Uri'."
   }
-  $requests.Puts.Add(@{ Path = $target.AbsolutePath; Headers = $Headers; Type = $ContentType; Bytes = [IO.File]::ReadAllBytes($InFile) })
-  if ($failArchive -and $target.AbsolutePath.StartsWith('/archive/')) { throw 'Synthetic archive upload failure' }
+  $path = $target.AbsolutePath
+  $put = @{ Path = $path; Headers = $Headers; Type = $ContentType; Bytes = [IO.File]::ReadAllBytes($InFile) }
+  $requests.Puts.Add($put)
+  if ($Headers['If-None-Match'] -ceq '*' -and $requests.Stored.ContainsKey($path)) {
+    throw 'Synthetic precondition failure'
+  }
+  if ($failArchive -and $path -ceq $archivePath) { throw 'Synthetic archive upload failure' }
+  if ($case -ceq 'ReceiptUploadFailure' -and $path -ceq $receiptPath) { throw 'Synthetic receipt upload failure' }
+  $requests.Stored[$path] = $put
+  if (($case -ceq 'ClaimResponseLost' -and $path -ceq $claimPath) -or
+      ($case -ceq 'ReceiptResponseLost' -and $path -ceq $receiptPath)) {
+    throw 'Synthetic response lost after commit'
+  }
+}
+
+function Invoke-FixtureValidation {
+  param($Invocation)
+  $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $Invocation } }
+  try { & "$app/MaesterValidationTrigger/run.ps1" -ValidationRequest $request -TriggerMetadata $metadata }
+  catch { $requests.Failure = $_.Exception.Message }
+}
+
+function Assert-FixtureRecord {
+  param($Put, $Status, [switch]$CreateOnly)
+  $record = [Text.Encoding]::UTF8.GetString($Put.Bytes) | ConvertFrom-Json
+  $timestamp = if ($Status -ceq 'Claimed') { $record.claimedAt } else { $record.completedAt }
+  if ($Put.Type -cne 'application/json' -or ($Put.Headers['If-None-Match'] -ceq '*') -ne [bool]$CreateOnly -or
+      $record.schemaVersion -ne 1 -or $record.validationId -cne $request -or
+      $record.invocationId -cne $invocation -or $record.status -cne $Status -or -not $timestamp) {
+    throw "$case wrote an invalid $Status record."
+  }
 }
 
 Set-Alias Get-AzContext Get-FixtureAzContext
@@ -77,61 +106,100 @@ $requests = @{
   Puts = [Collections.Generic.List[hashtable]]::new()
   Tokens = [Collections.Generic.List[string]]::new()
   OutputFolders = [Collections.Generic.List[string]]::new()
+  Stored = @{}
 }
 try {
-  foreach ($case in 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'ArchiveFailure') {
+  foreach ($case in 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'ArchiveFailure',
+      'ReceiptUploadFailure', 'ReceiptResponseLost', 'ClaimResponseLost') {
     $requests.Puts.Clear()
     $requests.Tokens.Clear()
+    $requests.Stored.Clear()
     $app = if ($case.StartsWith('Ordinary')) { $BaselineApp } else { $CustomApp }
     $request = [guid]::NewGuid().ToString('D')
     $invocation = [guid]::NewGuid().ToString('D')
+    $claimPath = "/validation/claims/$request.json"
+    $archivePath = "/archive/validation/$request.html.gz"
+    $receiptPath = "/validation/$request.json"
     $failArchive = $case -ceq 'ArchiveFailure'
-    $isolated = $case -cin 'CustomValidation', 'ArchiveFailure'
-    $failure = $null
+    $isolated = $case -cnotin 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer'
+    $expectedFailure = switch -CaseSensitive ($case) {
+      ArchiveFailure { 'Synthetic archive upload failure' }
+      ReceiptUploadFailure { 'Synthetic receipt upload failure' }
+      ReceiptResponseLost { 'Synthetic response lost after commit' }
+      ClaimResponseLost { 'Synthetic response lost after commit' }
+    }
+    $requests.Failure = $null
     if ($case.EndsWith('Timer')) {
       $output = @(& "$app/MaesterTimerTrigger/run.ps1" -Timer @{ IsPastDue = $false })
     }
     else {
-      $metadata = @{ sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocation } }
-      $output = @(& {
-        try { & "$app/MaesterValidationTrigger/run.ps1" -ValidationRequest $request -TriggerMetadata $metadata }
-        catch { $requests.Failure = $_.Exception.Message }
-      })
-      $failure = $requests.Failure
-      $requests.Remove('Failure')
+      $output = @(Invoke-FixtureValidation $invocation)
     }
-    if ($failArchive) {
-      if ($failure -cne 'Synthetic archive upload failure' -or $output -match 'Function trigger completed successfully') {
-        throw 'Archive failure did not prevent successful completion.'
-      }
+    if ($requests.Failure -cne $expectedFailure -or ($expectedFailure -and $output -match 'Function trigger completed successfully')) {
+      throw "$case had unexpected completion: $($requests.Failure)"
     }
-    elseif ($failure) { throw "$case failed: $failure" }
+    if ($case -ceq 'ClaimResponseLost' -and $output -match 'Running Invoke-Maester') {
+      throw 'An ambiguous claim admitted the invocation to assessment.'
+    }
 
     $expectedPaths = @(
-      if ($isolated) { "/archive/validation/$request.html.gz" }
-      else { '/archive/maester-report-*.html.gz'; '/latest/latest.html'; '/api/vfs/site/wwwroot/index.html' }
-      if (-not $case.EndsWith('Timer')) { "/validation/$request.json" }
+      if ($isolated) {
+        $claimPath
+        if ($case -cne 'ClaimResponseLost') { $archivePath; $receiptPath }
+      }
+      else {
+        '/archive/maester-report-*.html.gz'; '/latest/latest.html'; '/api/vfs/site/wwwroot/index.html'
+        if ($case -ceq 'OrdinaryValidation') { $receiptPath }
+      }
     )
     if ($requests.Puts.Count -ne $expectedPaths.Count) { throw "$case wrote unexpected objects: $($requests.Puts.Path -join ', ')" }
     for ($i = 0; $i -lt $expectedPaths.Count; $i++) {
       if ($requests.Puts[$i].Path -cnotlike $expectedPaths[$i]) { throw "$case wrote unexpected object: $($requests.Puts[$i].Path)" }
     }
-    $archive = $requests.Puts[0]
-    if ($archive.Type -cne 'application/gzip' -or $archive.Headers['x-ms-blob-content-encoding'] -cne 'gzip' -or
-        $archive.Bytes.Length -eq 0) { throw "$case lost the encoded archive report." }
-    if ($isolated) {
-      if ($archive.Headers['If-None-Match'] -cne '*' -or $requests.Tokens -ccontains 'https://management.azure.com/') {
-        throw "$case lost the create-only condition or tried to publish to the Web App."
+    if ($case -cne 'ClaimResponseLost') {
+      $archiveIndex = [int]$isolated
+      $archive = $requests.Puts[$archiveIndex]
+      if ($archive.Type -cne 'application/gzip' -or $archive.Headers['x-ms-blob-content-encoding'] -cne 'gzip' -or
+          $archive.Bytes.Length -eq 0 -or ($archive.Headers['If-None-Match'] -ceq '*') -ne $isolated) {
+        throw "$case lost the encoded archive report or changed its write condition."
       }
     }
-    elseif ($archive.Headers.ContainsKey('If-None-Match') -or $requests.Puts[1].Bytes.Length -eq 0) {
+    if ($isolated) {
+      Assert-FixtureRecord $requests.Puts[0] 'Claimed' -CreateOnly
+      if ($requests.Tokens | Where-Object { $_ -cne 'https://storage.azure.com/' }) {
+        throw "$case requested a token outside private storage."
+      }
+      $expectedObjects = @($claimPath)
+      if ($case -cnotin 'ArchiveFailure', 'ClaimResponseLost') { $expectedObjects += $archivePath }
+      if ($case -cnotin 'ReceiptUploadFailure', 'ClaimResponseLost') { $expectedObjects += $receiptPath }
+      if ((($requests.Stored.Keys | Sort-Object) -join ',') -cne (($expectedObjects | Sort-Object) -join ',')) {
+        throw "$case stored unexpected objects: $($requests.Stored.Keys -join ', ')"
+      }
+    }
+    elseif ($requests.Puts[1].Bytes.Length -eq 0) {
       throw "$case changed ordinary report publication."
     }
-    if (-not $case.EndsWith('Timer')) {
-      $receipt = [Text.Encoding]::UTF8.GetString($requests.Puts[-1].Bytes) | ConvertFrom-Json
+    if (-not $case.EndsWith('Timer') -and $case -cne 'ClaimResponseLost') {
       $status = if ($failArchive) { 'Failed' } else { 'Succeeded' }
-      if ($receipt.schemaVersion -ne 1 -or $receipt.validationId -cne $request -or
-          $receipt.invocationId -cne $invocation -or $receipt.status -cne $status) { throw "$case wrote an invalid receipt." }
+      Assert-FixtureRecord $requests.Puts[-1] $status -CreateOnly:$isolated
+    }
+    if ($isolated) {
+      $storedBeforeReplay = @{} + $requests.Stored
+      $requests.Puts.Clear()
+      $requests.Tokens.Clear()
+      $requests.Failure = $null
+      $replayOutput = @(Invoke-FixtureValidation ([guid]::NewGuid().ToString('D')))
+      if ($requests.Failure -cne 'Synthetic precondition failure' -or
+          $replayOutput -match 'Running Invoke-Maester|Function trigger completed successfully' -or
+          $requests.Puts.Count -ne 1 -or $requests.Puts[0].Path -cne $claimPath -or
+          $requests.Puts[0].Headers['If-None-Match'] -cne '*' -or $requests.Stored.Count -ne $storedBeforeReplay.Count) {
+        throw "$case replay did more than attempt the conditional claim."
+      }
+      foreach ($path in $storedBeforeReplay.Keys) {
+        if (-not [object]::ReferenceEquals($requests.Stored[$path], $storedBeforeReplay[$path])) {
+          throw "$case replay changed stored object '$path'."
+        }
+      }
     }
     $case
   }
