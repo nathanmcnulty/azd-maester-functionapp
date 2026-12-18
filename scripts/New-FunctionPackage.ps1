@@ -28,7 +28,11 @@ if (Test-Path -LiteralPath $zipFullPath) { throw "ZIP destination already exists
 $stagingPath = Join-Path ([IO.Path]::GetTempPath()) "func-staging-$([guid]::NewGuid().ToString('N'))"
 $temporaryZip = "$zipFullPath.$([guid]::NewGuid().ToString('N')).tmp"
 try {
-  Copy-Item -LiteralPath $srcPath -Destination $stagingPath -Recurse -Force
+  $null = New-Item -ItemType Directory -Path $stagingPath
+  # This builder never carries an approved custom test package.
+  Get-ChildItem -LiteralPath $srcPath -Force | Where-Object Name -NE '_maester-custom' | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $stagingPath -Recurse -Force
+  }
   $hostJsonPath = Join-Path $stagingPath 'host.json'
   $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
   $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 # Shared Maester assessment for the scheduled and validation triggers.
 # Timer-triggered Azure Function that runs Maester assessments.
 # Reads configuration from Function App application settings (environment variables).
@@ -7,6 +7,11 @@ param($Timer, $TriggerMetadata, [string]$ValidationId)
 
 $ErrorActionPreference = 'Continue'
 $ConfirmPreference = 'None'
+
+# The offline Function package builder binds an approved digest here.
+$approvedCustomManifestSha256 = $null
+$customAssessment = $null
+$tempRoot = $null
 
 # Global stopwatch for timing diagnostics
 $script:sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -54,7 +59,8 @@ function Set-BlobContent {
     [Parameter(Mandatory = $true)][string]$StorageToken,
     [Parameter(Mandatory = $true)][string]$ContentType,
     [string]$AccessTier = 'Cool',
-    [string]$ContentEncoding
+    [string]$ContentEncoding,
+    [switch]$CreateOnly
   )
 
   $uri = "https://$AccountName.blob.core.windows.net/$Container/$BlobName"
@@ -68,30 +74,37 @@ function Set-BlobContent {
   if (-not [string]::IsNullOrWhiteSpace($ContentEncoding)) {
     $headers['x-ms-blob-content-encoding'] = $ContentEncoding
   }
+  if ($CreateOnly) { $headers['If-None-Match'] = '*' }
 
   Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -InFile $SourcePath -ContentType $ContentType -ErrorAction Stop | Out-Null
 }
 
-function Write-ValidationReceipt {
-  param([Parameter(Mandatory)][ValidateSet('Succeeded', 'Failed')][string]$Status)
+function Write-ValidationRecord {
+  param([Parameter(Mandatory)][ValidateSet('Claimed', 'Succeeded', 'Failed')][string]$Status)
   if (-not $ValidationId) { return }
   if ([string]::IsNullOrWhiteSpace($StorageAccountName)) {
-    throw 'Validation receipt cannot be written without STORAGE_ACCOUNT_NAME.'
+    throw 'Validation record cannot be written without STORAGE_ACCOUNT_NAME.'
   }
-  $receiptPath = [IO.Path]::GetTempFileName()
+  $blobName = "$ValidationId.json"
+  $timestampField = 'completedAt'
+  if ($Status -eq 'Claimed') {
+    $blobName = "claims/$ValidationId.json"
+    $timestampField = 'claimedAt'
+  }
+  $recordPath = [IO.Path]::GetTempFileName()
   try {
     [pscustomobject]@{
       schemaVersion = 1
       validationId = $ValidationId
       invocationId = $validationInvocationId
       status = $Status
-      completedAt = (Get-Date).ToUniversalTime().ToString('o')
-    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath -Encoding utf8
+      $timestampField = (Get-Date).ToUniversalTime().ToString('o')
+    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $recordPath -Encoding utf8 -ErrorAction Stop
     $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
-    Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName "$ValidationId.json" `
-      -SourcePath $receiptPath -StorageToken $token -ContentType 'application/json' -AccessTier 'Hot'
+    Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName $blobName `
+      -SourcePath $recordPath -StorageToken $token -ContentType 'application/json' -AccessTier 'Hot' -CreateOnly:$isCustomValidation
   }
-  finally { Remove-Item -LiteralPath $receiptPath -Force -ErrorAction SilentlyContinue }
+  finally { Remove-Item -LiteralPath $recordPath -Force -ErrorAction SilentlyContinue }
 }
 
 function Compress-GzipFile {
@@ -141,7 +154,7 @@ function Publish-WebAppContent {
 }
 
 function Import-LockedModule {
-  param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Version)
+  param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Version, [switch]$PassThru)
   $moduleRoot = Join-Path (Split-Path $PSScriptRoot -Parent) 'Modules'
   $manifest = Join-Path (Join-Path (Join-Path $moduleRoot $Name) $Version) "$Name.psd1"
   if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
@@ -151,6 +164,7 @@ function Import-LockedModule {
     Where-Object { $_.Name -eq $Name -and $_.Version -eq [version]$Version } |
     Select-Object -First 1
   if (-not $loaded) { throw "Required locked module '$Name/$Version' did not import at its locked version." }
+  if ($PassThru) { $loaded }
 }
 
 # ──────────────────────────────────────────────
@@ -163,9 +177,12 @@ $validationInvocationId = $null
 if ($ValidationId) {
   $requestGuid = [guid]::Empty
   $invocationGuid = [guid]::Empty
+  # The PowerShell worker adds FunctionName and InvocationId at the top level.
   if (-not [guid]::TryParse($ValidationId, [ref]$requestGuid) -or $requestGuid -eq [guid]::Empty -or
-      -not $TriggerMetadata -or $TriggerMetadata.sys.MethodName -ne 'MaesterValidationTrigger' -or
-      -not [guid]::TryParse([string]$TriggerMetadata.sys.RandGuid, [ref]$invocationGuid) -or $invocationGuid -eq [guid]::Empty) {
+      $TriggerMetadata -isnot [hashtable] -or
+      $TriggerMetadata['FunctionName'] -isnot [string] -or $TriggerMetadata['FunctionName'] -cne 'MaesterValidationTrigger' -or
+      $TriggerMetadata['InvocationId'] -isnot [string] -or
+      -not [guid]::TryParseExact($TriggerMetadata['InvocationId'], 'D', [ref]$invocationGuid) -or $invocationGuid -eq [guid]::Empty) {
     throw 'Validation invocation metadata is missing or invalid.'
   }
   $ValidationId = $requestGuid.ToString('D')
@@ -176,6 +193,16 @@ if ($Timer.IsPastDue) {
   Write-Step 'Timer trigger is past due. Running immediately.'
 }
 
+# Reject an incompatible package before failed validation receipts can use storage.
+$candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
+$isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
+if ($isMaester300Candidate -and $approvedCustomManifestSha256) {
+  throw 'custom.qualificationBuildNotSupported'
+}
+
+$isCustomValidation = [bool]($approvedCustomManifestSha256 -and $ValidationId)
+$ownsValidationClaim = $false
+$successReceiptAttempted = $false
 try {
 
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
@@ -188,6 +215,20 @@ $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
+if ($isMaester300Candidate -and $MailRecipient) {
+  throw 'Mail must be disabled for the Maester 3.0 qualification build.'
+}
+
+$customPackage = $null
+if ($approvedCustomManifestSha256) {
+  if ($env:MAESTER_FOLDER_DRIFT) { throw 'custom.ambientDriftNotAllowed' }
+  if ($MailRecipient) { throw 'Custom assessment requires mail to be disabled before result verification.' }
+  $appRoot = Split-Path $PSScriptRoot -Parent
+  Import-Module (Join-Path $appRoot 'Maester.CustomTests.psm1') -Force -ErrorAction Stop
+  $customPackage = Read-MaesterCustomPackage (Join-Path $appRoot '_maester-custom') $approvedCustomManifestSha256
+  if ($customPackage.Manifest.PermissionGaps.Count) { throw 'custom.unresolvedPermissions' }
+}
+
 Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$includeAzure, Storage=$StorageAccountName"
 
 # ──────────────────────────────────────────────
@@ -197,14 +238,11 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-$candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
-$isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
 if ($isMaester300Candidate) {
-  if ($MailRecipient) { throw 'Mail must be disabled for the Maester 3.0 qualification build.' }
   Import-LockedModule -Name 'Maester' -Version '3.0.0'
 }
 else {
-  Import-LockedModule -Name 'Maester' -Version '2.2.0'
+  $maesterModule = Import-LockedModule -Name 'Maester' -Version '2.2.0' -PassThru
 }
 Import-LockedModule -Name 'Pester' -Version '6.2.0'
 Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
@@ -242,6 +280,17 @@ try {
   }
 }
 catch {
+}
+
+if ($customPackage) {
+  $customAzContext = Get-AzContext -ErrorAction Stop
+  Assert-MaesterCustomTarget $customPackage $tenantId $customAzContext.Tenant.Id $customAzContext.Subscription.Id
+  if ($isCustomValidation) {
+    # Only a confirmed conditional create admits this invocation. Keep the claim
+    # even when the assessment, archive, or terminal receipt cannot complete.
+    Write-ValidationRecord -Status 'Claimed'
+    $ownsValidationClaim = $true
+  }
 }
 
 $moera = $null
@@ -374,9 +423,13 @@ if ($includeAzure) {
 # Run Maester tests
 # ──────────────────────────────────────────────
 
-$tempBase = [System.IO.Path]::GetTempPath()
-$tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
-New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
+if ($customPackage) {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-function-output-').FullName
+} else {
+  $tempBase = [IO.Path]::GetTempPath()
+  $tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
+  New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
+}
 Write-Step "Temp output folder: $tempRoot"
 
 if ($isMaester300Candidate) {
@@ -384,100 +437,104 @@ if ($isMaester300Candidate) {
   $outputHtmlPath = Invoke-Maester300Assessment -OutputDirectory $tempRoot
 }
 else {
-$maesterModule = Get-Module -Name Maester -ListAvailable |
-  Where-Object { $_.Version -eq [version]'2.2.0' } |
-  Select-Object -First 1
-if (-not $maesterModule) {
-  throw 'Maester module version 2.2.0 was not found after import.'
-}
-Write-Step "Maester module version: $($maesterModule.Version) at $($maesterModule.ModuleBase)"
+  $moduleRoot = $maesterModule.ModuleBase
+  Write-Step "Maester module version: $($maesterModule.Version) at $moduleRoot"
 
-$moduleRoot = Split-Path -Path $maesterModule.Path -Parent
-$testsCandidates = @(
-  (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
-  (Join-Path -Path $moduleRoot -ChildPath 'tests')
-)
+  $testsCandidates = @(
+    (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
+    (Join-Path -Path $moduleRoot -ChildPath 'tests')
+  )
 
-$testsPath = $null
-foreach ($candidate in $testsCandidates) {
-  if (-not (Test-Path -Path $candidate -PathType Container)) {
-    continue
+  $testsPath = $null
+  foreach ($candidate in $testsCandidates) {
+    if (-not (Test-Path -Path $candidate -PathType Container)) {
+      continue
+    }
+
+    $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($testFile) {
+      $testsPath = $candidate
+      break
+    }
   }
 
-  $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($testFile) {
-    $testsPath = $candidate
-    break
+  if (-not $testsPath) {
+    throw "Could not locate Maester test files under module path '$moduleRoot'."
   }
-}
 
-if (-not $testsPath) {
-  throw "Could not locate Maester test files under module path '$moduleRoot'."
-}
+  Write-Step "Using Maester test path: $testsPath"
 
-Write-Step "Using Maester test path: $testsPath"
+  $testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
+  Write-Step "Found $testFileCount test file(s)"
 
-$testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
-Write-Step "Found $testFileCount test file(s)"
-
-$pesterConfig = [PesterConfiguration]@{
-  Run = @{
-    # Drift is not enabled by this host; exclude it before input discovery.
-    ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
+  $pesterConfig = [PesterConfiguration]@{
+    Run = @{
+      # Drift is not enabled by this host; exclude it before input discovery.
+      ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
+    }
+    TestRegistry = @{
+      Enabled = $false
+    }
   }
-  TestRegistry = @{
-    Enabled = $false
+
+  $maesterInvokeParameters = @{
+    Path                = $testsPath
+    OutputFolder        = $tempRoot
+    NonInteractive      = $true
+    PesterConfiguration = $pesterConfig
   }
-}
 
-$maesterInvokeParameters = @{
-  Path                = $testsPath
-  OutputFolder        = $tempRoot
-  NonInteractive      = $true
-  PesterConfiguration = $pesterConfig
-}
+  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+    $maesterInvokeParameters['MailRecipient'] = $MailRecipient
+    $maesterInvokeParameters['MailUserId'] = $MailRecipient
+    Write-Output "Email notifications enabled for recipient: $MailRecipient"
+  }
 
-if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
-  $maesterInvokeParameters['MailRecipient'] = $MailRecipient
-  $maesterInvokeParameters['MailUserId'] = $MailRecipient
-  Write-Output "Email notifications enabled for recipient: $MailRecipient"
-}
-
-Write-Step "Running Invoke-Maester from test path '$testsPath'"
-# The upstream suite reads a process-wide value shared by all worker runspaces.
-$assessmentLock = [AppDomain]::CurrentDomain
-$assessmentLockHeld = $false
-try {
-  [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
-  $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+  Write-Step "Running Invoke-Maester from test path '$testsPath'"
+  # The upstream suite reads a process-wide value shared by all worker runspaces.
+  $assessmentLock = [AppDomain]::CurrentDomain
+  $assessmentLockHeld = $false
   try {
-    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
-    Invoke-Maester @maesterInvokeParameters
+    [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+    $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+    try {
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
+      if ($customPackage) {
+        $customAssessment = Invoke-MaesterFunctionCustomAssessment $customPackage $testsPath $maesterInvokeParameters `
+          -UseLockedTestCompatibility
+        Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
+      } else {
+        Invoke-Maester @maesterInvokeParameters
+      }
+    }
+    finally {
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+    }
+  }
+  catch {
+    throw "Invoke-Maester failed: $($_.Exception.Message)"
   }
   finally {
-    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
   }
-}
-catch {
-  throw "Invoke-Maester failed: $($_.Exception.Message)"
-}
-finally {
-  if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
-}
-Write-Step 'Invoke-Maester execution completed'
+  Write-Step 'Invoke-Maester execution completed'
 
-# ──────────────────────────────────────────────
-# Locate generated report
-# ──────────────────────────────────────────────
+  # ──────────────────────────────────────────────
+  # Locate generated report
+  # ──────────────────────────────────────────────
 
-$generatedHtml = Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($generatedHtml -and $generatedHtml.Length -gt 0) {
-  $outputHtmlPath = $generatedHtml.FullName
-  Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
-}
-else {
-  throw 'Invoke-Maester did not generate a nonempty HTML report.'
-}
+  $generatedHtml = if ($customAssessment) {
+    Get-Item -LiteralPath $customAssessment.ReportPath -ErrorAction Stop
+  } else {
+    Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  }
+  if ($generatedHtml -and $generatedHtml.Length -gt 0) {
+    $outputHtmlPath = $generatedHtml.FullName
+    Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
+  }
+  else {
+    throw 'Invoke-Maester did not generate a nonempty HTML report.'
+  }
 
 }
 
@@ -486,6 +543,21 @@ Write-Step 'Maester run completed. Report generated successfully.'
 # ──────────────────────────────────────────────
 # Upload results to storage
 # ──────────────────────────────────────────────
+
+if ($isCustomValidation) {
+  $storageToken = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
+  $validationReportBlob = "validation/$ValidationId.html.gz"
+  $compressedArchivePath = Join-Path $tempRoot 'validation-report.html.gz'
+  Compress-GzipFile -InputPath $outputHtmlPath -OutputPath $compressedArchivePath
+  Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $validationReportBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip' -CreateOnly
+  Write-Step "Uploaded custom validation report: $ExportContainer/$validationReportBlob"
+  # A failed response may mean the success receipt was committed. Attempt
+  # publication once and leave its outcome to the validation reader.
+  $successReceiptAttempted = $true
+  Write-ValidationRecord -Status 'Succeeded'
+  Write-Step 'Function trigger completed successfully'
+  return
+}
 
 if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   Write-Step 'Acquiring storage token'
@@ -527,16 +599,21 @@ elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
 }
 
 Write-Step "Function trigger completed successfully"
-Write-ValidationReceipt -Status 'Succeeded'
+Write-ValidationRecord -Status 'Succeeded'
 
 }
 catch {
   $runError = $_
-  if ($ValidationId) {
-    try { Write-ValidationReceipt -Status 'Failed' }
+  if ($ValidationId -and (-not $isCustomValidation -or ($ownsValidationClaim -and -not $successReceiptAttempted))) {
+    try { Write-ValidationRecord -Status 'Failed' }
     catch { Write-Warning "Could not write failed validation receipt: $($_.Exception.Message)" }
   }
   Write-Step "FATAL ERROR: $($runError.Exception.Message)"
   Write-Step "Error details: $($runError.ScriptStackTrace)"
   throw $runError
+}
+finally {
+  if ($approvedCustomManifestSha256 -and $tempRoot) {
+    Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }

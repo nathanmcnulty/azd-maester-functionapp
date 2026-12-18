@@ -347,7 +347,8 @@ else {
 
 try {
   & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
-    sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocationId }
+    FunctionName = 'MaesterValidationTrigger'
+    InvocationId = $invocationId
   }
   if ($expectedFailure) { throw 'Expected the Function invocation to fail.' }
 }

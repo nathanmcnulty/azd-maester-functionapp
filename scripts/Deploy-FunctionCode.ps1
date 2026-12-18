@@ -25,7 +25,11 @@ param(
 
   [Parameter(Mandatory = $false)]
   [ValidateRange(1, 3600)]
-  [int]$DeploymentTimeoutSeconds = 600
+  [int]$DeploymentTimeoutSeconds = 600,
+
+  [switch]$EnableCustomTests,
+  [string]$CustomPackageRoot,
+  [string]$CustomManifestSha256
 )
 
 Set-StrictMode -Version Latest
@@ -43,9 +47,18 @@ $TenantId = $target.tenantId
 
 $temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
 $temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
-$zipFileName = "function-app-deploy-$(Get-Date -Format 'yyyyMMddHHmmss')-$([guid]::NewGuid().ToString('N')).zip"
-$zipPath = Join-Path -Path $temporaryRoot -ChildPath $zipFileName
-& (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $zipPath
+$packageOptions = @{
+  Plan = $Plan
+  IncludeExchange = $IncludeExchange
+  IncludeTeams = $IncludeTeams
+  TemporaryRoot = $temporaryRoot
+}
+foreach ($name in 'EnableCustomTests', 'CustomPackageRoot', 'CustomManifestSha256') {
+  if ($PSBoundParameters.ContainsKey($name)) { $packageOptions[$name] = $PSBoundParameters[$name] }
+}
+$package = & (Join-Path $PSScriptRoot 'New-MaesterFunctionPackage.ps1') @packageOptions
+$zipPath = $package.Path
+Write-Host "Deployment package SHA-256: $($package.Sha256)"
 
 function ConvertTo-PowerShellLiteral {
   param([Parameter(Mandatory = $true)][string]$Value)
@@ -177,15 +190,17 @@ if ($deployExitCode -ne 0) {
 
 Write-Host "Function code deployed successfully to '$FunctionAppName'."
 
-# Clean up temp artifacts
+# Preserve the private workspace on an unconfirmed submission and remove it only after success.
 try {
-  $temporaryPrefix = $temporaryRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+  $workspace = [IO.Path]::GetFullPath($package.Workspace)
+  $parent = [IO.Path]::GetDirectoryName($workspace)
   $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-  if (-not [IO.Path]::GetFullPath($zipPath).StartsWith($temporaryPrefix, $comparison)) {
-    throw 'Temporary artifact cleanup target is outside the selected temporary directory.'
+  if (-not [string]::Equals($parent, [IO.Path]::TrimEndingDirectorySeparator($temporaryRoot), $comparison) -or
+      -not [string]::Equals([IO.Path]::GetFullPath($zipPath), (Join-Path $workspace 'function-app.zip'), $comparison)) {
+    throw 'Temporary artifact cleanup target is outside the selected package workspace.'
   }
-  Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction Stop
 }
 catch {
-  Write-Verbose "Could not remove temporary deployment artifacts."
+  Write-Verbose 'Could not remove temporary deployment artifacts.'
 }
