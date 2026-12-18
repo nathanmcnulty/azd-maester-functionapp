@@ -46,6 +46,16 @@ function az {
       @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 0
   }
 
+  It 'rejects a partial approved drift build before downloading or deploying' {
+    function Invoke-WebRequest { throw 'Unexpected module download.' }
+    function az { throw 'Unexpected Azure CLI call.' }
+    {
+      & $deployPath -SubscriptionId '11111111-1111-4111-8111-111111111111' `
+        -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' -ApprovedDriftOutputPath (Join-Path $TestDrive 'approved.zip')
+    } | Should -Throw '*requires all approval, input and offline output arguments*'
+    Test-Path -LiteralPath (Join-Path $TestDrive 'approved.zip') | Should -BeFalse
+  }
+
   It 'rejects a hash-valid package without the locked module manifest' {
     $packageDir = Join-Path $TestDrive 'empty-package'
     $destination = Join-Path $TestDrive 'empty-modules'
@@ -79,6 +89,7 @@ Describe 'Unconfirmed Function deployment' {
     $null = New-Item -ItemType Directory -Path $scripts, (Join-Path $src 'MaesterTimerTrigger'), $bin
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/vendor') -Destination $scripts -Recurse
     '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $src 'host.json')
     '@{}' | Set-Content (Join-Path $src 'requirements.psd1')
@@ -166,6 +177,61 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
+  It 'builds an ordinary ZIP with intact Function content and portable POSIX modes' {
+    $source = Join-Path $src 'host.json'
+    $scriptPath = Join-Path $src 'MaesterTimerTrigger/run.ps1'
+    $packagePath = Join-Path $TestDrive 'ordinary.zip'
+    if (-not $IsWindows) {
+      $originalMode = [IO.File]::GetUnixFileMode($source)
+      $originalScriptMode = [IO.File]::GetUnixFileMode($scriptPath)
+      $privateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+      $executableMode = $privateMode -bor [IO.UnixFileMode]::UserExecute
+    }
+
+    try {
+      if (-not $IsWindows) {
+        [IO.File]::SetUnixFileMode($source, $privateMode)
+        [IO.File]::SetUnixFileMode($scriptPath, $executableMode)
+      }
+      & (Join-Path $scripts 'New-FunctionPackage.ps1') -ZipPath $packagePath
+
+      $extracted = Join-Path $TestDrive 'ordinary-extracted'
+      [IO.Compression.ZipFile]::ExtractToDirectory($packagePath, $extracted)
+      $hostConfig = Get-Content -LiteralPath (Join-Path $extracted 'host.json') -Raw | ConvertFrom-Json
+      $hostConfig.functionTimeout | Should -BeExactly '00:30:00'
+      $hostConfig.managedDependency.enabled | Should -BeFalse
+      (Import-PowerShellDataFile -LiteralPath (Join-Path $extracted 'requirements.psd1')).Count | Should -Be 0
+      foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
+        foreach ($file in 'function.json', 'run.ps1') {
+          $member = Join-Path $trigger $file
+          (Get-FileHash -LiteralPath (Join-Path $extracted $member)).Hash |
+            Should -BeExactly (Get-FileHash -LiteralPath (Join-Path $src $member)).Hash -Because $member
+        }
+      }
+
+      if (-not $IsWindows) {
+        [IO.File]::GetUnixFileMode($packagePath) | Should -Be $privateMode
+        $zip = [IO.Compression.ZipFile]::OpenRead($packagePath)
+        try {
+          foreach ($entry in $zip.Entries) {
+            if ($entry.Name) {
+              (($entry.ExternalAttributes -shr 16) -band 0xFFFF) | Should -Be 0x81A4 -Because $entry.FullName
+            }
+          }
+        }
+        finally { $zip.Dispose() }
+        [IO.File]::GetUnixFileMode($source) | Should -Be $privateMode
+        [IO.File]::GetUnixFileMode($scriptPath) | Should -Be $executableMode
+      }
+    }
+    finally {
+      if (-not $IsWindows) {
+        [IO.File]::SetUnixFileMode($source, $originalMode)
+        [IO.File]::SetUnixFileMode($scriptPath, $originalScriptMode)
+      }
+    }
+  }
+
   It 'preserves the exact submitted ZIP and does not resubmit after <case>' -ForEach @(
     @{case='an active server timeout'; message='ERROR: Timeout reached by the command, however, the deployment operation is still on-going.'},
     @{case='an unspecified CLI failure'; message='ERROR: Unable to retrieve deployment status.'}

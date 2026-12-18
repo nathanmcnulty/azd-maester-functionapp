@@ -41,12 +41,13 @@ Describe 'PowerShell 7.6 Function hosting contract' {
     Copy-Item -LiteralPath (Join-Path $root 'src/MaesterTimerTrigger/run.ps1') -Destination $timerPath
     Copy-Item -LiteralPath (Join-Path $root 'src/MaesterValidationTrigger/run.ps1') -Destination $validationPath
     @'
-param($Timer, $TriggerMetadata, [string]$ValidationId)
+param($Timer, $TriggerMetadata, [string]$ValidationId, [switch]$ApprovedDrift)
 [pscustomobject]@{
   IsPastDue = $Timer.IsPastDue
   Invocation = $TriggerMetadata
   SuppliedValidationId = $PSBoundParameters.ContainsKey('ValidationId')
   ValidationId = $ValidationId
+  ApprovedDrift = [bool]$ApprovedDrift
 }
 '@ | Set-Content -LiteralPath (Join-Path $timerPath 'Invoke-MaesterRun.ps1')
 
@@ -62,6 +63,11 @@ param($Timer, $TriggerMetadata, [string]$ValidationId)
     $validationResult.ValidationId | Should -BeExactly $id.ToString('D')
     $validationResult.IsPastDue | Should -BeFalse
     $validationResult.Invocation | Should -BeExactly 'validation-metadata'
+    $validationResult.ApprovedDrift | Should -BeFalse
+    $approved = & $validation -ValidationRequest "approved-drift:$($id.ToString('D'))" -TriggerMetadata 'validation-metadata'
+    $approved.ApprovedDrift | Should -BeTrue
+    $approved.ValidationId | Should -BeExactly $id.ToString('D')
+    $timerResult.ApprovedDrift | Should -BeFalse
     { & $validation -ValidationRequest 'invalid' } | Should -Throw '*nonempty GUID request ID*'
   }
 

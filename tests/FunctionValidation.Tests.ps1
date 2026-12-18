@@ -12,6 +12,62 @@ Describe 'Function validation result correlation' {
     ([guid]$result.InvocationId) | Should -Not -Be ([guid]::Empty)
   }
 
+  It 'submits the exact approved request and requires an approved-drift receipt' {
+    $env:VALIDATION_TEST_MODE = 'approved'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 0
+    $result = @($output | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
+    $result.ValidationId | Should -Be '33333333-3333-4333-8333-333333333333'
+  }
+
+  It 'rejects an approved request with <TenantInput> despite an ambient tenant' -ForEach @(
+    @{ TenantInput = 'an omitted tenant'; Mode = 'approved-tenant-omitted' }
+    @{ TenantInput = 'a null tenant'; Mode = 'approved-tenant-null' }
+    @{ TenantInput = 'an empty tenant'; Mode = 'approved-tenant-empty' }
+    @{ TenantInput = 'a whitespace-only tenant'; Mode = 'approved-tenant-whitespace' }
+  ) {
+    $env:VALIDATION_TEST_MODE = $Mode
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $message = @($output) -join "`n"
+    $message | Should -Not -Match 'tenant-context-requested|host-key-requested|trigger-post-attempted'
+    $message | Should -Match 'Approved drift validation requires .*the expected tenant'
+    $LASTEXITCODE | Should -Be 1
+  }
+
+  It 'rejects an ordinary success receipt for an approved request' {
+    $env:VALIDATION_TEST_MODE = 'approved-ordinary'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output) -join "`n" | Should -Match 'does not establish approved drift completion'
+  }
+
+  It 'does not replay an approved trigger POST after an uncertain response' {
+    $env:VALIDATION_TEST_MODE = 'approved-uncertain'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output) -join "`n" | Should -Match 'simulated 404'
+    @($output) -join "`n" | Should -Not -Match 'Unexpected replay'
+  }
+
+  It 'refuses an approved request when ARM returns <Mode>' -ForEach @(
+    @{ Mode = 'approved-disabled' }
+    @{ Mode = 'approved-foreign-tenant' }
+    @{ Mode = 'approved-foreign-subscription' }
+    @{ Mode = 'approved-missing-state' }
+  ) {
+    $env:VALIDATION_TEST_MODE = $Mode
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output) -join "`n" | Should -Match 'must match the approved tenant and be Enabled'
+  }
+
+  It 'rejects approved mode at the actual trigger before authentication when no package is present' {
+    $trigger = Join-Path (Split-Path $PSScriptRoot -Parent) 'src/MaesterValidationTrigger/run.ps1'
+    $metadata = @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = [guid]::NewGuid().ToString('D') }
+    { & $trigger -ValidationRequest 'approved-drift:33333333-3333-4333-8333-333333333333' -TriggerMetadata $metadata } |
+      Should -Throw '*drift.approvedPackageMissing*'
+  }
+
   It 'fails on a reported invocation error' {
     $env:VALIDATION_TEST_MODE = 'failed'
     $output = & pwsh -NoProfile -File $harness 2>&1
@@ -33,10 +89,111 @@ Describe 'Function validation result correlation' {
     @($output) -join "`n" | Should -Match 'has no completed receipt'
   }
 
+  It 'checks receipt access before requesting a host key in <Mode> mode' -ForEach @(
+    @{ Mode = 'forbidden' }
+    @{ Mode = 'approved-forbidden' }
+  ) {
+    $env:VALIDATION_TEST_MODE = $Mode
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    $message = @($output) -join "`n"
+    $message | Should -Match 'Read access to validation receipts is required'
+    $message | Should -Not -Match 'host-key-requested|trigger-post-attempted|synthetic storage response'
+  }
+
   It 'refuses to reuse a pre-existing request receipt' {
     $env:VALIDATION_TEST_MODE = 'collision'
     $output = & pwsh -NoProfile -File $harness 2>&1
     $LASTEXITCODE | Should -Be 1
-    @($output) -join "`n" | Should -Match 'already exists'
+    $message = @($output) -join "`n"
+    $message | Should -Match 'already exists'
+    $message | Should -Not -Match 'host-key-requested|trigger-post-attempted'
+  }
+}
+
+Describe 'PowerShell worker validation metadata through the Function wrapper' {
+  BeforeAll {
+    $app = Join-Path $TestDrive 'worker-app'
+    $null = New-Item -ItemType Directory -Path $app
+    $source = Join-Path $PSScriptRoot '../src'
+    Copy-Item -LiteralPath (Join-Path $source 'MaesterValidationTrigger'),
+      (Join-Path $source 'MaesterTimerTrigger') -Destination $app -Recurse
+    $trigger = Join-Path $app 'MaesterValidationTrigger/run.ps1'
+    $request = '33333333-3333-4333-8333-333333333333'
+    $invocation = '42418907-3b78-4c2a-8b29-26659755af4c'
+    $bindingMetadata = @{
+      Id = 'cb829194-a967-4b65-8f7f-9a6308626610'
+      sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = 'ddc1b9f6-d728-420d-a721-33a4df528651' }
+    }
+
+    function Connect-AzAccount { $attempts.Auth++; throw 'Unexpected Azure sign-in.' }
+    function Connect-MgGraph { $attempts.Auth++; throw 'Unexpected Graph sign-in.' }
+    function Get-AzAccessToken {
+      param($ResourceUrl, [switch]$AsSecureString)
+      $attempts.Token++
+      $ResourceUrl | Should -BeExactly 'https://storage.azure.com/'
+      @{ Token = ConvertTo-SecureString 'offline' -AsPlainText -Force }
+    }
+    function Invoke-RestMethod {
+      [CmdletBinding()]
+      param($Method, $Uri, $Headers, $InFile, $ContentType)
+      $attempts.Publication++
+      $Method | Should -BeExactly 'Put'
+      $Uri | Should -BeExactly "https://offline.blob.core.windows.net/validation/$request.json"
+      $ContentType | Should -BeExactly 'application/json'
+      $attempts.Receipt = Get-Content -LiteralPath $InFile -Raw | ConvertFrom-Json
+    }
+  }
+
+  BeforeEach {
+    $originalStorage = $env:STORAGE_ACCOUNT_NAME
+    $env:STORAGE_ACCOUNT_NAME = 'offline'
+    $attempts = @{ Auth = 0; Token = 0; Publication = 0; Receipt = $null }
+  }
+
+  AfterEach {
+    $env:STORAGE_ACCOUNT_NAME = $originalStorage
+  }
+
+  It 'correlates the failed receipt to the worker invocation for <Dispatch> dispatch' -ForEach @(
+    @{ Dispatch = 'manual'; Queue = $false }
+    @{ Dispatch = 'queue'; Queue = $true }
+  ) {
+    $metadata = @{
+      FunctionName = 'MaesterValidationTrigger'
+      FunctionDirectory = (Split-Path -Parent $trigger)
+      InvocationId = $invocation
+    }
+    if ($Queue) { $metadata += $bindingMetadata }
+
+    { & $trigger -ValidationRequest $request -TriggerMetadata $metadata } |
+      Should -Throw "*Required locked module 'Az.Accounts/5.5.3' is missing from the function package.*"
+    $attempts.Auth | Should -Be 0
+    $attempts.Token | Should -Be 1
+    $attempts.Publication | Should -Be 1
+    $attempts.Receipt.validationId | Should -BeExactly $request
+    $attempts.Receipt.invocationId | Should -BeExactly $invocation
+    $attempts.Receipt.status | Should -BeExactly 'Failed'
+  }
+
+  It 'rejects <Scenario> before authentication or publication' -ForEach @(
+    @{ Scenario = 'missing worker metadata'; Change = { $null } }
+    @{ Scenario = 'a missing function name'; Change = { $metadata.Remove('FunctionName'); $metadata } }
+    @{ Scenario = 'the timer function name'; Change = { $metadata.FunctionName = 'MaesterTimerTrigger'; $metadata } }
+    @{ Scenario = 'incorrect function name casing'; Change = { $metadata.FunctionName = 'maestervalidationtrigger'; $metadata } }
+    @{ Scenario = 'a missing native ID'; Change = { $metadata.Remove('InvocationId'); $metadata } }
+    @{ Scenario = 'a malformed native ID'; Change = { $metadata.InvocationId = 'invalid'; $metadata } }
+    @{ Scenario = 'a noncanonical native ID'; Change = { $metadata.InvocationId = ([guid]$invocation).ToString('B'); $metadata } }
+    @{ Scenario = 'a non-string native ID'; Change = { $metadata.InvocationId = [guid]$invocation; $metadata } }
+    @{ Scenario = 'an empty native GUID'; Change = { $metadata.InvocationId = [guid]::Empty.ToString('D'); $metadata } }
+  ) {
+    $metadata = $bindingMetadata + @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = $invocation }
+    $invalidMetadata = & $Change
+
+    { & $trigger -ValidationRequest $request -TriggerMetadata $invalidMetadata } |
+      Should -Throw '*Validation invocation metadata is missing or invalid.*'
+    $attempts.Auth | Should -Be 0
+    $attempts.Token | Should -Be 0
+    $attempts.Publication | Should -Be 0
   }
 }

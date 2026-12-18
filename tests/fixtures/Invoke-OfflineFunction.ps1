@@ -77,7 +77,7 @@ Set-Alias -Name Invoke-RestMethod -Value Invoke-FixturePut
 function Invoke-FixtureAssessment {
   param($Path, $Config, $OutputFolder, $OutputFolderFileName, [switch]$SkipPack,
     [switch]$SkipGraphConnect, [switch]$SkipVersionCheck, [switch]$DisableTelemetry,
-    [switch]$NonInteractive, [switch]$PassThru, $PesterConfiguration)
+    [switch]$NonInteractive, [switch]$PassThru, $PesterConfiguration, [string[]]$ExcludeTestId)
 
   $expectedModules = @{
     'Az.Accounts' = '5.5.3'; 'Microsoft.Graph.Authentication' = '2.41.0'; Maester = $version
@@ -122,7 +122,9 @@ Describe 'Offline controls' {
 
   if (-not ($SkipPack -and $SkipGraphConnect -and $SkipVersionCheck -and $DisableTelemetry -and $NonInteractive -and $PassThru) -or
       $Config -isnot [hashtable] -or $Config.Count -ne 0 -or @(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0 -or
-      $OutputFolderFileName -cne 'assessment') {
+      $OutputFolderFileName -cne 'assessment' -or $ExcludeTestId.Count -ne 1 -or
+      $ExcludeTestId[0] -cne 'MT.1060' -or
+      $null -ne [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')) {
     throw 'Candidate did not select the isolated native baseline.'
   }
 
@@ -345,9 +347,12 @@ else {
   }
 }
 
+$ambientDriftFixture = Join-Path $Workspace 'unapproved-drift-path'
+[Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $ambientDriftFixture, 'Process')
 try {
   & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
-    sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocationId }
+    FunctionName = 'MaesterValidationTrigger'
+    InvocationId = $invocationId
   }
   if ($expectedFailure) { throw 'Expected the Function invocation to fail.' }
 }
@@ -357,6 +362,9 @@ catch {
   if (-not $expectedFailure -or -not $_.Exception.Message.Contains($expectedFailure, [StringComparison]::Ordinal)) { throw }
 }
 
+if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cne $ambientDriftFixture) {
+  throw 'The assessment did not restore the inherited process drift value.'
+}
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
 $expectedPaths = @(
   if (-not $expectedFailure -or $Scenario -eq 'UploadFailure') { '/archive/*', '/latest/latest.html' }

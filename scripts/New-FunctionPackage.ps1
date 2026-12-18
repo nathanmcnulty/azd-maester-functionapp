@@ -27,8 +27,13 @@ $zipFullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFrom
 if (Test-Path -LiteralPath $zipFullPath) { throw "ZIP destination already exists: $zipFullPath" }
 $stagingPath = Join-Path ([IO.Path]::GetTempPath()) "func-staging-$([guid]::NewGuid().ToString('N'))"
 $temporaryZip = "$zipFullPath.$([guid]::NewGuid().ToString('N')).tmp"
+$ownsZip = $false
 try {
   Copy-Item -LiteralPath $srcPath -Destination $stagingPath -Recurse -Force
+  if ((Test-Path -LiteralPath (Join-Path $stagingPath 'ApprovedDrift')) -or
+      (Test-Path -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Maester300Assessment.ps1'))) {
+    throw 'The Function source tree must not contain pre-staged approved drift or Maester 3.0 content.'
+  }
   $hostJsonPath = Join-Path $stagingPath 'host.json'
   $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
   $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }
@@ -58,13 +63,23 @@ try {
   if ($PackageDirectory) { $install.PackageDirectory = $PackageDirectory }
   & (Join-Path $PSScriptRoot 'Install-LockedModules.ps1') @install
 
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $temporaryZip)
+  $options = [IO.FileStreamOptions]::new()
+  $options.Mode = [IO.FileMode]::CreateNew
+  $options.Access = [IO.FileAccess]::ReadWrite
+  if (-not $IsWindows) {
+    $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+  }
+  $stream = [IO.File]::Open($temporaryZip, $options)
+  $ownsZip = $true
+  try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $stream }
+  finally { $stream.Dispose() }
   [IO.File]::Move($temporaryZip, $zipFullPath)
+  $ownsZip = $false
   Write-Output "Deployment package created: $zipFullPath"
 }
 finally {
-  foreach ($path in $stagingPath, "$stagingPath.lock.json", $temporaryZip) {
+  if ($ownsZip) { Remove-Item -LiteralPath $temporaryZip -Force -ErrorAction SilentlyContinue }
+  foreach ($path in $stagingPath, "$stagingPath.lock.json") {
     Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

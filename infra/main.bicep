@@ -261,6 +261,10 @@ var functionAppBaseAppSettings = union(functionAppFlexOnlySettings, [
     value: storageAccount.name
   }
   {
+    name: 'MAESTER_ENVIRONMENT_NAME'
+    value: environmentName
+  }
+  {
     name: 'INCLUDE_EXCHANGE'
     value: includeExchangeOption
   }
