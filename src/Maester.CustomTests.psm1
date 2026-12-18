@@ -390,8 +390,64 @@ function Get-MaesterCustomEvidence {
   }
 }
 
+function Write-FunctionCustomJunitErrors {
+  param([Xml.XmlElement]$Root, [string]$TestsPath)
+  $value = $Root.GetAttribute('errors')
+  [int]$count = 0
+  if (-not $Root.HasAttribute('errors')) {
+    Write-Host 'custom.junitDiagnostic state=missing'
+    return
+  }
+  if ($value -cnotmatch '\A[1-9][0-9]{0,9}\z' -or -not [int]::TryParse($value, [ref]$count)) {
+    Write-Host 'custom.junitDiagnostic state=invalid'
+    return
+  }
+
+  # Pester 6.2.0 writes a synthetic testcase/error only for failed discovery.
+  # The root also counts execution errors on blocks and file containers.
+  $discovery = $Root.SelectNodes('./testsuite/testcase/error')
+  if ($discovery.Count -gt $count) {
+    Write-Host ('custom.junitDiagnostic state=inconsistent errors={0} discoveryCases={1}' -f $count, $discovery.Count)
+    return
+  }
+  $families = [ordered]@{
+    eidsca = 0; caWhatIf = 0; entraRecommendations = 0; entraConnect = 0
+    defenderMdi = 0; aiAgent = 0; xspm = 0; custom = 0; other = 0
+  }
+  foreach ($errorNode in $discovery) {
+    $relative = ''
+    $suitePath = $errorNode.ParentNode.ParentNode.GetAttribute('name')
+    try {
+      if ($TestsPath -and [IO.Path]::IsPathFullyQualified($suitePath)) {
+        $relative = [IO.Path]::GetRelativePath($TestsPath, $suitePath).Replace([IO.Path]::DirectorySeparatorChar, '/')
+      }
+    } catch {
+      # Diagnostic classification is best effort. Never write the path or exception.
+    }
+    $family = switch -CaseSensitive ($relative) {
+      'EIDSCA/Test-EIDSCA.Generated.Tests.ps1'             { 'eidsca' }
+      'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1' { 'caWhatIf' }
+      'Maester/Entra/Test-EntraRecommendations.Tests.ps1'   { 'entraRecommendations' }
+      'Maester/Entra/Test-MtEntraIDConnect.Tests.ps1'        { 'entraConnect' }
+      'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'    { 'defenderMdi' }
+      'Maester/AIAgent/Test-AIAgentSecurity.Tests.ps1'       { 'aiAgent' }
+      'XSPM/Test-XspmCriticalAssetManagement.Tests.ps1'      { 'xspm' }
+      'XSPM/Test-XspmDevices.Tests.ps1'                      { 'xspm' }
+      'XSPM/Test-XspmPrivilegedIdentities.Tests.ps1'         { 'xspm' }
+      default {
+        if ($relative.StartsWith('Custom/', [StringComparison]::Ordinal)) { 'custom' } else { 'other' }
+      }
+    }
+    $families[$family]++
+  }
+  $summary = 'custom.junitDiagnostic state=positive errors={0} discoveryCases={1} nonDiscoveryErrors={2}' -f
+    $count, $discovery.Count, ($count - $discovery.Count)
+  $familyCounts = foreach ($family in $families.Keys) { '{0}={1}' -f $family, $families[$family] }
+  Write-Host ($summary + ' ' + ($familyCounts -join ' '))
+}
+
 function Assert-FunctionCustomAssessment {
-  param([object[]]$Output, [string]$JunitPath, [string]$OutputFolder)
+  param([object[]]$Output, [string]$JunitPath, [string]$OutputFolder, [string]$TestsPath)
   $results = @($Output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] })
   if ($results.Count -ne 1) { throw 'custom.resultMissingOrAmbiguous' }
   $result = $results[0]
@@ -427,7 +483,10 @@ function Assert-FunctionCustomAssessment {
     $xml.Load($reader)
   } finally { $reader.Dispose() }
   if ($xml.DocumentElement.get_Name() -cne 'testsuites') { throw 'custom.assessmentInvalid.junitRoot' }
-  if ($xml.DocumentElement.GetAttribute('errors') -cne '0') { throw 'custom.assessmentInvalid.junitErrors' }
+  if ($xml.DocumentElement.GetAttribute('errors') -cne '0') {
+    Write-FunctionCustomJunitErrors $xml.DocumentElement $TestsPath
+    throw 'custom.assessmentInvalid.junitErrors'
+  }
   if ($xml.DocumentElement.GetAttribute('tests') -cne [string]$tests.Count) { throw 'custom.assessmentInvalid.junitTestCount' }
 
   $report = Get-Item -LiteralPath $result.OutputFiles.OutputHtmlFile -ErrorAction Stop
@@ -473,7 +532,7 @@ function Invoke-MaesterFunctionCustomAssessment {
     if ($output.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
       throw 'custom.assessmentExecutionFailed'
     }
-    $report = Assert-FunctionCustomAssessment $output $junit $parameters.OutputFolder
+    $report = Assert-FunctionCustomAssessment $output $junit $parameters.OutputFolder $testsPath
     [pscustomobject]@{
       ReportPath = $report
       Evidence = Get-MaesterCustomEvidence $Package $output $testsPath

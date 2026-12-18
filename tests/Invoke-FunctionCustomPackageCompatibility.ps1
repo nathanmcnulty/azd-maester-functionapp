@@ -197,6 +197,35 @@ Describe 'Inert reviewed package' {
   if ($nonterminatingFailure -cne 'custom.assessmentExecutionFailed') {
     throw "Nonterminating test error escaped rejection: $nonterminatingFailure"
   }
+  # Exercise discovery and execution errors without disclosing their paths or payloads.
+  $entra = Join-Path $synthetic 'Maester/Entra'
+  $null = New-Item -ItemType Directory -Path $entra
+  $discoveryPath = Join-Path $entra 'Test-ConditionalAccessWhatIf.Tests.ps1'
+  "BeforeDiscovery { throw 'private discovery marker' }" |
+    Set-Content -LiteralPath $discoveryPath
+  @'
+AfterAll { throw 'private container marker' }
+Describe 'Private block marker' {
+  It 'OFFLINE.BUILTIN.2: Passing test with failing teardown' { 1 | Should -Be 1 }
+  AfterAll { throw 'private block marker' }
+}
+'@ | Set-Content -LiteralPath (Join-Path $synthetic 'PrivateExecution.Tests.ps1')
+  $options.OutputFolder = Join-Path $work 'lifecycle-reports'
+  $lifecycleOutput = @(& {
+    try { $null = Invoke-MaesterFunctionCustomAssessment $package $synthetic $options }
+    catch { $_.Exception.Message }
+  } 6>&1)
+  $lifecycleFailure = $lifecycleOutput[-1]
+  $lifecycleMessages = @($lifecycleOutput | Where-Object { $_ -is [Management.Automation.InformationRecord] } |
+    ForEach-Object { [string]$_.MessageData })
+  $expectedLifecycleMessages = @(
+    'custom.junitDiagnostic state=positive errors=3 discoveryCases=1 nonDiscoveryErrors=2 eidsca=0 caWhatIf=1 entraRecommendations=0 entraConnect=0 defenderMdi=0 aiAgent=0 xspm=0 custom=0 other=0'
+  )
+  if ($lifecycleFailure -cne 'custom.assessmentInvalid.junitErrors' -or
+      ($lifecycleMessages -join "`n") -cne ($expectedLifecycleMessages -join "`n")) {
+    throw 'Locked lifecycle failure did not produce the expected bounded diagnostics and rejection.'
+  }
+  Remove-Item -LiteralPath $discoveryPath, (Join-Path $synthetic 'PrivateExecution.Tests.ps1')
   $privateAfter = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'maester-function-custom-*' | Sort-Object Name | ForEach-Object Name)
   if (($privateBefore -join ',') -cne ($privateAfter -join ',') -or $global:FunctionCustomTransportAttempts -ne 0) {
     throw 'Offline transport or private staging cleanup failed.'
@@ -222,6 +251,8 @@ Describe 'Inert reviewed package' {
     PolicyFinding = $policyAssessment.Evidence.Cases['CUSTOM.FIXTURE.1']
     ExecutionFailure = $failure
     NonterminatingFailure = $nonterminatingFailure
+    LifecycleFailure = $lifecycleFailure
+    LifecycleDiagnostics = $lifecycleMessages
     ReportIsolation = $reportIsolation[0..4]
     ReplayControls = @($reportIsolation[3..7])
     DiagnosticReceipt = $reportIsolation[8]

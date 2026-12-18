@@ -11,7 +11,12 @@ Describe 'Function custom assessment diagnostics' -Skip:(-not $IsLinux) {
     @{ Case = 'errorCount'; Change = { param($result) $result.ErrorCount = 1 } }
     @{ Case = 'rowStatus'; Change = { param($result) $result.Tests[0].Result = 'private marker' } }
     @{ Case = 'junitRoot'; Change = { param($result, $xml) $xml.Replace('<testsuites', '<private') } }
-    @{ Case = 'junitErrors'; Change = { param($result, $xml) $xml.Replace('errors="0"', 'errors="1"') } }
+    @{ Case = 'junitErrors'; Change = { param($result, $xml) $xml.Replace('errors="0"', 'errors="1"') }
+       Diagnostic = 'custom.junitDiagnostic state=positive errors=1 discoveryCases=0 nonDiscoveryErrors=1 eidsca=0 caWhatIf=0 entraRecommendations=0 entraConnect=0 defenderMdi=0 aiAgent=0 xspm=0 custom=0 other=0' }
+    @{ Case = 'junitErrors missing'; Change = { param($result, $xml) $xml.Replace('errors="0"', '') }
+       Diagnostic = 'custom.junitDiagnostic state=missing' }
+    @{ Case = 'junitErrors invalid'; Change = { param($result, $xml) $xml.Replace('errors="0"', 'errors="private marker"') }
+       Diagnostic = 'custom.junitDiagnostic state=invalid' }
     @{ Case = 'junitTestCount'; Change = { param($result, $xml) $xml.Replace('tests="1"', 'tests="2"') } }
     @{ Case = 'valid assessment'; Change = {} }
   ) {
@@ -28,12 +33,19 @@ Describe 'Function custom assessment diagnostics' -Skip:(-not $IsLinux) {
     $changedXml = & $Change $result $validXml
     Set-Content -LiteralPath $junit -Value ($changedXml ?? $validXml)
 
-    $expected = if ($Case -ceq 'valid assessment') { $report } else { "custom.assessmentInvalid.$Case" }
-    $actual = InModuleScope Maester.CustomTests -Parameters @{ Result = $result; Junit = $junit; Folder = $folder } {
+    $expected = if ($Case -ceq 'valid assessment') { $report } else { "custom.assessmentInvalid.$(($Case -split ' ')[0])" }
+    $actual = @(InModuleScope Maester.CustomTests -Parameters @{ Result = $result; Junit = $junit; Folder = $folder } {
       try { Assert-FunctionCustomAssessment @($Result) $Junit $Folder }
       catch { $_.Exception.Message }
+    } 6>&1)
+    $actual[-1] | Should -BeExactly $expected
+    $messages = @($actual | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+    if ($Diagnostic) {
+      $messages.Count | Should -Be 1
+      $messages[0] | Should -BeExactly $Diagnostic
+    } else {
+      $messages.Count | Should -Be 0
     }
-    $actual | Should -BeExactly $expected
   }
 }
 
