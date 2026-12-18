@@ -59,7 +59,8 @@ function Set-BlobContent {
     [Parameter(Mandatory = $true)][string]$StorageToken,
     [Parameter(Mandatory = $true)][string]$ContentType,
     [string]$AccessTier = 'Cool',
-    [string]$ContentEncoding
+    [string]$ContentEncoding,
+    [switch]$CreateOnly
   )
 
   $uri = "https://$AccountName.blob.core.windows.net/$Container/$BlobName"
@@ -73,6 +74,7 @@ function Set-BlobContent {
   if (-not [string]::IsNullOrWhiteSpace($ContentEncoding)) {
     $headers['x-ms-blob-content-encoding'] = $ContentEncoding
   }
+  if ($CreateOnly) { $headers['If-None-Match'] = '*' }
 
   Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -InFile $SourcePath -ContentType $ContentType -ErrorAction Stop | Out-Null
 }
@@ -522,6 +524,21 @@ Write-Step 'Maester run completed. Report generated successfully.'
 # ──────────────────────────────────────────────
 # Upload results to storage
 # ──────────────────────────────────────────────
+
+if ($customPackage -and $ValidationId) {
+  if ([string]::IsNullOrWhiteSpace($StorageAccountName)) {
+    throw 'Custom validation report cannot be written without STORAGE_ACCOUNT_NAME.'
+  }
+  $storageToken = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
+  $validationReportBlob = "validation/$ValidationId.html.gz"
+  $compressedArchivePath = Join-Path $tempRoot 'validation-report.html.gz'
+  Compress-GzipFile -InputPath $outputHtmlPath -OutputPath $compressedArchivePath
+  Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $validationReportBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip' -CreateOnly
+  Write-Step "Uploaded custom validation report: $ExportContainer/$validationReportBlob"
+  Write-ValidationReceipt -Status 'Succeeded'
+  Write-Step 'Function trigger completed successfully'
+  return
+}
 
 if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   Write-Step 'Acquiring storage token'

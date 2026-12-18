@@ -201,6 +201,10 @@ Describe 'Inert reviewed package' {
   if (($privateBefore -join ',') -cne ($privateAfter -join ',') -or $global:FunctionCustomTransportAttempts -ne 0) {
     throw 'Offline transport or private staging cleanup failed.'
   }
+  $reportIsolation = & (Join-Path $PSScriptRoot 'fixtures/Test-CustomValidationPublication.ps1') `
+    -BaselineApp $baselineRoot -CustomApp $customRoot -SyntheticTests $synthetic -Tenant $tenant -Subscription $subscription
+  if (@($reportIsolation).Count -ne 5) { throw 'Publication checks did not complete all five cases.' }
+  if ($global:FunctionCustomTransportAttempts -ne 0) { throw 'Unplanned transport during publication checks.' }
   [ordered]@{
     Maester = $runtimeMaester.Version.ToString()
     BuiltInTestsPreserved = $lockedCount
@@ -213,6 +217,7 @@ Describe 'Inert reviewed package' {
     PolicyFinding = $policyAssessment.Evidence.Cases['CUSTOM.FIXTURE.1']
     ExecutionFailure = $failure
     NonterminatingFailure = $nonterminatingFailure
+    ReportIsolation = $reportIsolation
     TransportAttempts = $global:FunctionCustomTransportAttempts
     CleanedPrivateStaging = $true
   } | ConvertTo-Json -Depth 7
