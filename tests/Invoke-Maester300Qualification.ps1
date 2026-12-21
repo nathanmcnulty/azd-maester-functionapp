@@ -52,7 +52,12 @@ try {
         }
       }
     }
-    else { 'Rollback', 'LegacyEmittedError', 'LegacyAuthorization', 'LegacyStructuredError', 'LegacyIncomplete' }
+    else {
+      'Rollback', 'LegacyEmittedError', 'LegacyAuthorization', 'LegacyStructuredError', 'LegacyIncomplete'
+      'LegacyRecommendationEmpty', 'LegacyRecommendationComplete', 'LegacyRecommendationFirstDenied',
+      'LegacyRecommendationLateDenied', 'LegacyRecommendationLicenseDenied', 'LegacyRecommendationMalformed',
+      'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage'
+    }
     foreach ($scenario in $scenarios) {
       $workspace = Join-Path $work $scenario
       $null = New-Item -ItemType Directory -Path $workspace

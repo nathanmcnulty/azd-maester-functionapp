@@ -24,12 +24,18 @@ $priorLatest = [Text.Encoding]::UTF8.GetBytes('previous complete report')
 $script:latest = $priorLatest
 $blockedTransport = [Collections.Generic.List[string]]::new()
 $assessmentAttempts = [Collections.Generic.List[string]]::new()
+$fixtureOutputFolders = [Collections.Generic.List[string]]::new()
 $staleEvidence = switch ($Scenario) {
   'CandidateStaleEngine' { @{ Name = 'pester-engine.xml'; Content = '<test-run total="0" passed="0" failed="0" skipped="0" inconclusive="0" />' } }
   'CandidateStaleJson' { @{ Name = 'assessment.json'; Content = '{"previousRun":true}' } }
   'CandidateStaleHtml' { @{ Name = 'assessment.html'; Content = '<p>Previous report</p>' } }
 }
 $version = if ($Scenario -eq 'Rollback' -or $Scenario -like 'Legacy*') { '2.2.0' } else { '3.0.0' }
+$recommendationScenario = $Scenario -clike 'LegacyRecommendation*'
+$recommendationSource = "$App/Modules/Maester/2.2.0/maester-tests/Maester/Entra/Test-EntraRecommendations.Tests.ps1"
+if ($version -eq '2.2.0') { $originalRecommendationHash = (Get-FileHash -LiteralPath $recommendationSource).Hash }
+$global:FixtureRecommendationScenario = $Scenario
+$global:FixtureRecommendationPages = [Collections.Generic.List[string]]::new()
 $validationId = [guid]::NewGuid().ToString('D')
 $invocationId = [guid]::NewGuid().ToString('D')
 
@@ -87,6 +93,66 @@ Set-Alias -Name Connect-AzAccount -Value Invoke-UnexpectedTransport
 Set-Alias -Name Invoke-WebRequest -Value Invoke-UnexpectedTransport
 Set-Alias -Name Invoke-RestMethod -Value Invoke-FixturePut
 
+function global:Get-FixtureGraphContext {
+  [pscustomobject]@{ Environment = 'Global'; TenantId = '00000000-0000-4000-8000-000000000001'; AuthType = 'AppOnly' }
+}
+function global:Get-FixtureGraphEnvironment { param($Name) @{ GraphEndpoint = 'https://graph.microsoft.com' } }
+function global:Invoke-FixtureRecommendationGraph {
+  [CmdletBinding()]
+  param([uri]$Uri, $Method, $Headers, $OutputType)
+  if ($Method -cne 'GET' -or $Uri.Host -cne 'graph.microsoft.com') { throw 'Unexpected Graph fixture destination.' }
+  switch -Exact ($Uri.AbsolutePath) {
+    '/beta/directory/recommendations' {
+      $global:FixtureRecommendationPages.Add($Uri.Query)
+      if ($OutputType -cne 'Hashtable') { throw 'Unexpected recommendation response shape requested.' }
+      $finding = @{ id = 'fixture_first'; displayName = 'Synthetic active finding'; recommendationType = 'fixture'
+        status = 'active'; priority = 'low'; insights = 'Synthetic detail'; benefits = 'Synthetic policy'
+        remediationImpact = 'None'; actionSteps = @() }
+      if ($Uri.Query -ceq '?$skiptoken=two') {
+        if ($global:FixtureRecommendationScenario -ceq 'LegacyRecommendationLateDenied') {
+          throw [Net.Http.HttpRequestException]::new('Synthetic second page forbidden.', $null, [Net.HttpStatusCode]::Forbidden)
+        }
+        if ($global:FixtureRecommendationScenario -ceq 'LegacyRecommendationRepeatedPage') {
+          return @{ value = @(); '@odata.nextLink' = $Uri.AbsoluteUri }
+        }
+        if ($global:FixtureRecommendationScenario -ceq 'LegacyRecommendationComplete') { return @{ value = @($finding) } }
+        return @{ value = @() }
+      }
+      if ($Uri.Query -cne '?$expand=impactedResources') { throw 'Unexpected recommendation query.' }
+      switch ($global:FixtureRecommendationScenario) {
+        'LegacyRecommendationFirstDenied' {
+          throw [Net.Http.HttpRequestException]::new('Synthetic first page unauthorized.', $null, [Net.HttpStatusCode]::Unauthorized)
+        }
+        'LegacyRecommendationEmpty' { return @{ value = @() } }
+        'LegacyRecommendationMalformed' { return @{ value = $null } }
+      }
+      $next = if ($global:FixtureRecommendationScenario -ceq 'LegacyRecommendationForeignContinuation') {
+        'https://fixture.invalid/beta/directory/recommendations?$skiptoken=two'
+      } else { 'https://graph.microsoft.com/beta/directory/recommendations?$skiptoken=two' }
+      return @{
+        value = @(if ($global:FixtureRecommendationScenario -cne 'LegacyRecommendationComplete') { $finding })
+        '@odata.nextLink' = $next
+      }
+    }
+    '/v1.0/organization' { return [pscustomobject]@{ value = @([pscustomobject]@{ DisplayName = 'Fixture' }) } }
+    '/v1.0/subscribedSkus' {
+      if ($global:FixtureRecommendationScenario -ceq 'LegacyRecommendationLicenseDenied') {
+        throw [Net.Http.HttpRequestException]::new('Synthetic license read forbidden.', $null, [Net.HttpStatusCode]::Forbidden)
+      }
+      return [pscustomobject]@{ value = @() }
+    }
+    '/v1.0/organization/00000000-0000-4000-8000-000000000001/branding/localizations/default/bannerLogo' {
+      return [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::NotFound)
+    }
+    default { throw "Unexpected Graph fixture request '$Uri'." }
+  }
+}
+if ($recommendationScenario) {
+  Set-Alias -Scope Global Get-MgContext Get-FixtureGraphContext
+  Set-Alias -Scope Global Get-MgEnvironment Get-FixtureGraphEnvironment
+  Set-Alias Invoke-MgGraphRequest Invoke-FixtureRecommendationGraph
+}
+
 function Invoke-FixtureLegacyTenantCheck {
   if ($Scenario -eq 'LegacyAuthorization') { throw [UnauthorizedAccessException]::new('Synthetic provider denied the request.') }
   if ($Scenario -eq 'LegacyStructuredError') { throw [Net.Http.HttpRequestException]::new('Synthetic provider runtime error.') }
@@ -100,6 +166,7 @@ function Invoke-FixtureAssessment {
     [switch]$NonInteractive, [switch]$PassThru, $PesterConfiguration)
 
   $assessmentAttempts.Add($Scenario)
+  $fixtureOutputFolders.Add($OutputFolder)
   $expectedModules = @{
     'Az.Accounts' = '5.5.3'; 'Microsoft.Graph.Authentication' = '2.41.0'; Maester = $version
     Pester = '6.2.0'; 'DnsClient-PS' = '1.2.1'
@@ -134,7 +201,8 @@ Describe 'Offline controls' {
 '@ | Set-Content -LiteralPath "$custom/Fixture.Tests.ps1"
 
   if ($version -eq '2.2.0') {
-    if ($Path -notlike "$App/Modules/Maester/2.2.0/*" -or
+    if ($Path -cne (Join-Path $OutputFolder 'maester-tests') -or
+        (Get-FileHash -LiteralPath (Join-Path $Path 'Maester/Entra/Test-EntraRecommendations.Tests.ps1')).Hash -ceq $originalRecommendationHash -or
         -not ($PassThru -and $DisableTelemetry -and $SkipVersionCheck -and $NonInteractive) -or
         $OutputFolderFileName -cne 'assessment') {
       throw 'The default runner did not request locked-suite evidence.'
@@ -142,6 +210,12 @@ Describe 'Offline controls' {
     Set-Alias -Scope Global -Name Test-MtTenantCreationRestricted -Value Invoke-FixtureLegacyTenantCheck
     Set-Alias -Scope Global -Name Test-MtSecurityGroupCreationRestricted -Value Invoke-FixtureLegacyGroupCheck
     $keep = @('Test-MtTenantCreationRestricted.Tests.ps1', 'Test-MtSecurityGroupCreationRestricted.Tests.ps1')
+    if ($recommendationScenario) {
+      $keep += 'Test-EntraRecommendations.Tests.ps1'
+      & (Get-Module Maester) {
+        Set-Alias -Scope Script Invoke-MgGraphRequest Invoke-FixtureRecommendationGraph
+      }
+    }
     if ($Scenario -eq 'LegacyIncomplete') { $keep = @($keep[0]) }
     $PesterConfiguration.Run.ExcludePath = @(Get-ChildItem -LiteralPath $Path -Recurse -Filter '*.Tests.ps1' |
       Where-Object Name -CNotIn $keep | ForEach-Object FullName)
@@ -151,7 +225,23 @@ Describe 'Offline controls' {
       DisableTelemetry = $true; PesterConfiguration = $PesterConfiguration; PassThru = $true
     }
     $legacy = Maester\Invoke-Maester @legacyOptions
-    if ($legacy.TotalCount -ne $keep.Count) { throw 'The expected packaged controls did not produce results.' }
+    $expectedTotal = $keep.Count
+    if ($recommendationScenario) {
+      $rows = @($legacy.Tests | Where-Object Id -like 'MT.1024*')
+      $expectedRecommendationResult = switch ($Scenario) {
+        'LegacyRecommendationComplete' { 'Failed' }
+        'LegacyRecommendationLicenseDenied' { 'Error' }
+      }
+      if ($expectedRecommendationResult) {
+        if ($rows.Count -ne 1 -or $rows[0].Id -cne 'MT.1024.first' -or $rows[0].Result -cne $expectedRecommendationResult) {
+          throw 'The genuine recommendation row changed.'
+        }
+      } else {
+        if ($rows.Count -ne 0) { throw 'Empty or incomplete discovery produced recommendation rows.' }
+        $expectedTotal--
+      }
+    }
+    if ($legacy.TotalCount -ne $expectedTotal) { throw 'The expected packaged controls did not produce results.' }
     if ($Scenario -eq 'LegacyEmittedError') { Write-Error 'Synthetic emitted Continue error.' -ErrorAction Continue }
     return $legacy
   }
@@ -412,6 +502,9 @@ else {
     'LegacyAuthorization' { 'assessment.unclassifiedFailure' }
     'LegacyStructuredError' { 'assessment.maesterErrors' }
     'LegacyIncomplete' { 'assessment.coreNotExecuted' }
+    'LegacyRecommendationLicenseDenied' { 'assessment.maesterErrors' }
+    { $_ -in 'LegacyRecommendationFirstDenied', 'LegacyRecommendationLateDenied', 'LegacyRecommendationMalformed',
+        'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage' } { 'assessment.junitErrors' }
     'CandidateAuthorizationLabelledFailed' { 'assessment.unclassifiedFailure' }
     'CandidateEmittedError' { 'Maester 3.0 returned unexpected output or a PowerShell error.' }
     'CandidateIncompleteJUnit' { 'assessment.pesterEngineCountMismatch' }
@@ -450,6 +543,35 @@ catch {
 }
 
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
+if ($version -eq '2.2.0' -and (Get-FileHash -LiteralPath $recommendationSource).Hash -cne $originalRecommendationHash) {
+  throw 'The installed Maester test was modified.'
+}
+if ($recommendationScenario) {
+  $expectedPageCount = if ($Scenario -in 'LegacyRecommendationComplete', 'LegacyRecommendationLateDenied',
+      'LegacyRecommendationLicenseDenied', 'LegacyRecommendationRepeatedPage') { 2 } else { 1 }
+  [string[]]$expectedQueries = @('?$expand=impactedResources')
+  if ($expectedPageCount -eq 2) { $expectedQueries += '?$skiptoken=two' }
+  if (-not [Linq.Enumerable]::SequenceEqual[string]($expectedQueries, $global:FixtureRecommendationPages)) {
+    throw 'Unexpected recommendation page requests.'
+  }
+  if ($fixtureOutputFolders.Count -ne 1) { throw 'Expected exactly one assessment output directory.' }
+  $junit = [IO.File]::ReadAllText((Join-Path $fixtureOutputFolders[0] 'pester-junit.xml'))
+  $expectedDiagnostic = switch ($Scenario) {
+    'LegacyRecommendationFirstDenied' { 'Synthetic first page unauthorized.' }
+    'LegacyRecommendationLateDenied' { 'Synthetic second page forbidden.' }
+    'LegacyRecommendationLicenseDenied' { 'Synthetic license read forbidden.' }
+    'LegacyRecommendationMalformed' { 'assessment.recommendationResponseInvalid' }
+    'LegacyRecommendationForeignContinuation' { 'assessment.recommendationContinuationInvalid' }
+    'LegacyRecommendationRepeatedPage' { 'assessment.recommendationPageRepeated' }
+  }
+  if ($expectedDiagnostic -and -not $junit.Contains($expectedDiagnostic, [StringComparison]::Ordinal)) {
+    throw 'Pester did not retain the expected recommendation diagnostic.'
+  }
+  if (Test-Path -LiteralPath (Join-Path $fixtureOutputFolders[0] 'maester-tests')) {
+    throw 'The invocation did not remove its private test suite.'
+  }
+}
+
 if ($staleEvidence -and ($assessmentAttempts.Count -ne 0 -or
     [IO.File]::ReadAllText($script:seededEvidencePath) -cne $staleEvidence.Content)) {
   throw 'Pre-existing evidence must remain unchanged and block the Maester invocation.'

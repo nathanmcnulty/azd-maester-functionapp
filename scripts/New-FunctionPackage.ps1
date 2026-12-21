@@ -36,6 +36,7 @@ $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'Maester.AssessmentHealth.psm1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1', 'MaesterTimerTrigger/Invoke-MaesterRun.ps1',
+    'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1',
     'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
     throw "Required Function source file is missing: $file"
