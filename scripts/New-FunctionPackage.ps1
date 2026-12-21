@@ -11,6 +11,27 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+function Set-FunctionFlexArchivePermissions {
+  param([Parameter(Mandatory)][string]$Path)
+
+  # Flex mounts the ZIP under another identity. Adjust entries without changing
+  # source or staging permissions, before calculating the approval hash.
+  $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Update)
+  try {
+    foreach ($entry in $archive.Entries) {
+      $mode = $entry.ExternalAttributes -shr 16
+      $permissions = [IO.UnixFileMode]'GroupRead,OtherRead'
+      if ($entry.FullName.EndsWith('/') -or ($mode -band [int][IO.UnixFileMode]::UserExecute)) {
+        $permissions = $permissions -bor [IO.UnixFileMode]'GroupExecute,OtherExecute'
+      }
+      $entry.ExternalAttributes = $entry.ExternalAttributes -bor ([int]$permissions -shl 16)
+    }
+  } finally {
+    $archive.Dispose()
+  }
+}
+
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'Maester.AssessmentHealth.psm1',
@@ -60,6 +81,9 @@ try {
 
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $temporaryZip)
+  if ($Plan -eq 'FC1' -and ($IsLinux -or $IsMacOS)) {
+    Set-FunctionFlexArchivePermissions -Path $temporaryZip
+  }
   [IO.File]::Move($temporaryZip, $zipFullPath)
   Write-Output "Deployment package created: $zipFullPath"
 }
