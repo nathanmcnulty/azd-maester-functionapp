@@ -317,6 +317,8 @@ function Test-Fixture1002 {
       'OneRow' {}
       'RuntimeError' {}
       'UploadFailure' {}
+      { $_ -in @('CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit',
+          'CandidateJUnitErrorNode', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure') } {}
       'EmptyHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '') }
       default {
         $writeJson = $true
