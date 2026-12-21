@@ -81,6 +81,14 @@ function Invoke-Maester300Assessment {
 
   Set-StrictMode -Version Latest
   $ErrorActionPreference = 'Stop'
+  $outputRoot = Get-Item -LiteralPath $OutputDirectory -Force
+  if ($outputRoot -isnot [IO.DirectoryInfo] -or ($outputRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'assessment.outputDirectoryInvalid'
+  }
+  if (Get-ChildItem -LiteralPath $outputRoot.FullName -Force | Select-Object -First 1) {
+    throw 'assessment.outputDirectoryNotEmpty'
+  }
+  $OutputDirectory = $outputRoot.FullName
   $emptyTests = Join-Path $OutputDirectory 'no-custom-tests'
   $null = New-Item -ItemType Directory -Path $emptyTests
   # Maester 3.0 substitutes a merged file for JUnit. NUnit3 is passed through

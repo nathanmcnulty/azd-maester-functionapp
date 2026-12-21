@@ -23,6 +23,12 @@ $transport = [Collections.Generic.List[object]]::new()
 $priorLatest = [Text.Encoding]::UTF8.GetBytes('previous complete report')
 $script:latest = $priorLatest
 $blockedTransport = [Collections.Generic.List[string]]::new()
+$assessmentAttempts = [Collections.Generic.List[string]]::new()
+$staleEvidence = switch ($Scenario) {
+  'CandidateStaleEngine' { @{ Name = 'pester-engine.xml'; Content = '<test-run total="0" passed="0" failed="0" skipped="0" inconclusive="0" />' } }
+  'CandidateStaleJson' { @{ Name = 'assessment.json'; Content = '{"previousRun":true}' } }
+  'CandidateStaleHtml' { @{ Name = 'assessment.html'; Content = '<p>Previous report</p>' } }
+}
 $version = if ($Scenario -eq 'Rollback' -or $Scenario -like 'Legacy*') { '2.2.0' } else { '3.0.0' }
 $validationId = [guid]::NewGuid().ToString('D')
 $invocationId = [guid]::NewGuid().ToString('D')
@@ -93,6 +99,7 @@ function Invoke-FixtureAssessment {
     [switch]$SkipGraphConnect, [switch]$SkipVersionCheck, [switch]$DisableTelemetry,
     [switch]$NonInteractive, [switch]$PassThru, $PesterConfiguration)
 
+  $assessmentAttempts.Add($Scenario)
   $expectedModules = @{
     'Az.Accounts' = '5.5.3'; 'Microsoft.Graph.Authentication' = '2.41.0'; Maester = $version
     Pester = '6.2.0'; 'DnsClient-PS' = '1.2.1'
@@ -193,6 +200,18 @@ function Test-Fixture1002 {
       Set-Content -LiteralPath "$custom/FailedDiscovery.Tests.ps1"
   }
   $PSBoundParameters.Path = $custom
+  if ($Scenario -in 'CandidateEngineNotRun', 'CandidateStaleEngine') {
+    Remove-Item -LiteralPath "$custom/Fixture.Tests.ps1"
+    $global:LASTEXITCODE = 0
+    $assessment = Maester\Invoke-Maester @PSBoundParameters -SkipBuiltIn
+    if ($assessment.TotalCount -ne 1 -or $assessment.PassedCount -ne 1 -or
+        $assessment.Tests[0].Format -cne 'Native' -or
+        (Get-Item -LiteralPath "$OutputFolder/assessment.html").Length -le 0 -or
+        ($Scenario -eq 'CandidateEngineNotRun' -and (Test-Path -LiteralPath $junitPath))) {
+      throw 'Expected a complete native result without a current Pester engine witness.'
+    }
+    return $assessment
+  }
   $assessment = Maester\Invoke-Maester @PSBoundParameters -SkipBuiltIn
   $typed = if ($hasNativeError) { 'Error' } else { 'Passed' }
   $errorCount = if ($hasNativeError) { 1 } else { 0 }
@@ -399,6 +418,8 @@ else {
     'CandidateNativeDiagnostic' { 'assessment.invalidNativeDiagnostics' }
     'CandidateJUnitErrorNode' { 'assessment.pesterEngineFailure' }
     'CandidateDiscoveryFailure' { 'assessment.pesterEngineFailure' }
+    'CandidateEngineNotRun' { 'assessment.engineEvidenceInvalid' }
+    { $_ -in @('CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml') } { 'assessment.outputDirectoryNotEmpty' }
     'CandidateArchiveFailure' { 'Synthetic archive upload failure.' }
     'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
     'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
@@ -413,6 +434,12 @@ else {
 try {
   & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
     sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocationId }
+  } | ForEach-Object {
+    if ($staleEvidence -and $_ -match '^\[\d+:\d+\] Temp output folder: (.+)$') {
+      $script:seededEvidencePath = Join-Path $Matches[1] $staleEvidence.Name
+      [IO.File]::WriteAllText($script:seededEvidencePath, $staleEvidence.Content)
+    }
+    $_
   }
   if ($expectedFailure) { throw 'Expected the Function invocation to fail.' }
 }
@@ -423,6 +450,10 @@ catch {
 }
 
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
+if ($staleEvidence -and ($assessmentAttempts.Count -ne 0 -or
+    [IO.File]::ReadAllText($script:seededEvidencePath) -cne $staleEvidence.Content)) {
+  throw 'Pre-existing evidence must remain unchanged and block the Maester invocation.'
+}
 $expectedPaths = @(
   if (-not $expectedFailure -or $Scenario -eq 'UploadFailure') { '/archive/*', '/latest/latest.html' }
   if ($Scenario -eq 'CandidateArchiveFailure') { '/archive/*' }
