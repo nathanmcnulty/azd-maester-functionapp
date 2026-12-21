@@ -198,3 +198,16 @@ test('the pinned role callback denies a fresh claim set after the Report.Reader 
   body.claims.pop();
   assert.deepEqual(getRoles(body, rolePolicy), { roles: [] });
 });
+
+test('verification accepts both copies of a large inventory admitted at planning', (t) => {
+  const scenario = fixture(t, 'reset-publisher-credential');
+  for (let n = 100; n < 850; n++) {
+    scenario.intent.before.readerAssignments.push({
+      id: guid(n), principalId: guid(n + 1000), principalType: 'Group', resourceId: readerResourceId, appRoleId: role.id,
+    });
+  }
+  assert.ok(jsonBytes(scenario.intent).length < 256 * 1024);
+  const observation = scenario.observation();
+  assert.ok(jsonBytes(observation).length > 256 * 1024);
+  assert.equal(scenario.run('verify', observation).state, 'offline-contract-matched');
+});

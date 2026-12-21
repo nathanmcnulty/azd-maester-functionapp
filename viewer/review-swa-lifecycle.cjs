@@ -35,8 +35,8 @@ function digest(value) {
   return sha256(Buffer.from(JSON.stringify(stable(value)), 'utf8'));
 }
 
-function readJson(filename, expectedDigest) {
-  const bytes = readBounded(filename, 256 * 1024);
+function readJson(filename, expectedDigest, maximum = 256 * 1024) {
+  const bytes = readBounded(filename, maximum);
   if (expectedDigest !== undefined) {
     requireCondition(matches(HASH, expectedDigest) && sha256(bytes) === expectedDigest, 'Reviewed document digest did not match.');
   }
@@ -163,7 +163,8 @@ function main(args) {
     'Owned rollback requires the retained bundle and its ownership receipt.');
   const [retainedPath, ownershipPath] = evidencePaths;
   const plan = planLifecycle(intent, currentPath, retainedPath, ownershipPath, loadSwaContract());
-  if (mode === 'verify') return verifyLifecycle(plan, readJson(receiptPath));
+  // Verification compares two inventories of the size admitted by the intent.
+  if (mode === 'verify') return verifyLifecycle(plan, readJson(receiptPath, undefined, 1024 * 1024));
   return {
     state: 'reviewed-offline-plan',
     operation: intent.operation,
