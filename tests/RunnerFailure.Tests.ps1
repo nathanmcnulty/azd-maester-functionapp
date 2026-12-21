@@ -102,6 +102,7 @@ function Set-BlobContent {
     }
     if ($env:RUNNER_TEST_FAIL_UPLOAD -eq '1') { throw 'simulated archive failure' }
     Set-Content -LiteralPath (Join-Path $tempRoot 'archive-succeeded') -Value 'yes'
+  }
   if ($Container -eq 'archive' -and $env:RUNNER_TEST_MODE -ne 'approved-drift') {
     Set-Content -LiteralPath (Join-Path $tempRoot 'archive-attempted') -Value 'yes'
     if ($env:RUNNER_TEST_FAIL_UPLOAD -eq 'archive') { throw 'simulated archive failure' }

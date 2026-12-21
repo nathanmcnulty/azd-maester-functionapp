@@ -118,6 +118,7 @@ Describe 'PowerShell worker validation metadata through the Function wrapper' {
     $source = Join-Path $PSScriptRoot '../src'
     Copy-Item -LiteralPath (Join-Path $source 'MaesterValidationTrigger'),
       (Join-Path $source 'MaesterTimerTrigger') -Destination $app -Recurse
+    Copy-Item -LiteralPath (Join-Path $source 'Maester.AssessmentHealth.psm1') -Destination $app
     $trigger = Join-Path $app 'MaesterValidationTrigger/run.ps1'
     $request = '33333333-3333-4333-8333-333333333333'
     $invocation = '42418907-3b78-4c2a-8b29-26659755af4c'
@@ -158,6 +159,7 @@ Describe 'PowerShell worker validation metadata through the Function wrapper' {
   It 'correlates the failed receipt to the worker invocation for <Dispatch> dispatch' -ForEach @(
     @{ Dispatch = 'manual'; Queue = $false }
     @{ Dispatch = 'queue'; Queue = $true }
+    @{ Dispatch = 'normalized'; Queue = $false }
   ) {
     $metadata = @{
       FunctionName = 'MaesterValidationTrigger'
@@ -165,6 +167,7 @@ Describe 'PowerShell worker validation metadata through the Function wrapper' {
       InvocationId = $invocation
     }
     if ($Queue) { $metadata += $bindingMetadata }
+    if ($Dispatch -eq 'normalized') { $metadata.InvocationId = ([guid]$invocation).ToString('B') }
 
     { & $trigger -ValidationRequest $request -TriggerMetadata $metadata } |
       Should -Throw "*Required locked module 'Az.Accounts/5.5.3' is missing from the function package.*"
@@ -183,7 +186,6 @@ Describe 'PowerShell worker validation metadata through the Function wrapper' {
     @{ Scenario = 'incorrect function name casing'; Change = { $metadata.FunctionName = 'maestervalidationtrigger'; $metadata } }
     @{ Scenario = 'a missing native ID'; Change = { $metadata.Remove('InvocationId'); $metadata } }
     @{ Scenario = 'a malformed native ID'; Change = { $metadata.InvocationId = 'invalid'; $metadata } }
-    @{ Scenario = 'a noncanonical native ID'; Change = { $metadata.InvocationId = ([guid]$invocation).ToString('B'); $metadata } }
     @{ Scenario = 'a non-string native ID'; Change = { $metadata.InvocationId = [guid]$invocation; $metadata } }
     @{ Scenario = 'an empty native GUID'; Change = { $metadata.InvocationId = [guid]::Empty.ToString('D'); $metadata } }
   ) {

@@ -1,5 +1,8 @@
 Describe 'Function deployment ZIP portability' -Skip:$IsWindows {
-  It 'publishes readable member modes from restrictive producer files in a private workspace' {
+  It 'preserves <Plan> archive permissions and executable bits in a private workspace' -ForEach @(
+    @{ Plan = 'FC1'; FileMode = 0x1A4; ExecutableMode = 0x1ED }
+    @{ Plan = 'B1'; FileMode = 0x180; ExecutableMode = 0x1C0 }
+  ) {
     $repo = Split-Path $PSScriptRoot -Parent
     $scripts = Join-Path $TestDrive 'scripts'
     $src = Join-Path $TestDrive 'src'
@@ -7,6 +10,7 @@ Describe 'Function deployment ZIP portability' -Skip:$IsWindows {
     Copy-Item -LiteralPath (Join-Path $repo 'src') -Destination $src -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'scripts/New-MaesterFunctionPackage.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path $repo 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path $repo 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
     # The ZIP mode regression needs no module downloads.
     'param($LockPath, $DestinationRoot, $PackageNames)' |
       Set-Content -LiteralPath (Join-Path $scripts 'Install-LockedModules.ps1')
@@ -16,15 +20,18 @@ Describe 'Function deployment ZIP portability' -Skip:$IsWindows {
       [IO.File]::SetUnixFileMode($_.FullName, $ownerReadWrite)
     }
 
-    $package = & (Join-Path $scripts 'New-MaesterFunctionPackage.ps1') -TemporaryRoot $TestDrive
+    $executable = 'MaesterTimerTrigger/run.ps1'
+    [IO.File]::SetUnixFileMode((Join-Path $src $executable), ($ownerReadWrite -bor [IO.UnixFileMode]::UserExecute))
+    $package = & (Join-Path $scripts 'New-MaesterFunctionPackage.ps1') -TemporaryRoot $TestDrive -Plan $Plan
     $zip = [IO.Compression.ZipFile]::OpenRead($package.Path)
     try {
       $hostEntry = $zip.GetEntry('host.json')
       $hostEntry | Should -Not -BeNullOrEmpty
-      (($hostEntry.ExternalAttributes -shr 16) -band 0xFFF) | Should -Be 0x1A4
+      (($hostEntry.ExternalAttributes -shr 16) -band 0xFFF) | Should -Be $FileMode
       foreach ($entry in $zip.Entries) {
         if ($entry.Name) {
-          (($entry.ExternalAttributes -shr 16) -band 0xFFF) | Should -Be 0x1A4 -Because $entry.FullName
+          $expected = if ($entry.FullName -ceq $executable) { $ExecutableMode } else { $FileMode }
+          (($entry.ExternalAttributes -shr 16) -band 0xFFF) | Should -Be $expected -Because $entry.FullName
         }
       }
       [IO.File]::GetUnixFileMode($package.Path) | Should -Be $ownerReadWrite

@@ -347,6 +347,7 @@ Describe 'Function package approval and validation request binding' {
         Copy-Item -LiteralPath (Join-Path $repo 'src') -Destination $src -Recurse
         Copy-Item -LiteralPath (Join-Path $repo 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
+        Copy-Item -LiteralPath (Join-Path $repo 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'runtime-packages.lock.json') -Destination $parameters.PackageRoot
         # Locked-module verification is exercised by the compatibility replay.
         'param($LockPath, $DestinationRoot, $PackageNames, $PackageDirectory)' |

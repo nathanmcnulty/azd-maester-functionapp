@@ -11,6 +11,7 @@ if ($module.Version -ne [version]'2.2.0') { throw 'Actual Maester 2.2.0 is requi
 $root = Split-Path $PSScriptRoot -Parent
 Import-Module (Join-Path $root 'src/MaesterDrift/Maester.DriftInputs.psm1') -Force
 Import-Module (Join-Path $root 'src/MaesterDrift/Maester.DriftRun.psm1') -Force
+Import-Module (Join-Path $root 'src/Maester.AssessmentHealth.psm1') -Force
 $source = Get-Content (Join-Path $root 'src/MaesterTimerTrigger/Invoke-MaesterRun.ps1') -Raw
 $start = $source.IndexOf('$pesterConfig = [PesterConfiguration]@{')
 $end = $source.IndexOf('Write-Step "Running Invoke-Maester', $start)
@@ -41,6 +42,14 @@ try {
     $suite = Join-Path $suiteFolder 'MT1060Drift.tests.ps1'
     Copy-Item (Join-Path $module.ModuleBase 'maester-tests/Maester/Drift/MT1060Drift.tests.ps1') $suite
     Assert-MaesterDriftSuite -SuitePath $suite | Out-Null
+    $entra = Join-Path $testsPath 'Maester/Entra'
+    $null = New-Item -ItemType Directory -Path $entra
+    foreach ($test in 'Test-MtTenantCreationRestricted.Tests.ps1', 'Test-MtSecurityGroupCreationRestricted.Tests.ps1') {
+        $locked = [IO.File]::ReadAllText((Join-Path $module.ModuleBase "maester-tests/Maester/Entra/$test"))
+        $offline = 'BeforeAll { function Test-MtTenantCreationRestricted { $true }; function Test-MtSecurityGroupCreationRestricted { $true } }'
+        [IO.File]::WriteAllText((Join-Path $entra $test), $offline + "`n" + $locked)
+    }
+
     "Describe 'Ordinary assessment' { It 'OFFLINE.ORDINARY: Intentional synthetic policy finding.' { 1 | Should -Be 2 } }" | Set-Content (Join-Path $testsPath 'Ordinary.Tests.ps1')
     $tenant = '00000000-0000-0000-0000-000000000001'; $runId = '00000000-0000-0000-0000-000000000002'
     $baseline = @{schemaVersion='1.0';tenantId=$tenant;environment='fixture';host='functionapp';revision=('b'*40);approvalReference='offline-fixture-only';normalizationRevision='identity.v1';cases=@()}
@@ -112,11 +121,13 @@ try {
                 }
             }
             $r = $driftResult.Result
-            if ([string]$r.CurrentVersion -cne '2.2.0' -or $r.TotalCount -ne 9 -or $r.PassedCount -ne 7 -or $r.FailedCount -ne 2 -or $r.ErrorCount -ne 0) { throw 'Unexpected real 2.2.0 drift accounting.' }
+            $null = Get-MaesterAssessmentEvidence -Output @($r) -JunitPath $driftResult.JunitPath `
+              -TestsPath $testsPath -ReportPath $driftResult.OutputHtmlPath
+            if ([string]$r.CurrentVersion -cne '2.2.0' -or $r.TotalCount -ne 11 -or $r.PassedCount -ne 9 -or $r.FailedCount -ne 2 -or $r.ErrorCount -ne 0) { throw 'Unexpected real 2.2.0 drift accounting.' }
             if (Test-Path $approvedDriftReceipt.StageRoot) { throw 'Prepared stage was not cleaned.' }
             $actualAmbient = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT','Process')
             if (($null -eq $actualAmbient) -ne ($null -eq $expectedAmbient) -or $actualAmbient -cne $expectedAmbient) { throw 'Ambient state changed.' }
-            $checks.Add([ordered]@{Ambient=$ambient;Total=9;Passed=7;IntentionalFindings=2;Errors=0;StageRemoved=$true})
+            $checks.Add([ordered]@{Ambient=$ambient;Total=$r.TotalCount;Passed=$r.PassedCount;IntentionalFindings=$r.FailedCount;Errors=$r.ErrorCount;StageRemoved=$true})
         } finally {
             Remove-DriftOwnedDirectory -Path $approvedDriftRun.Root -Parent $approvedDriftRun.Parent -LeafPattern ('^'+[regex]::Escape($approvedDriftRun.Leaf)+'\z')
         }
