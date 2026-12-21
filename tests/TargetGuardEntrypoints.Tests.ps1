@@ -24,6 +24,7 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
   '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $fixture 'src/host.json')
   '@{}' | Set-Content (Join-Path $fixture 'src/requirements.psd1')
   '# Offline packaging fixture' | Set-Content (Join-Path $fixture 'src/profile.ps1')
+  Copy-Item -LiteralPath (Join-Path $repoRoot 'src/Maester.AssessmentHealth.psm1') -Destination (Join-Path $fixture 'src')
   foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
     $triggerDir = Join-Path (Join-Path $fixture 'src') $trigger
     New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null
