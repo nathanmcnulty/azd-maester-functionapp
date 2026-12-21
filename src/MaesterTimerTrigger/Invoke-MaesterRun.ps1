@@ -157,6 +157,7 @@ function Import-LockedModule {
 # Read configuration from app settings
 # ──────────────────────────────────────────────
 
+$assessmentStartedAtUtc = [datetimeoffset]::UtcNow
 Write-Step "Starting Maester function trigger"
 
 $validationInvocationId = $null
@@ -185,6 +186,19 @@ $includeAzure = ConvertTo-BoolOrDefault -Value $env:INCLUDE_AZURE -Default $fals
 $MailRecipient = $env:MAIL_RECIPIENT
 $WebAppName = $env:WEB_APP_NAME
 $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
+$caddyProjectionAccount = $env:CADDY_PROJECTION_ACCOUNT
+$publishCaddyProjection = -not $ValidationId -and -not [string]::IsNullOrWhiteSpace($caddyProjectionAccount)
+if ($publishCaddyProjection -and $WebAppName) { throw 'Caddy and App Service report publication are mutually exclusive.' }
+if ($publishCaddyProjection) {
+  $caddyRunId = [guid]::Empty
+  if ($caddyProjectionAccount -eq $StorageAccountName -or
+      -not $TriggerMetadata -or $TriggerMetadata.FunctionName -cne 'MaesterTimerTrigger' -or
+      -not [guid]::TryParseExact([string]$TriggerMetadata.InvocationId, 'D', [ref]$caddyRunId) -or
+      $caddyRunId -eq [guid]::Empty) {
+    throw 'Caddy projection requires the actual timer invocation and a separate storage account.'
+  }
+}
+
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
@@ -200,6 +214,7 @@ Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
 $candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
 $isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
 if ($isMaester300Candidate) {
+  if ($publishCaddyProjection) { throw 'Caddy projection is qualified only for the locked Maester 2.2.0 template.' }
   if ($MailRecipient) { throw 'Mail must be disabled for the Maester 3.0 qualification build.' }
   Import-LockedModule -Name 'Maester' -Version '3.0.0'
 }
@@ -524,6 +539,15 @@ if (-not [string]::IsNullOrWhiteSpace($WebAppName) -and -not [string]::IsNullOrW
 }
 elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
   Write-Warning "WEB_APP_NAME is set to '$WebAppName' but WEB_APP_RESOURCE_GROUP_NAME is missing. Skipping Web App content publish."
+}
+
+if ($publishCaddyProjection) {
+  $moduleRoot = (Get-Module -Name Maester | Where-Object Version -eq ([version]'2.2.0') | Select-Object -First 1).ModuleBase
+  $viewerPublisher = Join-Path $PSScriptRoot '../MaesterViewer/Publish-FunctionCaddyProjection.ps1'
+  $result = & $viewerPublisher -ReportPath $outputHtmlPath -TemplatePath (Join-Path $moduleRoot 'assets/ReportTemplate.html') `
+    -ProjectionAccount $caddyProjectionAccount -TenantId $env:CADDY_PROJECTION_TENANT_ID `
+    -EnvironmentName $env:CADDY_PROJECTION_ENVIRONMENT -RunId $caddyRunId -RunStartedAtUtc $assessmentStartedAtUtc
+  Write-Step "Caddy projection: $($result.disposition)"
 }
 
 Write-Step "Function trigger completed successfully"

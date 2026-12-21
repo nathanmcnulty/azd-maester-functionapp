@@ -29,6 +29,16 @@ $stagingPath = Join-Path ([IO.Path]::GetTempPath()) "func-staging-$([guid]::NewG
 $temporaryZip = "$zipFullPath.$([guid]::NewGuid().ToString('N')).tmp"
 try {
   Copy-Item -LiteralPath $srcPath -Destination $stagingPath -Recurse -Force
+  $viewerPath = Join-Path $stagingPath 'MaesterViewer'
+  if (Test-Path -LiteralPath (Join-Path $viewerPath 'Publish-FunctionCaddyProjection.ps1') -PathType Leaf) {
+    $viewerVendorPath = Join-Path $viewerPath 'vendor'
+    $null = New-Item -ItemType Directory -Path $viewerVendorPath
+    $componentPath = Join-Path $projectRoot 'viewer/vendor/Azd.MaesterCaddyViewer/scripts'
+    foreach ($name in 'Maester.ViewerContent.psm1', 'Maester.ViewerProjection.psm1') {
+      Copy-Item -LiteralPath (Join-Path $componentPath $name) -Destination $viewerVendorPath -ErrorAction Stop
+    }
+  }
+
   $hostJsonPath = Join-Path $stagingPath 'host.json'
   $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
   $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }

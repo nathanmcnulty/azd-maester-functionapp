@@ -1,5 +1,5 @@
 {
-  "componentVersion": "0.2.0",
+  "componentVersion": "0.2.1",
   "prototypeLedgerSha256": "1b7dcf77d5d54d03ae2ae061478ecbd0dbc8eadb2e75da116a2f628f95dc6c4b",
   "derivedFile": {
     "path": "scripts/Maester.ViewerContent.psm1",
@@ -11,5 +11,10 @@
     "packageSha256": "95f720822d04271f5e15f4665bc017111dc72e17b97e5d0525cb4ec2ff5bd0b0",
     "templateSha256": "274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f",
     "projectedModuleSha256Base64": "WSXHwXBZXapjGOTUCCKl3WZwJEMFH6hzNTMPA6XByTI="
+  },
+  "buildRecipe": {
+    "path": "viewer/Dockerfile",
+    "prototypeSha256": "b8ca65ee66b6bbba8328f81156611ca313dfd6fbca403070ececcad1efc99f5e",
+    "sha256": "e82cbc3fba3b0bf261d9cc0fc747280a51f3612a0109d5f5de3cee80e3f53fbe"
   }
 }

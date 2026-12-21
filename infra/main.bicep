@@ -30,6 +30,14 @@ param mailRecipient string = ''
 })
 param includeWebAppOption string = 'false'
 
+@description('Prepare the private Caddy report projection writer')
+@allowed(['', 'true', 'false'])
+param includeContainerWebAppOption string = 'false'
+
+@description('Select the separate SWA publisher and exclude other viewer destinations')
+@allowed(['', 'true', 'false'])
+param includeStaticWebAppOption string = 'false'
+
 @description('Enable Exchange Online connectivity and permissions for Maester')
 @allowed([
   'true'
@@ -103,7 +111,15 @@ var storageBlobDataContributorRoleId = subscriptionResourceId(
 )
 var appServicePlanName = 'asp-${toLower(environmentName)}'
 var webAppName = 'app-maester-${resourceSuffix}'
-var includeWebApp = toLower(includeWebAppOption) == 'true'
+var selectedViewerCount = length(filter([
+  includeWebAppOption
+  includeContainerWebAppOption
+  includeStaticWebAppOption
+], option => toLower(option) == 'true'))
+var validViewerSelection = selectedViewerCount <= 1
+var includeWebApp = validViewerSelection && toLower(includeWebAppOption) == 'true'
+var includeContainerWebApp = validViewerSelection && toLower(includeContainerWebAppOption) == 'true'
+var projectionStorageName = 'stproj${resourceSuffix}'
 
 // ──────────────────────────────────────────────
 // Storage Account (Blob for reports + Function App internal storage)
@@ -124,6 +140,36 @@ resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     allowSharedKeyAccess: true // Required for AzureWebJobsStorage connection string
     defaultToOAuthAuthentication: true
     accessTier: 'Hot'
+  }
+}
+
+resource projectionStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = if (includeContainerWebApp) {
+  name: projectionStorageName
+  location: location
+  tags: resourceTags
+  sku: {
+    name: 'Standard_LRS'
+  }
+  kind: 'StorageV2'
+  properties: {
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+    allowBlobPublicAccess: false
+    allowSharedKeyAccess: false
+    defaultToOAuthAuthentication: true
+  }
+}
+
+resource projectionBlobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' existing = {
+  name: 'default'
+  parent: projectionStorage
+}
+
+resource projectionContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = if (includeContainerWebApp) {
+  name: 'viewer-projection'
+  parent: projectionBlobService
+  properties: {
+    publicAccess: 'None'
   }
 }
 
@@ -261,6 +307,18 @@ var functionAppBaseAppSettings = union(functionAppFlexOnlySettings, [
     value: storageAccount.name
   }
   {
+    name: 'CADDY_PROJECTION_ACCOUNT'
+    value: validViewerSelection ? (includeContainerWebApp ? projectionStorageName : '') : fail('Select at most one report viewer.')
+  }
+  {
+    name: 'CADDY_PROJECTION_ENVIRONMENT'
+    value: includeContainerWebApp ? environmentName : ''
+  }
+  {
+    name: 'CADDY_PROJECTION_TENANT_ID'
+    value: includeContainerWebApp ? toLower(subscription().tenantId) : ''
+  }
+  {
     name: 'INCLUDE_EXCHANGE'
     value: includeExchangeOption
   }
@@ -371,6 +429,16 @@ resource funcStorageBlobContributor 'Microsoft.Authorization/roleAssignments@202
   }
 }
 
+resource functionProjectionWriter 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (includeContainerWebApp) {
+  name: guid(projectionContainer.id, functionApp.id, 'ReportProjectionWriter')
+  scope: projectionContainer
+  properties: {
+    roleDefinitionId: storageBlobDataContributorRoleId
+    principalId: functionApp.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 // ──────────────────────────────────────────────
 // Optional Web App
 // ──────────────────────────────────────────────
@@ -427,3 +495,6 @@ output STORAGE_ACCOUNT_NAME string = storageAccount.name
 output WEB_APP_NAME string = includeWebApp ? maesterWebApp!.outputs.webAppName : ''
 output WEB_APP_ENABLED string = includeWebApp ? 'true' : 'false'
 output webAppDefaultHostName string = includeWebApp ? maesterWebApp!.outputs.webAppDefaultHostName : ''
+
+output CADDY_PROJECTION_ACCOUNT string = includeContainerWebApp ? projectionStorageName : ''
+output SWA_PUBLISHER_SELECTED bool = validViewerSelection && toLower(includeStaticWebAppOption) == 'true'

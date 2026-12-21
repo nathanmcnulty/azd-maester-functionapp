@@ -8,6 +8,12 @@
     "includeWebAppOption": {
       "value": "${INCLUDE_WEB_APP}"
     },
+    "includeContainerWebAppOption": {
+      "value": "${INCLUDE_CONTAINER_WEB_APP}"
+    },
+    "includeStaticWebAppOption": {
+      "value": "${INCLUDE_STATIC_WEB_APP}"
+    },
     "includeExchangeOption": {
       "value": "${INCLUDE_EXCHANGE}"
     },

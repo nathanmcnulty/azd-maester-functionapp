@@ -1,0 +1,55 @@
+name: Verify Caddy worker pairing
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/caddy-worker-build.yml
+      - azd-components.lock.json
+      - runtime-packages.lock.json
+      - viewer/vendor/Azd.MaesterCaddyViewer/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and inspect the matched worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor=viewer/vendor/Azd.MaesterCaddyViewer
+          version=$(jq -er '[.packages[] | select(.name == "Maester")] | if length == 1 then .[0].version else error("Expected one Maester package") end' runtime-packages.lock.json)
+          package=$(jq -er '.packages[] | select(.name == "Maester") | .sha256 | ascii_downcase' runtime-packages.lock.json)
+          args=()
+          case "$version" in
+            2.2.0)
+              template=a7b8dae3d5932c3096fa98709aaab9e9c1ebbfb83b5519e524b734ec751e3416
+              ;;
+            2.3.0)
+              template=$(jq -er '.maester230.templateSha256' "$vendor/content-policy-sources.json")
+              args+=(--build-arg MAESTER_VERSION=2.3.0)
+              ;;
+            *)
+              printf 'No qualified Caddy worker template for this producer.\n' >&2
+              exit 1
+              ;;
+          esac
+          [[ "$package" =~ ^[a-f0-9]{64}$ && "$template" =~ ^[a-f0-9]{64}$ ]]
+          docker build --pull --target worker --tag function-caddy-pairing \
+            --file "$vendor/viewer/Dockerfile" \
+            --build-arg "MAESTER_SHA256=$package" \
+            --build-arg "MAESTER_TEMPLATE_SHA256=$template" "${args[@]}" "$vendor"
+          actual=$(docker run --rm --network none --entrypoint sha256sum function-caddy-pairing \
+            /opt/maester-viewer/assets/ReportTemplate.html)
+          printf '%s\n' "$actual"
+          test "${actual%% *}" = "$template"
+          docker run --rm --network none --entrypoint /opt/microsoft/powershell/7/pwsh function-caddy-pairing \
+            -NoProfile -NonInteractive -Command \
+            'Import-Module /opt/maester-viewer/scripts/Maester.ViewerContent.psm1 -ErrorAction Stop; Assert-MaesterViewerContentTemplate -TemplateBytes ([IO.File]::ReadAllBytes("/opt/maester-viewer/assets/ReportTemplate.html"))'

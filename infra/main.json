@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "6793276048026457145"
+      "templateHash": "10470903710764025698"
     }
   },
   "parameters": {
@@ -53,6 +53,30 @@
           "default": "false"
         },
         "description": "Deploy optional Web App hosting component"
+      }
+    },
+    "includeContainerWebAppOption": {
+      "type": "string",
+      "defaultValue": "false",
+      "allowedValues": [
+        "",
+        "true",
+        "false"
+      ],
+      "metadata": {
+        "description": "Prepare the private Caddy report projection writer"
+      }
+    },
+    "includeStaticWebAppOption": {
+      "type": "string",
+      "defaultValue": "false",
+      "allowedValues": [
+        "",
+        "true",
+        "false"
+      ],
+      "metadata": {
+        "description": "Select the separate SWA publisher and exclude other viewer destinations"
       }
     },
     "includeExchangeOption": {
@@ -148,7 +172,11 @@
     "storageBlobDataContributorRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
     "appServicePlanName": "[format('asp-{0}', toLower(parameters('environmentName')))]",
     "webAppName": "[format('app-maester-{0}', variables('resourceSuffix'))]",
-    "includeWebApp": "[equals(toLower(parameters('includeWebAppOption')), 'true')]",
+    "selectedViewerCount": "[length(filter(createArray(parameters('includeWebAppOption'), parameters('includeContainerWebAppOption'), parameters('includeStaticWebAppOption')), lambda('option', equals(toLower(lambdaVariables('option')), 'true'))))]",
+    "validViewerSelection": "[lessOrEquals(variables('selectedViewerCount'), 1)]",
+    "includeWebApp": "[and(variables('validViewerSelection'), equals(toLower(parameters('includeWebAppOption')), 'true'))]",
+    "includeContainerWebApp": "[and(variables('validViewerSelection'), equals(toLower(parameters('includeContainerWebAppOption')), 'true'))]",
+    "projectionStorageName": "[format('stproj{0}', variables('resourceSuffix'))]",
     "isFlexConsumption": "[equals(parameters('functionAppPlan'), 'FC1')]",
     "isDedicatedPlan": "[equals(parameters('functionAppPlan'), 'B1')]",
     "functionAppFlexOnlySettings": "[if(variables('isFlexConsumption'), createArray(), createArray(createObject('name', 'FUNCTIONS_EXTENSION_VERSION', 'value', '~4'), createObject('name', 'FUNCTIONS_WORKER_RUNTIME', 'value', 'powershell')))]"
@@ -172,6 +200,37 @@
         "defaultToOAuthAuthentication": true,
         "accessTier": "Hot"
       }
+    },
+    {
+      "condition": "[variables('includeContainerWebApp')]",
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('projectionStorageName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('resourceTags')]",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2",
+      "properties": {
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true,
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": false,
+        "defaultToOAuthAuthentication": true
+      }
+    },
+    {
+      "condition": "[variables('includeContainerWebApp')]",
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('projectionStorageName'), 'default', 'viewer-projection')]",
+      "properties": {
+        "publicAccess": "None"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('projectionStorageName'))]"
+      ]
     },
     {
       "type": "Microsoft.Storage/storageAccounts/blobServices",
@@ -296,7 +355,7 @@
       "properties": {
         "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', variables('hostingPlanName'))]",
         "httpsOnly": true,
-        "siteConfig": "[if(variables('isFlexConsumption'), createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, ''))))), union(createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, ''))))), createObject('linuxFxVersion', 'PowerShell|7.6')))]",
+        "siteConfig": "[if(variables('isFlexConsumption'), createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'CADDY_PROJECTION_ACCOUNT', 'value', if(variables('validViewerSelection'), if(variables('includeContainerWebApp'), variables('projectionStorageName'), ''), fail('Select at most one report viewer.'))), createObject('name', 'CADDY_PROJECTION_ENVIRONMENT', 'value', if(variables('includeContainerWebApp'), parameters('environmentName'), '')), createObject('name', 'CADDY_PROJECTION_TENANT_ID', 'value', if(variables('includeContainerWebApp'), toLower(subscription().tenantId), '')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, ''))))), union(createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'CADDY_PROJECTION_ACCOUNT', 'value', if(variables('validViewerSelection'), if(variables('includeContainerWebApp'), variables('projectionStorageName'), ''), fail('Select at most one report viewer.'))), createObject('name', 'CADDY_PROJECTION_ENVIRONMENT', 'value', if(variables('includeContainerWebApp'), parameters('environmentName'), '')), createObject('name', 'CADDY_PROJECTION_TENANT_ID', 'value', if(variables('includeContainerWebApp'), toLower(subscription().tenantId), '')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, ''))))), createObject('linuxFxVersion', 'PowerShell|7.6')))]",
         "functionAppConfig": "[if(variables('isFlexConsumption'), createObject('deployment', createObject('storage', createObject('type', 'blobContainer', 'value', format('{0}deploymentpackage', reference(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').primaryEndpoints.blob), 'authentication', createObject('type', 'SystemAssignedIdentity'))), 'scaleAndConcurrency', createObject('maximumInstanceCount', 40, 'instanceMemoryMB', 2048), 'runtime', createObject('name', 'powershell', 'version', '7.6')), null())]"
       },
       "dependsOn": [
@@ -339,6 +398,22 @@
       "dependsOn": [
         "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]",
         "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
+      ]
+    },
+    {
+      "condition": "[variables('includeContainerWebApp')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('projectionStorageName'), 'default', 'viewer-projection')]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('projectionStorageName'), 'default', 'viewer-projection'), resourceId('Microsoft.Web/sites', variables('functionAppName')), 'ReportProjectionWriter')]",
+      "properties": {
+        "roleDefinitionId": "[variables('storageBlobDataContributorRoleId')]",
+        "principalId": "[reference(resourceId('Microsoft.Web/sites', variables('functionAppName')), '2024-04-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', variables('functionAppName'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('projectionStorageName'), 'default', 'viewer-projection')]"
       ]
     },
     {
@@ -670,6 +745,14 @@
     "webAppDefaultHostName": {
       "type": "string",
       "value": "[if(variables('includeWebApp'), reference(resourceId('Microsoft.Resources/deployments', 'maester-report-webapp'), '2025-04-01').outputs.webAppDefaultHostName.value, '')]"
+    },
+    "CADDY_PROJECTION_ACCOUNT": {
+      "type": "string",
+      "value": "[if(variables('includeContainerWebApp'), variables('projectionStorageName'), '')]"
+    },
+    "SWA_PUBLISHER_SELECTED": {
+      "type": "bool",
+      "value": "[and(variables('validViewerSelection'), equals(toLower(parameters('includeStaticWebAppOption')), 'true'))]"
     }
   }
 }
