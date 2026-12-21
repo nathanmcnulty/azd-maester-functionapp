@@ -44,6 +44,7 @@ printf '%s
 ' "$1 $2 $3" >> "$SWA_TEST_CALLS"
 case "$1 $2 $3" in
   'rest --method get')
+    if test "${SWA_TEST_PREPROVISION:-}" = 'true'; then exit 77; fi
     if test "$(grep -c '^rest --method get$' "$SWA_TEST_CALLS")" = 2 && test -n "$SWA_TEST_FRESH_SUBSCRIPTION"; then
       printf '%s
 ' "$SWA_TEST_FRESH_SUBSCRIPTION"
@@ -63,6 +64,13 @@ esac
     @'
 #!/bin/sh
 set -eu
+test "$*" = 'version'
+printf '%s\n' 'azd version' >> "$SWA_TEST_CALLS"
+printf '%s\n' 'azd version 1.23.5'
+'@ | Set-Content -LiteralPath (Join-Path $bin 'azd')
+    @'
+#!/bin/sh
+set -eu
 test "$SWA_CLI_DEPLOYMENT_TOKEN" = 'synthetic-deployment-token'
 test "$#" = 16
 test "$*" = 'deploy --env production --app-location ./app --output-location . --api-location ./api --api-language node --api-version 22 --swa-config-location ./app --no-use-keychain'
@@ -75,7 +83,7 @@ test "$(stat -c '%a' ./api/GetRoles/index.cjs)" = 644
 printf '%s\n' 'swa submission' >> "$SWA_TEST_CALLS"
 printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
 '@ | Set-Content -LiteralPath (Join-Path $bin 'swa')
-    & chmod 700 (Join-Path $bin 'az') (Join-Path $bin 'swa')
+    & chmod 700 (Join-Path $bin 'az') (Join-Path $bin 'azd') (Join-Path $bin 'swa')
 
     function Invoke-TestSwaPublisher {
       param([switch]$Enabled, [switch]$Simulate, [switch]$LegacyViewer, [string]$TargetId = $siteId,
@@ -154,6 +162,46 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
     @($result.Calls.Where({ $_ -ceq 'swa submission' })).Count | Should -Be 1
     [IO.File]::GetUnixFileMode((Join-Path $bundle 'api/host.json')) |
       Should -Be ([IO.UnixFileMode]'UserRead,UserWrite')
+  }
+
+  It 'keeps <Selection> guarded at the real Function preprovision entry point' -ForEach @(
+    @{ Selection = 'SWA selected alone'; Swa = 'true'; Legacy = 'false'; ErrorText = 'separate trusted publisher'; ReachesArm = $false }
+    @{ Selection = 'both SWA and App Service selected'; Swa = 'true'; Legacy = 'true'; ErrorText = 'Select only one Maester report viewer'; ReachesArm = $false }
+    @{ Selection = 'both SWA and Container selected'; Swa = 'true'; Container = 'true'; ErrorText = 'Select only one Maester report viewer'; ReachesArm = $false }
+    @{ Selection = 'an empty SWA value'; Swa = ''; Legacy = 'true'; ErrorText = 'INCLUDE_STATIC_WEB_APP must be true or false'; ReachesArm = $false }
+    @{ Selection = 'a malformed SWA value'; Swa = 'yes'; Legacy = 'true'; ErrorText = 'INCLUDE_STATIC_WEB_APP must be true or false'; ReachesArm = $false }
+    @{ Selection = 'App Service selected and SWA disabled'; Swa = 'false'; Legacy = 'true'; ErrorText = 'Unable to read current ARM metadata'; ReachesArm = $true }
+    @{ Selection = 'App Service selected and SWA unset'; Swa = $null; Legacy = 'true'; ErrorText = 'Unable to read current ARM metadata'; ReachesArm = $true }
+  ) {
+    $isolated = @{
+      PATH = "$($bin.FullName):$env:PATH"
+      SWA_TEST_CALLS = $calls
+      SWA_TEST_PREPROVISION = 'true'
+      INCLUDE_STATIC_WEB_APP = $Swa
+      INCLUDE_WEB_APP = $Legacy
+      INCLUDE_CONTAINER_WEB_APP = $Container
+    }
+    $original = @{}
+    try {
+      foreach ($key in $isolated.Keys) {
+        $original[$key] = [Environment]::GetEnvironmentVariable($key)
+        Set-Item -LiteralPath "Env:$key" -Value $isolated[$key]
+      }
+      $preprovision = Join-Path $root 'scripts/Run-AzdPreProvision.ps1'
+      $result = & $pwsh -NoProfile -NonInteractive -File $preprovision -SubscriptionId '33333333-3333-4333-8333-333333333333' -TenantId $tenant 2>&1
+      $LASTEXITCODE | Should -Not -Be 0
+      ($result -join "`n") | Should -Match $ErrorText
+      $trace = @(Get-Content -LiteralPath $calls -ErrorAction Ignore)
+      if ($ReachesArm) {
+        ($trace -join ', ') | Should -Be 'azd version, rest --method get'
+      }
+      else {
+        $trace.Count | Should -Be 0
+      }
+    }
+    finally {
+      foreach ($key in $isolated.Keys) { Set-Item -LiteralPath "Env:$key" -Value $original[$key] }
+    }
   }
   It 'rejects <Shape> for <Field> before requesting the site credential or invoking SWA' -ForEach @(
     foreach ($field in 'subscriptionId','tenantId','state','siteId','skuName','identityClientId','clientId','ficClientId') {
