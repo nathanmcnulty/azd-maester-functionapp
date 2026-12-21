@@ -33,6 +33,7 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
   }
   '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
   '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
+  '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1')
   @'
 param($LockPath, $DestinationRoot, $PackageNames)
 Write-TargetGuardEvent 'package' $PackageNames
