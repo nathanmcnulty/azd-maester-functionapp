@@ -24,6 +24,7 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
   '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $fixture 'src/host.json')
   '@{}' | Set-Content (Join-Path $fixture 'src/requirements.psd1')
   '# Offline packaging fixture' | Set-Content (Join-Path $fixture 'src/profile.ps1')
+  Copy-Item -LiteralPath (Join-Path $repoRoot 'src/Maester.AssessmentHealth.psm1') -Destination (Join-Path $fixture 'src')
   foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
     $triggerDir = Join-Path (Join-Path $fixture 'src') $trigger
     New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null
@@ -31,6 +32,7 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
     '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
   }
   '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+  '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
   @'
 param($LockPath, $DestinationRoot, $PackageNames)
 Write-TargetGuardEvent 'package' $PackageNames
