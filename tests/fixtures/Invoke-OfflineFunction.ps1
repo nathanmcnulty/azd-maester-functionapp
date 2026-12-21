@@ -24,6 +24,7 @@ $priorLatest = [Text.Encoding]::UTF8.GetBytes('previous complete report')
 $script:latest = $priorLatest
 $blockedTransport = [Collections.Generic.List[string]]::new()
 $assessmentAttempts = [Collections.Generic.List[string]]::new()
+$fixtureOutputFolders = [Collections.Generic.List[string]]::new()
 $staleEvidence = switch ($Scenario) {
   'CandidateStaleEngine' { @{ Name = 'pester-engine.xml'; Content = '<test-run total="0" passed="0" failed="0" skipped="0" inconclusive="0" />' } }
   'CandidateStaleJson' { @{ Name = 'assessment.json'; Content = '{"previousRun":true}' } }
@@ -165,7 +166,7 @@ function Invoke-FixtureAssessment {
     [switch]$NonInteractive, [switch]$PassThru, $PesterConfiguration)
 
   $assessmentAttempts.Add($Scenario)
-  $script:fixtureOutputFolder = $OutputFolder
+  $fixtureOutputFolders.Add($OutputFolder)
   $expectedModules = @{
     'Az.Accounts' = '5.5.3'; 'Microsoft.Graph.Authentication' = '2.41.0'; Maester = $version
     Pester = '6.2.0'; 'DnsClient-PS' = '1.2.1'
@@ -553,7 +554,8 @@ if ($recommendationScenario) {
   if (-not [Linq.Enumerable]::SequenceEqual[string]($expectedQueries, $global:FixtureRecommendationPages)) {
     throw 'Unexpected recommendation page requests.'
   }
-  $junit = [IO.File]::ReadAllText((Join-Path $script:fixtureOutputFolder 'pester-junit.xml'))
+  if ($fixtureOutputFolders.Count -ne 1) { throw 'Expected exactly one assessment output directory.' }
+  $junit = [IO.File]::ReadAllText((Join-Path $fixtureOutputFolders[0] 'pester-junit.xml'))
   $expectedDiagnostic = switch ($Scenario) {
     'LegacyRecommendationFirstDenied' { 'Synthetic first page unauthorized.' }
     'LegacyRecommendationLateDenied' { 'Synthetic second page forbidden.' }
@@ -565,7 +567,7 @@ if ($recommendationScenario) {
   if ($expectedDiagnostic -and -not $junit.Contains($expectedDiagnostic, [StringComparison]::Ordinal)) {
     throw 'Pester did not retain the expected recommendation diagnostic.'
   }
-  if (Test-Path -LiteralPath (Join-Path $script:fixtureOutputFolder 'maester-tests')) {
+  if (Test-Path -LiteralPath (Join-Path $fixtureOutputFolders[0] 'maester-tests')) {
     throw 'The invocation did not remove its private test suite.'
   }
 }
