@@ -83,6 +83,7 @@ Describe 'Unconfirmed Function deployment' {
     '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $src 'host.json')
     '@{}' | Set-Content (Join-Path $src 'requirements.psd1')
     '# Test-only packaging fixture' | Set-Content (Join-Path $src 'profile.ps1')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../src/Maester.AssessmentHealth.psm1') -Destination $src
     foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
       $triggerDir = Join-Path $src $trigger
       New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null

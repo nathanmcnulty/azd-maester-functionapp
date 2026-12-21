@@ -178,6 +178,8 @@ if ($Timer.IsPastDue) {
 
 try {
 
+Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'Maester.AssessmentHealth.psm1') -ErrorAction Stop
+
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
 $includeExchange = ConvertTo-BoolOrDefault -Value $env:INCLUDE_EXCHANGE -Default $false
 $includeTeams = ConvertTo-BoolOrDefault -Value $env:INCLUDE_TEAMS -Default $false
@@ -197,6 +199,7 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
+Import-LockedModule -Name 'Pester' -Version '6.2.0'
 $candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
 $isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
 if ($isMaester300Candidate) {
@@ -206,7 +209,6 @@ if ($isMaester300Candidate) {
 else {
   Import-LockedModule -Name 'Maester' -Version '2.2.0'
 }
-Import-LockedModule -Name 'Pester' -Version '6.2.0'
 Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
 if ($includeExchange) {
   Import-LockedModule -Name 'PackageManagement' -Version '1.4.8.1'
@@ -374,9 +376,7 @@ if ($includeAzure) {
 # Run Maester tests
 # ──────────────────────────────────────────────
 
-$tempBase = [System.IO.Path]::GetTempPath()
-$tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
-New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
+$tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
 Write-Step "Temp output folder: $tempRoot"
 
 if ($isMaester300Candidate) {
@@ -420,11 +420,13 @@ Write-Step "Using Maester test path: $testsPath"
 $testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
 Write-Step "Found $testFileCount test file(s)"
 
+$junitPath = Join-Path $tempRoot 'pester-junit.xml'
 $pesterConfig = [PesterConfiguration]@{
   Run = @{
     # Drift is not enabled by this host; exclude it before input discovery.
     ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
   }
+  TestResult = @{ Enabled = $true; OutputFormat = 'JUnitXml'; OutputPath = $junitPath; OutputEncoding = 'UTF8' }
   TestRegistry = @{
     Enabled = $false
   }
@@ -434,6 +436,10 @@ $maesterInvokeParameters = @{
   Path                = $testsPath
   OutputFolder        = $tempRoot
   NonInteractive      = $true
+  PassThru            = $true
+  OutputFolderFileName = 'assessment'
+  DisableTelemetry    = $true
+  SkipVersionCheck    = $true
   PesterConfiguration = $pesterConfig
 }
 
@@ -451,11 +457,12 @@ try {
   [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
   $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
   try {
-    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
-    Invoke-Maester @maesterInvokeParameters
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [System.Management.Automation.Language.NullString]::Value, 'Process')
+    $invocationOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
   }
   finally {
-    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+    $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [System.Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoreDriftRoot, 'Process')
   }
 }
 catch {
@@ -464,20 +471,14 @@ catch {
 finally {
   if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
 }
+if (@($invocationOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] }).Count -gt 0) {
+  throw 'assessment.invocationErrors'
+}
 Write-Step 'Invoke-Maester execution completed'
 
-# ──────────────────────────────────────────────
-# Locate generated report
-# ──────────────────────────────────────────────
-
-$generatedHtml = Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($generatedHtml -and $generatedHtml.Length -gt 0) {
-  $outputHtmlPath = $generatedHtml.FullName
-  Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
-}
-else {
-  throw 'Invoke-Maester did not generate a nonempty HTML report.'
-}
+$outputHtmlPath = Join-Path $tempRoot 'assessment.html'
+$assessment = Get-MaesterAssessmentEvidence -Output $invocationOutput -JunitPath $junitPath -TestsPath $testsPath -ReportPath $outputHtmlPath
+Write-Step ("Assessment counts: {0}" -f ($assessment.Counts | ConvertTo-Json -Compress))
 
 }
 
@@ -501,7 +502,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
     Write-Step "Uploaded archived report (gzip): $datedArchiveBlob"
   }
   catch {
-    Write-Warning "Archive upload failed: $($_.Exception.Message)"
+    throw "Archive upload failed: $($_.Exception.Message)"
   }
 
   try {
