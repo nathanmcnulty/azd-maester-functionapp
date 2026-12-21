@@ -51,65 +51,110 @@ if ($bundle.Manifest.previous.generation -gt 0) {
   if ($previous.Manifest.projection.generation -ne $bundle.Manifest.previous.generation) { throw 'The retained SWA rollback generation did not match.' }
 }
 
-$projectRoot = Split-Path $PSScriptRoot -Parent
-Import-Module (Join-Path $projectRoot 'scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
-$null = Get-AzCliSubscriptionContext -SubscriptionId $subscription -TenantId $TenantId.ToString('D')
+function Assert-SwaSubscriptionScope {
+  $url = "https://management.azure.com/subscriptions/${subscription}?api-version=2022-12-01"
+  $json = & az rest --method get --url $url --subscription $subscription --output json --only-show-errors
+  if ($LASTEXITCODE -ne 0) { throw 'Could not read the selected SWA subscription.' }
+  $scope = $json | ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop
+  if ($scope -isnot [System.Collections.IDictionary] -or
+      $scope.id -isnot [string] -or $scope.id -ine "/subscriptions/$subscription" -or
+      $scope.subscriptionId -isnot [string] -or $scope.subscriptionId -ine $subscription -or
+      $scope.tenantId -isnot [string] -or $scope.tenantId -ine $TenantId.ToString('D') -or
+      $scope.state -isnot [string] -or $scope.state -cne 'Enabled') {
+    throw 'The selected SWA subscription did not match the exact enabled tenant and subscription.'
+  }
+}
+
+Assert-SwaSubscriptionScope
 $siteJson = & az staticwebapp show --name $name --resource-group $group --subscription $subscription --output json --only-show-errors
 if ($LASTEXITCODE -ne 0) { throw 'Could not read the selected SWA site.' }
-$site = $siteJson | ConvertFrom-Json -AsHashtable
-if ($site.id -ine $SiteResourceId -or $site.sku.name -cne 'Standard') { throw 'The selected site was not the approved Standard SWA.' }
-$identities = @($site.identity.userAssignedIdentities.Values | Where-Object clientId -CEQ $target.federatedIdentityClientId)
+$site = $siteJson | ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop
+if ($site -isnot [System.Collections.IDictionary] -or $site.id -isnot [string] -or $site.id -ine $SiteResourceId -or
+    $site.sku -isnot [System.Collections.IDictionary] -or $site.sku.name -isnot [string] -or $site.sku.name -cne 'Standard') {
+  throw 'The selected site was not the approved Standard SWA.'
+}
+if ($site.identity -isnot [System.Collections.IDictionary] -or
+    $site.identity.userAssignedIdentities -isnot [System.Collections.IDictionary]) {
+  throw 'The selected SWA identity inventory was invalid.'
+}
+$identities = @($site.identity.userAssignedIdentities.Values | Where-Object {
+  $_ -is [System.Collections.IDictionary] -and $_.clientId -is [string] -and $_.clientId -ceq $target.federatedIdentityClientId
+})
 if ($identities.Count -ne 1) { throw 'The selected SWA did not have the approved reader identity.' }
 
 $settingsJson = & az staticwebapp appsettings list --name $name --resource-group $group --subscription $subscription `
   --query 'properties.{clientId:AZURE_CLIENT_ID,ficClientId:OVERRIDE_USE_MI_FIC_ASSERTION_CLIENTID}' --output json --only-show-errors
 if ($LASTEXITCODE -ne 0) { throw 'Could not verify the selected SWA identity settings.' }
-$settings = $settingsJson | ConvertFrom-Json -AsHashtable
-if ($settings.clientId -cne $target.applicationClientId -or $settings.ficClientId -cne $target.federatedIdentityClientId) {
+$settings = $settingsJson | ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop
+if ($settings -isnot [System.Collections.IDictionary] -or
+    $settings.clientId -isnot [string] -or $settings.clientId -cne $target.applicationClientId -or
+    $settings.ficClientId -isnot [string] -or $settings.ficClientId -cne $target.federatedIdentityClientId) {
   throw 'The selected SWA identity settings did not match the approved bundle.'
 }
 
 $swa = Get-Command swa -CommandType Application -ErrorAction Stop | Select-Object -First 1
 if (-not $PSCmdlet.ShouldProcess($SiteResourceId, 'Submit the approved production report and fixed authorization bundle')) { return }
 $null = Read-VerifiedSwaBundle -Path $bundle.Path -Digest $ManifestSha256
-$null = Get-AzCliSubscriptionContext -SubscriptionId $subscription -TenantId $TenantId.ToString('D')
-$token = & az staticwebapp secrets list --name $name --resource-group $group --subscription $subscription `
-  --query 'properties.apiKey' --output tsv --only-show-errors
-if ($LASTEXITCODE -ne 0 -or $token -isnot [string] -or $token -cnotmatch '\A[^\s]{16,2048}\z') {
-  throw 'Could not retrieve the approved site deployment credential.'
-}
-
-$start = [Diagnostics.ProcessStartInfo]::new($swa.Source)
-$start.WorkingDirectory = $bundle.Path
-$start.UseShellExecute = $false
-$start.RedirectStandardOutput = $true
-$start.RedirectStandardError = $true
-foreach ($key in @($start.Environment.Keys)) {
-  if ($key.StartsWith('SWA_CLI_', [StringComparison]::OrdinalIgnoreCase)) { [void]$start.Environment.Remove($key) }
-}
-$start.Environment['SWA_CLI_DEPLOYMENT_TOKEN'] = $token
-foreach ($argument in 'deploy', '--env', 'production', '--app-location', './app', '--output-location', '.',
-    '--api-location', './api', '--swa-config-location', './app', '--no-use-keychain', '--yes') {
-  $start.ArgumentList.Add($argument)
-}
-
-$process = [Diagnostics.Process]::new()
-$process.StartInfo = $start
+Assert-SwaSubscriptionScope
+$submission = [IO.Directory]::CreateTempSubdirectory('maester-swa-submission-')
 try {
-  if (-not $process.Start()) { throw 'SWA publication did not start.' }
-  $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
-  $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-  if (-not $process.WaitForExit(300000)) {
-    if (-not $process.HasExited) { $process.Kill($true) }
-    throw 'SWA publication timed out. Reconcile the production site before another submission.'
+  $privateMode = [IO.UnixFileMode]'UserRead,UserWrite,UserExecute'
+  if ([IO.File]::GetUnixFileMode($submission.FullName) -ne $privateMode) {
+    throw 'The SWA submission directory is not private.'
   }
-  [Threading.Tasks.Task]::WhenAll($stdout, $stderr).GetAwaiter().GetResult()
-  if ($process.ExitCode -ne 0) { throw 'SWA publication failed. Reconcile the production site before another submission.' }
+  $paths = 'app', 'api', 'artifact.json' | ForEach-Object { Join-Path $bundle.Path $_ }
+  Copy-Item -LiteralPath $paths -Destination $submission.FullName -Recurse -ErrorAction Stop
+  $null = Read-VerifiedSwaBundle -Path $submission.FullName -Digest $ManifestSha256
+
+  # The submission root stays private locally. Managed Functions needs
+  # portable archive entries when the provider extracts the fixed app and API.
+  $fileMode = [IO.UnixFileMode]'UserRead,UserWrite,GroupRead,OtherRead'
+  $directoryMode = $privateMode -bor [IO.UnixFileMode]'GroupRead,GroupExecute,OtherRead,OtherExecute'
+  foreach ($entry in Get-ChildItem -LiteralPath $submission.FullName -Recurse -Force) {
+    if ($entry.Name -ceq 'artifact.json') { continue }
+    $mode = if ($entry.PSIsContainer) { $directoryMode } else { $fileMode }
+    [IO.File]::SetUnixFileMode($entry.FullName, $mode)
+  }
+
+  $token = & az staticwebapp secrets list --name $name --resource-group $group --subscription $subscription `
+    --query 'properties.apiKey' --output tsv --only-show-errors
+  if ($LASTEXITCODE -ne 0 -or $token -isnot [string] -or $token -cnotmatch '\A[^\s]{16,2048}\z') {
+    throw 'Could not retrieve the approved site deployment credential.'
+  }
+
+  $start = [Diagnostics.ProcessStartInfo]::new($swa.Source)
+  $start.WorkingDirectory = $submission.FullName
+  $start.UseShellExecute = $false
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  foreach ($key in @($start.Environment.Keys)) {
+    if ($key.StartsWith('SWA_CLI_', [StringComparison]::OrdinalIgnoreCase)) { [void]$start.Environment.Remove($key) }
+  }
+  $start.Environment['SWA_CLI_DEPLOYMENT_TOKEN'] = $token
+  foreach ($argument in 'deploy', '--env', 'production', '--app-location', './app', '--output-location', '.',
+      '--api-location', './api', '--api-language', 'node', '--api-version', '22', '--swa-config-location', './app', '--no-use-keychain') {
+    $start.ArgumentList.Add($argument)
+  }
+
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $start
+  try {
+    if (-not $process.Start()) { throw 'SWA publication did not start.' }
+    $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+    $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+    if (-not $process.WaitForExit(300000)) {
+      if (-not $process.HasExited) { $process.Kill($true) }
+      throw 'SWA publication timed out. Reconcile the production site before another submission.'
+    }
+    [void][Threading.Tasks.Task]::WhenAll($stdout, $stderr).GetAwaiter().GetResult()
+    if ($process.ExitCode -ne 0) { throw 'SWA publication failed. Reconcile the production site before another submission.' }
+  }
+  finally {
+    $token = $null
+    [void]$start.Environment.Remove('SWA_CLI_DEPLOYMENT_TOKEN')
+    $process.Dispose()
+  }
 }
-finally {
-  $token = $null
-  [void]$start.Environment.Remove('SWA_CLI_DEPLOYMENT_TOKEN')
-  $process.Dispose()
-}
+finally { [IO.Directory]::Delete($submission.FullName, $true) }
 
 [pscustomobject]@{ State = 'Submitted'; SiteResourceId = $SiteResourceId; ManifestSha256 = $ManifestSha256 }

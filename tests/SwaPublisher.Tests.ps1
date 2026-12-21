@@ -34,19 +34,29 @@ fs.writeFileSync(approval, jsonBytes({schemaVersion:'1.0', target:{tenantId, sit
     $prepared = & $node (Join-Path $viewer 'prepare-swa-report.cjs') prepare $projection $approval $digest $bundle
     if ($LASTEXITCODE -ne 0) { throw 'SWA fixture preparation failed.' }
     $manifest = ($prepared | ConvertFrom-Json).manifestSha256
+    $subscriptionReply = '{"id":"/subscriptions/33333333-3333-4333-8333-333333333333","subscriptionId":"33333333-3333-4333-8333-333333333333","tenantId":"11111111-1111-4111-8111-111111111111","displayName":"Fixture","state":"Enabled"}'
+    $siteReply = '{"id":"/subscriptions/33333333-3333-4333-8333-333333333333/resourceGroups/fixture/providers/Microsoft.Web/staticSites/fixture","sku":{"name":"Standard"},"identity":{"userAssignedIdentities":{"fixture":{"clientId":"55555555-5555-4555-8555-555555555555"}}}}'
+    $settingsReply = '{"clientId":"44444444-4444-4444-8444-444444444444","ficClientId":"55555555-5555-4555-8555-555555555555"}'
     @'
 #!/bin/sh
 set -eu
-printf '%s\n' "$1 $2 $3" >> "$SWA_TEST_CALLS"
+printf '%s
+' "$1 $2 $3" >> "$SWA_TEST_CALLS"
 case "$1 $2 $3" in
   'rest --method get')
-    printf '%s\n' '{"id":"/subscriptions/33333333-3333-4333-8333-333333333333","subscriptionId":"33333333-3333-4333-8333-333333333333","tenantId":"11111111-1111-4111-8111-111111111111","displayName":"Fixture","state":"Enabled"}';;
-  'staticwebapp show --name')
-    printf '%s\n' '{"id":"/subscriptions/33333333-3333-4333-8333-333333333333/resourceGroups/fixture/providers/Microsoft.Web/staticSites/fixture","sku":{"name":"Standard"},"identity":{"userAssignedIdentities":{"fixture":{"clientId":"55555555-5555-4555-8555-555555555555"}}}}';;
-  'staticwebapp appsettings list')
-    printf '%s\n' '{"clientId":"44444444-4444-4444-8444-444444444444","ficClientId":"55555555-5555-4555-8555-555555555555"}';;
-  'staticwebapp secrets list')
-    printf '%s\n' 'synthetic-deployment-token';;
+    if test "$(grep -c '^rest --method get$' "$SWA_TEST_CALLS")" = 2 && test -n "$SWA_TEST_FRESH_SUBSCRIPTION"; then
+      printf '%s
+' "$SWA_TEST_FRESH_SUBSCRIPTION"
+    else
+      printf '%s
+' "$SWA_TEST_SUBSCRIPTION"
+    fi;;
+  'staticwebapp show --name') printf '%s
+' "$SWA_TEST_SITE";;
+  'staticwebapp appsettings list') printf '%s
+' "$SWA_TEST_SETTINGS";;
+  'staticwebapp secrets list') printf '%s
+' 'synthetic-deployment-token';;
   *) exit 3;;
 esac
 '@ | Set-Content -LiteralPath (Join-Path $bin 'az')
@@ -54,22 +64,39 @@ esac
 #!/bin/sh
 set -eu
 test "$SWA_CLI_DEPLOYMENT_TOKEN" = 'synthetic-deployment-token'
-test "$#" = 13
-test "$*" = 'deploy --env production --app-location ./app --output-location . --api-location ./api --swa-config-location ./app --no-use-keychain --yes'
+test "$#" = 16
+test "$*" = 'deploy --env production --app-location ./app --output-location . --api-location ./api --api-language node --api-version 22 --swa-config-location ./app --no-use-keychain'
 test -f ./app/staticwebapp.config.json
 test -f ./api/GetRoles/index.cjs
+test "$(stat -c '%a' .)" = 700
+test "$(stat -c '%a' ./api/GetRoles)" = 755
+test "$(stat -c '%a' ./api/host.json)" = 644
+test "$(stat -c '%a' ./api/GetRoles/index.cjs)" = 644
 printf '%s\n' 'swa submission' >> "$SWA_TEST_CALLS"
 printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
 '@ | Set-Content -LiteralPath (Join-Path $bin 'swa')
     & chmod 700 (Join-Path $bin 'az') (Join-Path $bin 'swa')
 
     function Invoke-TestSwaPublisher {
-      param([switch]$Enabled, [switch]$Simulate, [switch]$LegacyViewer, [string]$TargetId = $siteId)
+      param([switch]$Enabled, [switch]$Simulate, [switch]$LegacyViewer, [string]$TargetId = $siteId,
+        [string]$ScopeResponse = $subscriptionReply, [string]$SiteResponse = $siteReply,
+        [string]$SettingsResponse = $settingsReply, [string]$FreshScopeResponse = '')
       $previousPath = $env:PATH
       $previousLog = $env:SWA_TEST_CALLS
       $previousWebApp = $env:INCLUDE_WEB_APP
       $previousContainerWebApp = $env:INCLUDE_CONTAINER_WEB_APP
+      $responses = @{
+        SWA_TEST_SUBSCRIPTION = $ScopeResponse
+        SWA_TEST_SITE = $SiteResponse
+        SWA_TEST_SETTINGS = $SettingsResponse
+        SWA_TEST_FRESH_SUBSCRIPTION = $FreshScopeResponse
+      }
+      $previousResponses = @{}
       try {
+        foreach ($key in $responses.Keys) {
+          $previousResponses[$key] = [Environment]::GetEnvironmentVariable($key)
+          [Environment]::SetEnvironmentVariable($key, $responses[$key])
+        }
         $env:PATH = "$($bin.FullName):$previousPath"
         $env:SWA_TEST_CALLS = $calls
         $env:INCLUDE_WEB_APP = if ($LegacyViewer) { 'true' } else { 'false' }
@@ -82,6 +109,9 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
         @{ ExitCode = $LASTEXITCODE; Output = ($result -join "`n"); Calls = @(Get-Content -LiteralPath $calls -ErrorAction Ignore) }
       }
       finally {
+        foreach ($key in $previousResponses.Keys) {
+          [Environment]::SetEnvironmentVariable($key, $previousResponses[$key])
+        }
         $env:PATH = $previousPath
         $env:SWA_TEST_CALLS = $previousLog
         $env:INCLUDE_WEB_APP = $previousWebApp
@@ -120,6 +150,52 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
     $result.ExitCode | Should -Be 0 -Because $result.Output
     $result.Output | Should -Match 'Submitted'
     $result.Output | Should -Not -Match 'synthetic-deployment-token'
+    $result.Output | Should -Not -Match 'VoidTaskResult'
     @($result.Calls.Where({ $_ -ceq 'swa submission' })).Count | Should -Be 1
+    [IO.File]::GetUnixFileMode((Join-Path $bundle 'api/host.json')) |
+      Should -Be ([IO.UnixFileMode]'UserRead,UserWrite')
   }
+  It 'rejects <Shape> for <Field> before requesting the site credential or invoking SWA' -ForEach @(
+    foreach ($field in 'subscriptionId','tenantId','state','siteId','skuName','identityClientId','clientId','ficClientId') {
+      foreach ($shape in 'empty array','matching singleton','mixed array','null','boolean') {
+        @{ Field = $field; Shape = $shape }
+      }
+    }
+  ) {
+    $sub = $subscriptionReply | ConvertFrom-Json -AsHashtable
+    $site = $siteReply | ConvertFrom-Json -AsHashtable
+    $settings = $settingsReply | ConvertFrom-Json -AsHashtable
+    $container, $key = switch ($Field) {
+      'siteId' { $site; 'id' }
+      'skuName' { $site.sku; 'name' }
+      'identityClientId' { $site.identity.userAssignedIdentities.fixture; 'clientId' }
+      { $_ -in @('clientId','ficClientId') } { $settings; $Field }
+      default { $sub; $Field }
+    }
+    $original = $container[$key]
+    switch ($Shape) {
+      'empty array' { $container[$key] = @() }
+      'matching singleton' { $container[$key] = @($original) }
+      'mixed array' { $container[$key] = @($original, 'foreign') }
+      'null' { $container[$key] = $null }
+      'boolean' { $container[$key] = $true }
+    }
+    $result = Invoke-TestSwaPublisher -Enabled -ScopeResponse ($sub | ConvertTo-Json -Compress) `
+      -SiteResponse ($site | ConvertTo-Json -Depth 8 -Compress) -SettingsResponse ($settings | ConvertTo-Json -Compress)
+    $result.ExitCode | Should -Not -Be 0
+    $result.Calls | Should -Not -Contain 'staticwebapp secrets list'
+    $result.Calls | Should -Not -Contain 'swa submission'
+    (& $node (Join-Path $viewer 'prepare-swa-report.cjs') verify $bundle $manifest | ConvertFrom-Json).manifestSha256 | Should -BeExactly $manifest
+  }
+
+  It 'revalidates the type and state of the subscription before fetching the credential' {
+    $sub = $subscriptionReply | ConvertFrom-Json -AsHashtable
+    $sub.state = @('Enabled','Disabled')
+    $result = Invoke-TestSwaPublisher -Enabled -FreshScopeResponse ($sub | ConvertTo-Json -Compress)
+    $result.ExitCode | Should -Not -Be 0
+    @($result.Calls | Where-Object { $_ -ceq 'rest --method get' }).Count | Should -Be 2
+    $result.Calls | Should -Not -Contain 'staticwebapp secrets list'
+    $result.Calls | Should -Not -Contain 'swa submission'
+  }
+
 }
