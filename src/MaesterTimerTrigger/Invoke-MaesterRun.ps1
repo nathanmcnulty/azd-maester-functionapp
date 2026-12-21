@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 # Shared Maester assessment for the scheduled and validation triggers.
 # Timer-triggered Azure Function that runs Maester assessments.
 # Reads configuration from Function App application settings (environment variables).
@@ -177,12 +177,13 @@ $validationInvocationId = $null
 if ($ValidationId) {
   $requestGuid = [guid]::Empty
   $invocationGuid = [guid]::Empty
-  # The PowerShell worker adds FunctionName and InvocationId at the top level.
+  # The PowerShell worker adds these fields from its invocation request and
+  # loaded function, including for an admin-triggered execution.
   if (-not [guid]::TryParse($ValidationId, [ref]$requestGuid) -or $requestGuid -eq [guid]::Empty -or
-      $TriggerMetadata -isnot [hashtable] -or
-      $TriggerMetadata['FunctionName'] -isnot [string] -or $TriggerMetadata['FunctionName'] -cne 'MaesterValidationTrigger' -or
-      $TriggerMetadata['InvocationId'] -isnot [string] -or
-      -not [guid]::TryParseExact($TriggerMetadata['InvocationId'], 'D', [ref]$invocationGuid) -or $invocationGuid -eq [guid]::Empty) {
+      $TriggerMetadata -isnot [Collections.IDictionary] -or
+      $TriggerMetadata.FunctionName -isnot [string] -or $TriggerMetadata.FunctionName -cne 'MaesterValidationTrigger' -or
+      $TriggerMetadata.InvocationId -isnot [string] -or
+      -not [guid]::TryParse($TriggerMetadata.InvocationId, [ref]$invocationGuid) -or $invocationGuid -eq [guid]::Empty) {
     throw 'Validation invocation metadata is missing or invalid.'
   }
   $ValidationId = $requestGuid.ToString('D')
@@ -203,7 +204,10 @@ if ($isMaester300Candidate -and $approvedCustomManifestSha256) {
 $isCustomValidation = [bool]($approvedCustomManifestSha256 -and $ValidationId)
 $ownsValidationClaim = $false
 $successReceiptAttempted = $false
+$privateTestsPath = $null
 try {
+
+Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'Maester.AssessmentHealth.psm1') -ErrorAction Stop
 
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
 $includeExchange = ConvertTo-BoolOrDefault -Value $env:INCLUDE_EXCHANGE -Default $false
@@ -238,13 +242,13 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 Write-Step 'Importing core modules'
 Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
+Import-LockedModule -Name 'Pester' -Version '6.2.0'
 if ($isMaester300Candidate) {
   Import-LockedModule -Name 'Maester' -Version '3.0.0'
 }
 else {
   $maesterModule = Import-LockedModule -Name 'Maester' -Version '2.2.0' -PassThru
 }
-Import-LockedModule -Name 'Pester' -Version '6.2.0'
 Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
 if ($includeExchange) {
   Import-LockedModule -Name 'PackageManagement' -Version '1.4.8.1'
@@ -423,13 +427,7 @@ if ($includeAzure) {
 # Run Maester tests
 # ──────────────────────────────────────────────
 
-if ($customPackage) {
-  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-function-output-').FullName
-} else {
-  $tempBase = [IO.Path]::GetTempPath()
-  $tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
-  New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
-}
+$tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
 Write-Step "Temp output folder: $tempRoot"
 
 if ($isMaester300Candidate) {
@@ -437,104 +435,121 @@ if ($isMaester300Candidate) {
   $outputHtmlPath = Invoke-Maester300Assessment -OutputDirectory $tempRoot
 }
 else {
-  $moduleRoot = $maesterModule.ModuleBase
-  Write-Step "Maester module version: $($maesterModule.Version) at $moduleRoot"
+if (-not $maesterModule) {
+  throw 'Maester module version 2.2.0 was not found after import.'
+}
+Write-Step "Maester module version: $($maesterModule.Version) at $($maesterModule.ModuleBase)"
 
-  $testsCandidates = @(
-    (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
-    (Join-Path -Path $moduleRoot -ChildPath 'tests')
-  )
+$moduleRoot = $maesterModule.ModuleBase
+$testsCandidates = @(
+  (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
+  (Join-Path -Path $moduleRoot -ChildPath 'tests')
+)
 
-  $testsPath = $null
-  foreach ($candidate in $testsCandidates) {
-    if (-not (Test-Path -Path $candidate -PathType Container)) {
-      continue
-    }
-
-    $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($testFile) {
-      $testsPath = $candidate
-      break
-    }
+$testsPath = $null
+foreach ($candidate in $testsCandidates) {
+  if (-not (Test-Path -Path $candidate -PathType Container)) {
+    continue
   }
 
-  if (-not $testsPath) {
-    throw "Could not locate Maester test files under module path '$moduleRoot'."
+  $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($testFile) {
+    $testsPath = $candidate
+    break
   }
+}
 
-  Write-Step "Using Maester test path: $testsPath"
+if (-not $testsPath) {
+  throw "Could not locate Maester test files under module path '$moduleRoot'."
+}
 
-  $testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
-  Write-Step "Found $testFileCount test file(s)"
+if (-not $customPackage) {
+  # Keep the locked module and its tests read-only for concurrent invocations.
+  . (Join-Path $PSScriptRoot 'Repair-Maester22RecommendationDiscovery.ps1')
+  . (Join-Path $PSScriptRoot 'Repair-Maester22WhatIfDiscovery.ps1')
+  $privateTestsPath = Join-Path $tempRoot 'maester-tests'
+  Copy-Item -LiteralPath $testsPath -Destination $privateTestsPath -Recurse -ErrorAction Stop
+  Repair-Maester22RecommendationDiscovery -TestsPath $privateTestsPath
+  Repair-Maester22WhatIfDiscovery -TestsPath $privateTestsPath
+  $testsPath = $privateTestsPath
+}
 
-  $pesterConfig = [PesterConfiguration]@{
-    Run = @{
-      # Drift is not enabled by this host; exclude it before input discovery.
-      ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
-    }
-    TestRegistry = @{
-      Enabled = $false
-    }
+Write-Step "Using Maester test path: $testsPath"
+
+$testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
+Write-Step "Found $testFileCount test file(s)"
+
+$junitPath = Join-Path $tempRoot 'pester-junit.xml'
+$pesterConfig = [PesterConfiguration]@{
+  Run = @{
+    # Drift is not enabled by this host; exclude it before input discovery.
+    ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
   }
-
-  $maesterInvokeParameters = @{
-    Path                = $testsPath
-    OutputFolder        = $tempRoot
-    NonInteractive      = $true
-    PesterConfiguration = $pesterConfig
+  TestResult = @{ Enabled = $true; OutputFormat = 'JUnitXml'; OutputPath = $junitPath; OutputEncoding = 'UTF8' }
+  TestRegistry = @{
+    Enabled = $false
   }
+}
 
-  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
-    $maesterInvokeParameters['MailRecipient'] = $MailRecipient
-    $maesterInvokeParameters['MailUserId'] = $MailRecipient
-    Write-Output "Email notifications enabled for recipient: $MailRecipient"
-  }
+$maesterInvokeParameters = @{
+  Path                = $testsPath
+  OutputFolder        = $tempRoot
+  NonInteractive      = $true
+  PassThru            = $true
+  OutputFolderFileName = 'assessment'
+  DisableTelemetry    = $true
+  SkipVersionCheck    = $true
+  PesterConfiguration = $pesterConfig
+}
 
-  Write-Step "Running Invoke-Maester from test path '$testsPath'"
-  # The upstream suite reads a process-wide value shared by all worker runspaces.
-  $assessmentLock = [AppDomain]::CurrentDomain
-  $assessmentLockHeld = $false
+if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+  $maesterInvokeParameters['MailRecipient'] = $MailRecipient
+  $maesterInvokeParameters['MailUserId'] = $MailRecipient
+  Write-Output "Email notifications enabled for recipient: $MailRecipient"
+}
+
+Write-Step "Running Invoke-Maester from test path '$testsPath'"
+# The upstream suite reads a process-wide value shared by all worker runspaces.
+$assessmentLock = [AppDomain]::CurrentDomain
+$assessmentLockHeld = $false
+try {
+  [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+  $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
   try {
-    [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
-    $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
-    try {
-      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $null, 'Process')
-      if ($customPackage) {
-        $customAssessment = Invoke-MaesterFunctionCustomAssessment $customPackage $testsPath $maesterInvokeParameters `
-          -UseLockedTestCompatibility
-        Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
-      } else {
-        Invoke-Maester @maesterInvokeParameters
-      }
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [System.Management.Automation.Language.NullString]::Value, 'Process')
+    if ($customPackage) {
+      $customAssessment = Invoke-MaesterFunctionCustomAssessment $customPackage $testsPath $maesterInvokeParameters `
+        -UseLockedTestCompatibility
+      Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
     }
-    finally {
-      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $previousDriftRoot, 'Process')
+    else {
+      $invocationOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
     }
-  }
-  catch {
-    throw "Invoke-Maester failed: $($_.Exception.Message)"
   }
   finally {
-    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+    $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [System.Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoreDriftRoot, 'Process')
   }
-  Write-Step 'Invoke-Maester execution completed'
+}
+catch {
+  throw "Invoke-Maester failed: $($_.Exception.Message)"
+}
+finally {
+  if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+}
+if (@($invocationOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] }).Count -gt 0) {
+  throw 'assessment.invocationErrors'
+}
+Write-Step 'Invoke-Maester execution completed'
 
-  # ──────────────────────────────────────────────
-  # Locate generated report
-  # ──────────────────────────────────────────────
-
-  $generatedHtml = if ($customAssessment) {
-    Get-Item -LiteralPath $customAssessment.ReportPath -ErrorAction Stop
-  } else {
-    Get-ChildItem -Path $tempRoot -Recurse -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-  }
-  if ($generatedHtml -and $generatedHtml.Length -gt 0) {
-    $outputHtmlPath = $generatedHtml.FullName
-    Write-Step "Using generated HTML report: $outputHtmlPath (size: $([math]::Round($generatedHtml.Length/1KB, 1)) KB)"
-  }
-  else {
-    throw 'Invoke-Maester did not generate a nonempty HTML report.'
-  }
+if ($customAssessment) {
+  $outputHtmlPath = $customAssessment.ReportPath
+}
+else {
+  $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
+  $assessment = Get-MaesterAssessmentEvidence -Output $invocationOutput -JunitPath $junitPath -TestsPath $testsPath -ReportPath $outputHtmlPath
+  Write-Step ("Assessment counts: {0}" -f ($assessment.Counts | ConvertTo-Json -Compress))
+}
 
 }
 
@@ -573,7 +588,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
     Write-Step "Uploaded archived report (gzip): $datedArchiveBlob"
   }
   catch {
-    Write-Warning "Archive upload failed: $($_.Exception.Message)"
+    throw "Archive upload failed: $($_.Exception.Message)"
   }
 
   try {
@@ -615,5 +630,8 @@ catch {
 finally {
   if ($approvedCustomManifestSha256 -and $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  elseif ($privateTestsPath) {
+    Remove-Item -LiteralPath $privateTestsPath -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
