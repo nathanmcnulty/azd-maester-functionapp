@@ -23,6 +23,12 @@ param(
   [ValidateSet('FC1', 'B1')]
   [string]$Plan = 'FC1',
 
+  [string]$ApprovedDriftApprovalPath,
+  [string]$ApprovedDriftApprovalSha256,
+  [string]$ApprovedDriftInputRoot,
+  [string]$ApprovedDriftOutputPath,
+  [string]$ApprovedDriftModulePackageDirectory,
+
   [Parameter(Mandatory = $false)]
   [ValidateRange(1, 3600)]
   [int]$DeploymentTimeoutSeconds = 600,
@@ -35,18 +41,166 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
-if ([string]::IsNullOrWhiteSpace($TenantId)) { $TenantId = $env:AZURE_TENANT_ID }
-if ([string]::IsNullOrWhiteSpace($TenantId)) {
-  throw 'TenantId is required. Pass -TenantId or set AZURE_TENANT_ID to the expected tenant.'
+$driftParameters = @('ApprovedDriftApprovalPath','ApprovedDriftApprovalSha256','ApprovedDriftInputRoot','ApprovedDriftOutputPath','ApprovedDriftModulePackageDirectory')
+$buildApprovedDrift = @($driftParameters.Where({ $PSBoundParameters.ContainsKey($_) })).Count -gt 0
+if ($buildApprovedDrift -and ($EnableCustomTests -or $PSBoundParameters.ContainsKey('CustomPackageRoot') -or
+    $PSBoundParameters.ContainsKey('CustomManifestSha256'))) {
+  throw 'Approved drift and custom test package arguments cannot be combined.'
 }
-# Fail before package preparation or module downloads, independently of the caller.
-$target = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
-$SubscriptionId = $target.id
-$TenantId = $target.tenantId
+if ($buildApprovedDrift) {
+  foreach ($parameter in $driftParameters) {
+    if (-not $PSBoundParameters.ContainsKey($parameter) -or [string]::IsNullOrWhiteSpace($PSBoundParameters[$parameter])) {
+      throw 'An approved drift build requires all approval, input and offline output arguments.'
+    }
+  }
+  $ApprovedDriftModulePackageDirectory = (Resolve-Path -LiteralPath $ApprovedDriftModulePackageDirectory).Path
+  if (-not [IO.Directory]::Exists($ApprovedDriftModulePackageDirectory)) {
+    throw 'Approved drift build requires a local directory of locked module archives.'
+  }
+  $ApprovedDriftOutputPath = [IO.Path]::GetFullPath($ApprovedDriftOutputPath)
+  if ([IO.Path]::GetExtension($ApprovedDriftOutputPath) -ine '.zip' -or
+      -not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($ApprovedDriftOutputPath)) -or
+      (Test-Path -LiteralPath $ApprovedDriftOutputPath)) {
+    throw 'Approved drift output must be a new ZIP in an existing directory.'
+  }
+}
+else {
+  Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
+  if (-not $PSBoundParameters.ContainsKey('TenantId')) { $TenantId = $env:AZURE_TENANT_ID }
+  if ([string]::IsNullOrWhiteSpace($TenantId)) {
+    throw 'TenantId is required. Pass -TenantId or set AZURE_TENANT_ID to the expected tenant.'
+  }
+  # Fail before package preparation or module downloads, independently of the caller.
+  $target = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+  $SubscriptionId = $target.id
+  $TenantId = $target.tenantId
 
-$temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
-$temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
+  $temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
+  $temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
+}
+
+if ($buildApprovedDrift) {
+  $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+  $srcPath = Join-Path -Path $projectRoot -ChildPath 'src'
+  if (-not (Test-Path -Path $srcPath -PathType Container)) {
+    throw "Function app source directory was not found: $srcPath"
+  }
+
+  $requiredFiles = @('host.json', 'requirements.psd1', 'profile.ps1')
+  foreach ($file in $requiredFiles) {
+    $filePath = Join-Path -Path $srcPath -ChildPath $file
+    if (-not (Test-Path -Path $filePath)) {
+      throw "Required function app file is missing: $filePath"
+    }
+  }
+
+  $triggerPath = Join-Path -Path $srcPath -ChildPath 'MaesterTimerTrigger'
+  if (-not (Test-Path -Path $triggerPath -PathType Container)) {
+    throw "Timer trigger function directory was not found: $triggerPath"
+  }
+
+  # Keep approved input copies beneath an owner-protected, exclusive directory.
+  $privateBuild = $null
+  Import-Module (Join-Path $srcPath 'MaesterDrift/Maester.DriftRun.psm1') -Force
+  $privateBuild = New-MaesterDriftRunRoot
+  $stagingPath = Join-Path $privateBuild.StagingParent 'package'
+  $zipPath = Join-Path ([IO.Path]::GetDirectoryName($ApprovedDriftOutputPath)) ('.maester-zip-' + [guid]::NewGuid().ToString('N'))
+  $ownsZip = $false
+  try {
+    Copy-Item -Path $srcPath -Destination $stagingPath -Recurse -Force
+
+    # An explicit, independently approved input is the only package opt-in.
+    if (Test-Path -LiteralPath (Join-Path $stagingPath '_maester-custom')) {
+      throw 'The Function source tree must not contain an approved custom test package.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $stagingPath 'ApprovedDrift')) {
+      throw 'The Function source tree must not contain an approved drift package.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Maester300Assessment.ps1')) {
+      throw 'Approved drift packages require Maester 2.2.0.'
+    }
+    $lockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
+    $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
+    $maester = @($lock.packages | Where-Object name -CEQ 'Maester')
+    if ($maester.Count -ne 1 -or $maester[0].version -cne '2.2.0') {
+      throw 'Approved drift packages require Maester 2.2.0.'
+    }
+    Import-Module (Join-Path $stagingPath 'MaesterDrift/Maester.FunctionDrift.psm1') -Force
+    Add-FunctionDriftPackage -PackageRoot $stagingPath -FunctionAppName $FunctionAppName `
+      -ApprovalPath $ApprovedDriftApprovalPath -ExpectedApprovalSha256 $ApprovedDriftApprovalSha256 -InputRoot $ApprovedDriftInputRoot
+
+    $hostJsonPath = Join-Path -Path $stagingPath -ChildPath 'host.json'
+
+    # Bundle exact, SHA-256 verified modules for every hosting plan. Managed
+    # dependencies and Save-Module can otherwise drift between deployments.
+    $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
+    $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }
+    $hostJson | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $hostJsonPath -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $stagingPath 'requirements.psd1') -Value '@{}' -Encoding utf8
+
+    $moduleNames = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Maester', 'Pester', 'DnsClient-PS')
+    if ($IncludeExchange) { $moduleNames += @('ExchangeOnlineManagement', 'PackageManagement', 'PowerShellGet') }
+    if ($IncludeTeams) { $moduleNames += 'MicrosoftTeams' }
+    $modulesPath = Join-Path $stagingPath 'Modules'
+    New-Item -ItemType Directory -Path $modulesPath -Force | Out-Null
+    $installerParameters = @{
+      LockPath = $lockPath
+      DestinationRoot = $modulesPath
+      PackageNames = $moduleNames
+    }
+    $installerParameters['PackageDirectory'] = $ApprovedDriftModulePackageDirectory
+    & (Join-Path $PSScriptRoot 'Install-LockedModules.ps1') @installerParameters
+    if (-not $?) { throw 'Locked module installer did not complete.' }
+
+    Write-Host "Creating deployment package from staging directory"
+
+    if (Test-Path -LiteralPath $zipPath) {
+      throw "Refusing to overwrite an existing deployment package: $zipPath"
+    }
+
+    if ($IsWindows) {
+      $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+      $acl = [Security.AccessControl.FileSecurity]::new()
+      $acl.SetOwner($sid)
+      $acl.SetAccessRuleProtection($true, $false)
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+      $stream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($zipPath), 'CreateNew', 'FullControl', 'None', 4096, 'None', $acl)
+    }
+    else {
+      $options = [IO.FileStreamOptions]::new()
+      $options.Mode = [IO.FileMode]::CreateNew
+      $options.Access = [IO.FileAccess]::ReadWrite
+      $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+      $stream = [IO.File]::Open($zipPath, $options)
+    }
+    $ownsZip = $true
+    try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $stream -Plan $Plan }
+    finally { $stream.Dispose() }
+
+    $zipSizeKB = [math]::Round((Get-Item -LiteralPath $zipPath -Force).Length / 1024, 1)
+    Write-Host "Deployment package created: $zipPath ($zipSizeKB KB)"
+
+    # This ZIP contains explicitly approved private input data. A native submission
+    # requires its own reviewed artifact, target and runtime approval.
+    [IO.File]::Move($zipPath, $ApprovedDriftOutputPath, $false)
+    $ownsZip = $false
+    [pscustomobject]@{
+      Path = $ApprovedDriftOutputPath
+      Sha256 = (Get-FileHash -LiteralPath $ApprovedDriftOutputPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return
+  }
+  finally {
+    if ($privateBuild) {
+      if ($ownsZip -and (Test-Path -LiteralPath $zipPath)) {
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction Stop
+      }
+      Remove-DriftOwnedDirectory -Path $privateBuild.Root -Parent $privateBuild.Parent `
+        -LeafPattern ('^' + [regex]::Escape($privateBuild.Leaf) + '\z')
+    }
+  }
+}
+
 $package = $null
 if ($EnableCustomTests -or $PSBoundParameters.ContainsKey('CustomPackageRoot') -or $PSBoundParameters.ContainsKey('CustomManifestSha256')) {
   $packageOptions = @{

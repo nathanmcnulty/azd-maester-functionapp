@@ -10,6 +10,7 @@ Describe 'Function deployment ZIP portability' -Skip:$IsWindows {
     $null = New-Item -ItemType Directory -Path $scripts
     Copy-Item -LiteralPath (Join-Path $repo 'src') -Destination $src -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'scripts/New-MaesterFunctionPackage.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path $repo 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path $repo 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
     # The ZIP mode regression needs no module downloads.
     'param($LockPath, $DestinationRoot, $PackageNames)' |

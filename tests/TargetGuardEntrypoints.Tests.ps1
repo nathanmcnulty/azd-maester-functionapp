@@ -5,7 +5,7 @@ BeforeAll {
   $scripts = Join-Path $fixture 'scripts'
   $bin = Join-Path $fixture 'bin'
   $null = New-Item -ItemType Directory -Path $scripts, $bin, (Join-Path $fixture 'src/MaesterTimerTrigger')
-  foreach ($name in @('Deploy-FunctionCode.ps1', 'New-FunctionPackage.ps1', 'New-MaesterFunctionPackage.ps1', 'Set-FunctionFlexArchivePermissions.ps1', 'Setup-PostDeploy.ps1', 'Run-AzdPreUp.ps1', 'Invoke-FunctionValidation.ps1', 'Resolve-DeploymentTargets.ps1', 'FunctionValidation.Core.psm1')) {
+  foreach ($name in @('Deploy-FunctionCode.ps1', 'New-FunctionPackage.ps1', 'New-MaesterFunctionPackage.ps1', 'Write-FunctionPackageZip.ps1', 'Set-FunctionFlexArchivePermissions.ps1', 'Setup-PostDeploy.ps1', 'Run-AzdPreUp.ps1', 'Invoke-FunctionValidation.ps1', 'Resolve-DeploymentTargets.ps1', 'FunctionValidation.Core.psm1')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/$name") -Destination $scripts
   }
   Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/vendor') -Destination $scripts -Recurse

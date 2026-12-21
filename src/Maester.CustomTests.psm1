@@ -466,6 +466,15 @@ if ($MdiAllHealthIssues.Count -eq 0) {
   Write-Host "custom.testCompatibility defenderMdi=$original/$effective"
 }
 
+function Copy-MaesterFunctionBuiltInTests {
+  param([string]$SourcePath, [string]$DestinationPath, [switch]$UseLockedTestCompatibility)
+  if (Test-Path -LiteralPath $DestinationPath) { throw 'custom.compositeDestinationExists' }
+  $inventory = Get-CustomCompositeInventory $SourcePath
+  Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Recurse -Force
+  Assert-MaesterCustomComposite $DestinationPath $inventory
+  if ($UseLockedTestCompatibility) { Repair-FunctionCustomBuiltInTests $DestinationPath $inventory }
+}
+
 function Assert-MaesterCustomTarget {
   param($Package, [string]$GraphTenantId, [string]$AzureTenantId, [string]$AzureSubscriptionId)
   if ($GraphTenantId -ine $Package.Manifest.TenantId -or $AzureTenantId -ine $GraphTenantId -or
@@ -631,10 +640,7 @@ function Invoke-MaesterFunctionCustomAssessment {
   $workspace = [IO.Directory]::CreateTempSubdirectory('maester-function-custom-').FullName
   try {
     $testsPath = Join-Path $workspace 'tests'
-    $builtInInventory = Get-CustomCompositeInventory $BuiltInTestsPath
-    Copy-Item -LiteralPath $BuiltInTestsPath -Destination $testsPath -Recurse -Force
-    Assert-MaesterCustomComposite $testsPath $builtInInventory
-    if ($UseLockedTestCompatibility) { Repair-FunctionCustomBuiltInTests $testsPath $builtInInventory }
+    Copy-MaesterFunctionBuiltInTests $BuiltInTestsPath $testsPath -UseLockedTestCompatibility:$UseLockedTestCompatibility
     $inventory = Add-MaesterCustomTests $Package $testsPath
     $junit = Join-Path $workspace 'pester.xml'
     $parameters = $InvokeParameters.Clone()
@@ -667,4 +673,4 @@ function Invoke-MaesterFunctionCustomAssessment {
   } finally { [IO.Directory]::Delete($workspace, $true) }
 }
 
-Export-ModuleMember -Function New-MaesterCustomPackage, Read-MaesterCustomPackage, Add-MaesterCustomTests, Assert-MaesterCustomComposite, Assert-MaesterCustomTarget, Get-MaesterCustomEvidence, Invoke-MaesterFunctionCustomAssessment
+Export-ModuleMember -Function New-MaesterCustomPackage, Read-MaesterCustomPackage, Add-MaesterCustomTests, Assert-MaesterCustomComposite, Assert-MaesterCustomTarget, Get-MaesterCustomEvidence, Invoke-MaesterFunctionCustomAssessment, Copy-MaesterFunctionBuiltInTests

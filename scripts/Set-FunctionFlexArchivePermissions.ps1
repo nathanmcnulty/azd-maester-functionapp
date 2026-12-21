@@ -1,11 +1,20 @@
 #Requires -Version 7.6
 
 function Set-FunctionFlexArchivePermissions {
-  param([Parameter(Mandatory)][string]$Path)
+  [CmdletBinding(DefaultParameterSetName = 'Path')]
+  param(
+    [Parameter(Mandatory, ParameterSetName = 'Path')][string]$Path,
+    [Parameter(Mandatory, ParameterSetName = 'Stream')][IO.Stream]$Stream
+  )
 
   # Flex mounts the ZIP under another identity. Make the archive entries readable
   # while preserving source and staging permissions.
-  $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Update)
+  $archive = if ($PSCmdlet.ParameterSetName -eq 'Stream') {
+    [IO.Compression.ZipArchive]::new($Stream, [IO.Compression.ZipArchiveMode]::Update, $true)
+  }
+  else {
+    [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Update)
+  }
   try {
     foreach ($entry in $archive.Entries) {
       $mode = $entry.ExternalAttributes -shr 16

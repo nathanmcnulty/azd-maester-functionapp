@@ -163,7 +163,7 @@ function Invoke-FixtureLegacyGroupCheck { return $true }
 function Invoke-FixtureAssessment {
   param($Path, $Config, $OutputFolder, $OutputFolderFileName, [switch]$SkipPack,
     [switch]$SkipGraphConnect, [switch]$SkipVersionCheck, [switch]$DisableTelemetry,
-    [switch]$NonInteractive, [switch]$PassThru, $PesterConfiguration)
+    [switch]$NonInteractive, [switch]$PassThru, $PesterConfiguration, [string[]]$ExcludeTestId)
 
   $assessmentAttempts.Add($Scenario)
   $fixtureOutputFolders.Add($OutputFolder)
@@ -248,7 +248,9 @@ Describe 'Offline controls' {
 
   if (-not ($SkipPack -and $SkipGraphConnect -and $SkipVersionCheck -and $DisableTelemetry -and $NonInteractive -and $PassThru) -or
       $Config -isnot [hashtable] -or $Config.Count -ne 0 -or @(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0 -or
-      $OutputFolderFileName -cne 'assessment') {
+      $OutputFolderFileName -cne 'assessment' -or $ExcludeTestId.Count -ne 1 -or
+      $ExcludeTestId[0] -cne 'MT.1060' -or
+      $null -ne [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')) {
     throw 'Candidate did not select the isolated native baseline.'
   }
 
@@ -524,6 +526,8 @@ else {
   }
 }
 
+$ambientDriftFixture = Join-Path $Workspace 'unapproved-drift-path'
+[Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $ambientDriftFixture, 'Process')
 try {
   & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
     FunctionName = 'MaesterValidationTrigger'
@@ -543,6 +547,9 @@ catch {
   if (-not $expectedFailure -or -not $_.Exception.Message.Contains($expectedFailure, [StringComparison]::Ordinal)) { throw }
 }
 
+if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cne $ambientDriftFixture) {
+  throw 'The assessment did not restore the inherited process drift value.'
+}
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
 if ($version -eq '2.2.0' -and (Get-FileHash -LiteralPath $recommendationSource).Hash -cne $originalRecommendationHash) {
   throw 'The installed Maester test was modified.'

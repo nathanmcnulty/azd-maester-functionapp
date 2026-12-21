@@ -99,6 +99,7 @@ function Invoke-Maester300Assessment {
     Config               = @{}
     OutputFolder         = $OutputDirectory
     OutputFolderFileName = 'assessment'
+    ExcludeTestId        = @('MT.1060')
     SkipPack             = $true
     SkipGraphConnect     = $true
     SkipVersionCheck     = $true
@@ -108,7 +109,24 @@ function Invoke-Maester300Assessment {
     PesterConfiguration  = @{ TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = $enginePath; OutputEncoding = 'UTF8' } }
   }
 
-  $output = @(Invoke-Maester @parameters 2>&1)
+  # Ambient drift state is shared by all worker runspaces.
+  $assessmentLock = [AppDomain]::CurrentDomain
+  $assessmentLockHeld = $false
+  try {
+    [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+    $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+    try {
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [Management.Automation.Language.NullString]::Value, 'Process')
+      $output = @(Invoke-Maester @parameters 2>&1)
+    }
+    finally {
+      $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoreDriftRoot, 'Process')
+    }
+  }
+  finally {
+    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+  }
   if ($output.Count -ne 1 -or $output[0] -is [Management.Automation.ErrorRecord]) {
     throw 'Maester 3.0 returned unexpected output or a PowerShell error.'
   }

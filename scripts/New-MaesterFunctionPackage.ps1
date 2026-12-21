@@ -59,6 +59,11 @@ try {
     Copy-Item -LiteralPath $_.FullName -Destination $stagingPath -Recurse -Force
   }
 
+  if ((Test-Path -LiteralPath (Join-Path $stagingPath 'ApprovedDrift')) -or
+      (Test-Path -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Maester300Assessment.ps1'))) {
+    throw 'The Function source tree must not contain pre-staged approved drift or Maester 3.0 content.'
+  }
+
   $hostJsonPath = Join-Path $stagingPath 'host.json'
   $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
   $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }
@@ -98,12 +103,8 @@ try {
     $zipOptions.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
   }
   $zipStream = [IO.File]::Open($zipPath, $zipOptions)
-  try { [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipStream) }
+  try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $zipStream -Plan $Plan }
   finally { $zipStream.Dispose() }
-  if ($Plan -eq 'FC1' -and ($IsLinux -or $IsMacOS)) {
-    . (Join-Path $PSScriptRoot 'Set-FunctionFlexArchivePermissions.ps1')
-    Set-FunctionFlexArchivePermissions -Path $zipPath
-  }
   Remove-Item -LiteralPath $stagingPath -Recurse -Force
   [pscustomobject]@{
     Path = $zipPath

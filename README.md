@@ -155,6 +155,7 @@ The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked
 - Runner script: `src/MaesterTimerTrigger/Invoke-MaesterRun.ps1`
 - Custom tests are off by default. See [Custom test packages](docs/custom-test-packages.md) for offline package approval, build and validation.
 - On-demand validation invokes `src/MaesterValidationTrigger` with a new request ID and waits for its private `validation/<request ID>.json` completion receipt. A timeout, failed invocation, or missing receipt fails validation; a scheduled run or a fresh `latest.html` cannot satisfy it.
+- [Approved drift validation](docs/approved-drift-validation.md) uses an independently approved offline ZIP and a dedicated validation request.
 - Outputs:
   - `archive/maester-report-<timestamp>.html.gz`
   - `latest/latest.html`

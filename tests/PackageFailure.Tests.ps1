@@ -46,6 +46,16 @@ function az {
       @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 0
   }
 
+  It 'rejects a partial approved drift build before downloading or deploying' {
+    function Invoke-WebRequest { throw 'Unexpected module download.' }
+    function az { throw 'Unexpected Azure CLI call.' }
+    {
+      & $deployPath -SubscriptionId '11111111-1111-4111-8111-111111111111' `
+        -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' -ApprovedDriftOutputPath (Join-Path $TestDrive 'approved.zip')
+    } | Should -Throw '*requires all approval, input and offline output arguments*'
+    Test-Path -LiteralPath (Join-Path $TestDrive 'approved.zip') | Should -BeFalse
+  }
+
   It 'rejects a hash-valid package without the locked module manifest' {
     $packageDir = Join-Path $TestDrive 'empty-package'
     $destination = Join-Path $TestDrive 'empty-modules'
@@ -78,6 +88,9 @@ Describe 'Unconfirmed Function deployment' {
     $bin = Join-Path $fixture 'bin'
     $null = New-Item -ItemType Directory -Path $scripts, (Join-Path $src 'MaesterTimerTrigger'), $bin
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-MaesterFunctionPackage.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
