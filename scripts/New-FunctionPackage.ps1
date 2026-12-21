@@ -12,25 +12,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Set-FunctionFlexArchivePermissions {
-  param([Parameter(Mandatory)][string]$Path)
-
-  # Flex mounts the ZIP under another identity. Make the archive entries readable
-  # while preserving source and staging permissions.
-  $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Update)
-  try {
-    foreach ($entry in $archive.Entries) {
-      $mode = $entry.ExternalAttributes -shr 16
-      $permissions = [IO.UnixFileMode]'GroupRead,OtherRead'
-      if ($entry.FullName.EndsWith('/') -or ($mode -band [int][IO.UnixFileMode]::UserExecute)) {
-        $permissions = $permissions -bor [IO.UnixFileMode]'GroupExecute,OtherExecute'
-      }
-      $entry.ExternalAttributes = $entry.ExternalAttributes -bor ([int]$permissions -shl 16)
-    }
-  } finally {
-    $archive.Dispose()
-  }
-}
+. (Join-Path $PSScriptRoot 'Set-FunctionFlexArchivePermissions.ps1')
 
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
@@ -51,7 +33,11 @@ if (Test-Path -LiteralPath $zipFullPath) { throw "ZIP destination already exists
 $stagingPath = Join-Path ([IO.Path]::GetTempPath()) "func-staging-$([guid]::NewGuid().ToString('N'))"
 $temporaryZip = "$zipFullPath.$([guid]::NewGuid().ToString('N')).tmp"
 try {
-  Copy-Item -LiteralPath $srcPath -Destination $stagingPath -Recurse -Force
+  $null = New-Item -ItemType Directory -Path $stagingPath
+  # This builder never carries an approved custom test package.
+  Get-ChildItem -LiteralPath $srcPath -Force | Where-Object Name -NE '_maester-custom' | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $stagingPath -Recurse -Force
+  }
   $hostJsonPath = Join-Path $stagingPath 'host.json'
   $hostJson = Get-Content -LiteralPath $hostJsonPath -Raw | ConvertFrom-Json
   $hostJson.managedDependency = [pscustomobject]@{ enabled = $false }
