@@ -28,8 +28,76 @@ The command checks the Standard site, attached reader identity and exact app
 settings before submission. It retrieves the site-specific token into the child
 deployment process environment and submits the fixed app and API files using SWA
 CLI. A submission receipt requires separate native access and content readback.
-Preserve the prior bundle until rollback and revocation are qualified. An
-uncertain submission requires site reconciliation before any retry.
+Preserve the prior bundle until rollback and revocation are qualified.
+
+### Durable submission and reconciliation
+
+Give every invocation for this site the same absolute path to its authoritative
+`-StateDirectory`.
+Provision it as a private directory with mode `0700` on a durable local Linux
+filesystem with process file locking and `sync -f` support. Use a separately
+reviewed authority file and digest. The authority file has `schemaVersion` (`"1.0"`),
+the exact `stateDirectory` and `target`, an opaque `observationReference`, and
+Boolean `empty` and `settled` (both `true`). Approve exactly one authority for
+each site after independently establishing that the site has no deployment or
+outstanding submission. Initialize it through the offline resolver with
+`-InitializeState -StateDirectory ... -AuthorityPath ... -AuthoritySha256 ...`
+before the first generation. Supply that same path and authority to every
+publisher and resolver invocation. A missing or malformed initialized journal
+requires recovery of the authoritative record. Keep `publication.lock` and
+`publication.json` together and preserve both across restarts.
+
+An exclusive lock covers admission, submission and state updates. The stored
+target binds the site, tenant, environment, reader application and federated
+identity. Before reading the site deployment credential, the publisher flushes an
+attempt with a fresh ID, exact manifest digest, generation and report run ID.
+The attempt remains pending after the command returns `Submitted` or exits
+unexpectedly. Reopening the directory blocks every new submission until explicit
+reconciliation. `-WhatIf` does target readback without acquiring the publication
+lock or creating state.
+
+The trusted operator must independently establish that the attempt reached a
+terminal outcome and that no delayed activation remains possible. Store the
+observation in private reviewed evidence and obtain its exact digest separately.
+The resolver reads the evidence and journal locally and performs no Azure calls.
+
+```powershell
+./viewer/Resolve-SwaPublication.ps1 -StateDirectory PRIVATE_STATE_DIRECTORY `
+  -AuthorityPath authority.json -AuthoritySha256 AUTHORITY_SHA256 `
+  -EvidencePath reconciliation.json -EvidenceSha256 REVIEWED_SHA256
+```
+
+The evidence has `schemaVersion` (`"1.0"`), exact `target`, `attemptId`,
+`manifestSha256`, integer `generation`, `retainedManifestSha256` (null for an
+ordinary submission), `outcome`, an opaque
+`observationReference`, Boolean `settled` (`true`), and `active`. For `applied`,
+`active` must contain the exact `generation`, `manifestSha256`, and a new unique
+`deploymentId`. The next submission must be the reviewed successor of this
+generation. For `notApplied`, supply the exact unchanged active record, or `null`
+when there was no deployment. This permits retrying only the exact attempted
+manifest with a fresh attempt ID. The resolver rejects `default` as deployment
+identity. Retain the reviewed evidence separately from the journal.
+
+All publishers and operators must share this one approved authority and serialize
+through it. A separately approved conflicting authority, copying the locked
+directory to another machine, and direct provider writes fall outside this control.
+The process-termination fixture qualifies a shared local filesystem. Other mounts,
+power-loss durability, authoritative deployment identity and content readback
+remain outside the offline qualification. A provider response with only `default`
+or an unresolved operation leaves reconciliation pending under Function #40.
+
+### Restore a retained report through a new generation
+
+Prepare a new successor bundle with the trusted preparer and a separately reviewed
+approval that names the current active bundle as its predecessor. Use the retained
+report projection with only its run ID and generation changed, serialized using
+the pinned contract's `jsonBytes`. Publish with `-PreviousBundlePath` pointing at
+the current bundle, `-RetainedBundlePath` pointing at its exact predecessor, and
+`-RetainedProjectionPath` pointing at that predecessor's retained projection.
+The publisher reconstructs and verifies both bundles against the pinned contract
+before Azure reads. The new attempt binds the retained manifest digest and requires
+the same explicit reconciliation as any other submission. The older deployment
+artifact is ineligible for direct resubmission through this journal.
 
 ## Review offline lifecycle evidence
 
@@ -59,7 +127,7 @@ inventory item has `id`, `principalId`, `principalType`, `resourceId`, and
 | --- | --- | --- |
 | `revoke-reader` | `assignmentId` and `reportReaderAppRoleId` from the inspected role and assignment inventory | The exact assignment is absent. The role definition, unrelated assignments, deployed report bundle, and ownership marker match the before-state. |
 | `reset-publisher-credential` | `publisherClientId` distinct from the reader app and its federated identity | The old deployment credential is rejected and the replacement is accepted by the selected provider. The deployment, reader roles, and ownership match the before-state. Keep both credential values out of the evidence. |
-| `restore-owned-bundle` | `retainedManifestSha256` and `ownershipReceiptSha256` | The exact previous bundle is active under a new deployment ID. The target, executable and authorization files, reader assignments, and ownership marker are preserved. |
+| `restore-owned-bundle` | `retainedManifestSha256` and `ownershipReceiptSha256` | The local lifecycle evidence reviewer can check a provider's direct restoration of the exact previous bundle under a new deployment ID with unchanged authority and ownership. The durable publisher uses the successor path above. |
 | `cleanup-owned-site` | `ownershipReceiptSha256` | A separate readback returns HTTP 404 for the exact created site in the approved tenant. The existing reader role and its complete assignment inventory remain intact. |
 
 An observation uses schema `1.0` and contains the returned `planSha256`, the exact

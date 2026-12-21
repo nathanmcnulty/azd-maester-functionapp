@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const lock = require('./swa-source.json');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -39,8 +40,44 @@ function loadSwaContract() {
   return require(path.join(vendor, 'prepare.cjs'));
 }
 
+function verifyRestoration(contract, [successorDir, successorDigest, currentDir, retainedDir, retainedProjectionPath]) {
+  const successor = contract.verifyBundle(successorDir, successorDigest);
+  const current = contract.verifyBundle(currentDir, successor.previous.artifactSha256);
+  const retainedDigest = current.previous.artifactSha256;
+  const retained = contract.verifyBundle(retainedDir, retainedDigest);
+  const fixedFiles = (manifest) => manifest.files.filter(({ path }) => path !== 'app/index.html');
+  if (!isDeepStrictEqual(current.target, successor.target) || !isDeepStrictEqual(current.target, retained.target) ||
+      !isDeepStrictEqual(fixedFiles(current), fixedFiles(retained)) ||
+      successor.previous.generation !== current.projection.generation ||
+      current.previous.generation !== retained.projection.generation ||
+      current.projection.generation !== retained.projection.generation + 1) {
+    throw new Error('Restoration must preserve the target and use the exact retained predecessor.');
+  }
+
+  function reconstruct(manifest, projection) {
+    const { target, sourceHashes, previous } = manifest;
+    return contract.prepareBundle(projection, {
+      schemaVersion: '1.0', target, sourceHashes, previous, projection: manifest.projection,
+      configSha256: sha256(contract.jsonBytes(contract.configFor(target.tenantId))),
+      policySha256: sha256(contract.jsonBytes({ tenantId: target.tenantId, appRole: 'Report.Reader', siteRole: 'report_reader' })),
+    }).manifestSha256;
+  }
+  const originalBytes = readBounded(retainedProjectionPath, 256 * 1024);
+  if (reconstruct(retained, originalBytes) !== retainedDigest) throw new Error('The retained projection did not match.');
+  const projection = JSON.parse(originalBytes);
+  projection.runId = successor.projection.runId;
+  projection.generation = successor.projection.generation;
+  if (reconstruct(successor, contract.jsonBytes(projection)) !== successorDigest) {
+    throw new Error('The restoration changed the reviewed retained report.');
+  }
+  return { state: 'verified-restoration-successor', retainedManifestSha256: retainedDigest };
+}
+
 function main(args) {
   const [mode, input, approvalOrDigest, approvalDigest, destination] = args;
+  if (mode === 'verify-restoration' && args.length === 6) {
+    return verifyRestoration(loadSwaContract(), args.slice(1));
+  }
   if (!((mode === 'prepare' && args.length === 5) || (mode === 'verify' && args.length === 3))) {
     throw new Error('Usage: prepare <projection> <approval> <approval-sha256> <new-directory> or verify <directory> <manifest-sha256>.');
   }
