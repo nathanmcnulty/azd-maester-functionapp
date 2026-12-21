@@ -180,6 +180,7 @@ if ($Timer.IsPastDue) {
   Write-Step 'Timer trigger is past due. Running immediately.'
 }
 
+$privateTestsPath = $null
 try {
 
 Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'Maester.AssessmentHealth.psm1') -ErrorAction Stop
@@ -419,6 +420,13 @@ if (-not $testsPath) {
   throw "Could not locate Maester test files under module path '$moduleRoot'."
 }
 
+# Keep the locked module and its tests read-only for concurrent invocations.
+. (Join-Path $PSScriptRoot 'Repair-Maester22RecommendationDiscovery.ps1')
+$privateTestsPath = Join-Path $tempRoot 'maester-tests'
+Copy-Item -LiteralPath $testsPath -Destination $privateTestsPath -Recurse -ErrorAction Stop
+Repair-Maester22RecommendationDiscovery -TestsPath $privateTestsPath
+$testsPath = $privateTestsPath
+
 Write-Step "Using Maester test path: $testsPath"
 
 $testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
@@ -544,4 +552,9 @@ catch {
   Write-Step "FATAL ERROR: $($runError.Exception.Message)"
   Write-Step "Error details: $($runError.ScriptStackTrace)"
   throw $runError
+}
+finally {
+  if ($privateTestsPath) {
+    Remove-Item -LiteralPath $privateTestsPath -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }

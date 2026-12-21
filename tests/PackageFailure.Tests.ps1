@@ -91,8 +91,14 @@ Describe 'Unconfirmed Function deployment' {
       '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
     }
     '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
     # This fixture starts after successful module verification, covered above.
-    'param($LockPath, $DestinationRoot, $PackageNames)' | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
+    @'
+param($LockPath, $DestinationRoot, $PackageNames)
+if (Get-Command Save-TestStagingBeforeZip -CommandType Function -ErrorAction SilentlyContinue) {
+  Save-TestStagingBeforeZip (Split-Path -Parent $DestinationRoot)
+}
+'@ | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
     $stubScriptPath = Join-Path $bin 'az-stub.ps1'
     $stubScript = @(
       'param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)',
@@ -167,6 +173,94 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
+  It 'builds a <Plan> ZIP with preserved staging data and platform mount permissions' -ForEach @(
+    @{ Plan = 'FC1'; ReadableMode = 0x1a4; ExecutableMode = 0x1ed }
+    @{ Plan = 'B1'; ReadableMode = 0x180; ExecutableMode = 0x1c0 }
+  ) {
+    $unixModes = $IsLinux -or $IsMacOS
+    $hostPath = Join-Path $src 'host.json'
+    $profilePath = Join-Path $src 'profile.ps1'
+    $empty = (New-Item -ItemType Directory -Path (Join-Path $src 'private-empty')).FullName
+    $zip = Join-Path $TestDrive "mount-$Plan.zip"
+    $stagingBeforeZip = @{}
+    $stagingAfterZip = @{}
+
+    function Save-TestStagingSnapshot {
+      param([string]$Directory, [hashtable]$Snapshot)
+      foreach ($name in 'host.json', 'profile.ps1') {
+        $stagedFile = Join-Path $Directory $name
+        $Snapshot[$name] = @{
+          Hash = (Get-FileHash -LiteralPath $stagedFile).Hash
+          Mode = if ($unixModes) { [IO.File]::GetUnixFileMode($stagedFile) }
+        }
+      }
+      if ($unixModes) {
+        $Snapshot['private-empty'] = [IO.File]::GetUnixFileMode((Join-Path $Directory 'private-empty'))
+      }
+    }
+
+    function Save-TestStagingBeforeZip {
+      param([string]$Directory)
+      Save-TestStagingSnapshot $Directory $stagingBeforeZip
+    }
+
+    function Remove-Item {
+      [CmdletBinding()]
+      param([string]$LiteralPath, [switch]$Recurse, [switch]$Force)
+      if ((Split-Path -Leaf $LiteralPath) -like 'func-staging-*' -and [IO.Directory]::Exists($LiteralPath)) {
+        Save-TestStagingSnapshot $LiteralPath $stagingAfterZip
+      }
+      Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
+    }
+
+    if ($unixModes) {
+      $originalHostMode = [IO.File]::GetUnixFileMode($hostPath)
+      $originalProfileMode = [IO.File]::GetUnixFileMode($profilePath)
+      $hostMode = [IO.UnixFileMode]'UserRead,UserWrite'
+      $profileMode = $hostMode -bor [IO.UnixFileMode]::UserExecute
+    }
+    try {
+      if ($unixModes) {
+        [IO.File]::SetUnixFileMode($hostPath, $hostMode)
+        [IO.File]::SetUnixFileMode($profilePath, $profileMode)
+        [IO.File]::SetUnixFileMode($empty, $profileMode)
+      }
+      & (Join-Path $scripts 'New-FunctionPackage.ps1') -ZipPath $zip -Plan $Plan
+      $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+      try {
+        foreach ($name in 'host.json', 'profile.ps1') {
+          $stagingAfterZip[$name].Hash | Should -BeExactly $stagingBeforeZip[$name].Hash
+          $stream = $archive.GetEntry($name).Open()
+          try {
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) |
+              Should -BeExactly $stagingBeforeZip[$name].Hash
+          }
+          finally { $stream.Dispose() }
+        }
+        if ($unixModes) {
+          (($archive.GetEntry('host.json').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be $ReadableMode
+          (($archive.GetEntry('profile.ps1').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be $ExecutableMode
+          (($archive.GetEntry('private-empty/').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be 0x1ed
+        }
+      }
+      finally { $archive.Dispose() }
+      if ($unixModes) {
+        $stagingAfterZip['host.json'].Mode | Should -Be $stagingBeforeZip['host.json'].Mode
+        $stagingAfterZip['profile.ps1'].Mode | Should -Be $stagingBeforeZip['profile.ps1'].Mode
+        $stagingAfterZip['private-empty'] | Should -Be $stagingBeforeZip['private-empty']
+        [IO.File]::GetUnixFileMode($hostPath) | Should -Be $hostMode
+        [IO.File]::GetUnixFileMode($profilePath) | Should -Be $profileMode
+      }
+    }
+    finally {
+      if ($unixModes) {
+        [IO.File]::SetUnixFileMode($hostPath, $originalHostMode)
+        [IO.File]::SetUnixFileMode($profilePath, $originalProfileMode)
+      }
+      Remove-Item -LiteralPath $empty
+    }
+  }
+
   It 'preserves the exact submitted ZIP and does not resubmit after <case>' -ForEach @(
     @{case='an active server timeout'; message='ERROR: Timeout reached by the command, however, the deployment operation is still on-going.'},
     @{case='an unspecified CLI failure'; message='ERROR: Unable to retrieve deployment status.'}
