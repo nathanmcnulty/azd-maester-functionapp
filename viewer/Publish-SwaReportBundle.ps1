@@ -11,6 +11,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not $IncludeStaticWebApp) { throw 'SWA publication requires explicit -IncludeStaticWebApp.' }
+foreach ($name in 'INCLUDE_WEB_APP', 'INCLUDE_CONTAINER_WEB_APP') {
+  $value = [Environment]::GetEnvironmentVariable($name)
+  if ($value -and $value -ine 'false') { throw 'SWA publication requires the other viewer destinations to be disabled.' }
+}
+
 if (-not $IsLinux) { throw 'Run the SWA publication command on the isolated Linux publisher.' }
 
 function Read-VerifiedSwaBundle {

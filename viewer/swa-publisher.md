@@ -30,3 +30,52 @@ deployment process environment and submits the fixed app and API files using SWA
 CLI. A submission receipt requires separate native access and content readback.
 Preserve the prior bundle until rollback and revocation are qualified. An
 uncertain submission requires site reconciliation before any retry.
+
+## Review offline lifecycle evidence
+
+Use the separate publisher's private workspace. Review the intent and obtain its
+SHA-256 through the trusted approval channel before using the verifier.
+
+```sh
+node viewer/review-swa-lifecycle.cjs plan intent.json INTENT_SHA256 current-bundle
+node viewer/review-swa-lifecycle.cjs verify intent.json INTENT_SHA256 current-bundle observation.json
+```
+
+For owned rollback, append `retained-bundle ownership-receipt.json` to either
+command. The review command reads only local files and does not authorize or
+perform the operation. A successful result means the supplied evidence matches
+the approved offline contract.
+
+The intent has schema `1.0` and contains `operation`, `siteResourceId`, `tenantId`,
+`readerResourceId` (the reader application's service principal ID),
+`currentManifestSha256`, `before`, and `change`. The before snapshot contains the
+`deploymentId`, `activeManifestSha256`, `ownershipMarker` (or null),
+`reportReaderRole` with `id`, `value`, and `isEnabled`, and the complete
+`readerAssignments` inventory scoped to the reader service principal. Each
+inventory item has `id`, `principalId`, `principalType`, `resourceId`, and
+`appRoleId`. Use lowercase GUIDs. Capture all pages before preparing the snapshot.
+
+| Operation | Reviewed change | Required readback |
+| --- | --- | --- |
+| `revoke-reader` | `assignmentId` and `reportReaderAppRoleId` from the inspected role and assignment inventory | The exact assignment is absent. The role definition, unrelated assignments, deployed report bundle, and ownership marker match the before-state. |
+| `reset-publisher-credential` | `publisherClientId` distinct from the reader app and its federated identity | The old deployment credential is rejected and the replacement is accepted by the selected provider. The deployment, reader roles, and ownership match the before-state. Keep both credential values out of the evidence. |
+| `restore-owned-bundle` | `retainedManifestSha256` and `ownershipReceiptSha256` | The exact previous bundle is active under a new deployment ID. The target, executable and authorization files, reader assignments, and ownership marker are preserved. |
+
+An observation uses schema `1.0` and contains the returned `planSha256`, the exact
+`siteResourceId` and `tenantId`, the `before` and `after` snapshots, and `result`.
+The result carries an opaque, sanitized `operationReference`. For credential
+reset, it also records the approved `publisherClientId`, `previousCredential`
+as `rejected`, and `replacementCredential` as `accepted`. Use authoritative
+readback and preserve pending or uncertain provider results for reconciliation.
+
+The rollback ownership receipt uses schema `1.0` with `ownership` set to
+`created`, the exact `siteResourceId` and `tenantId`, an opaque
+`creationReference`, and the existing ownership `marker`. The verifier binds
+this existing receipt to the approved digest and current site. Preserve adopted
+sites and keep any Azure deletion or resource cleanup separately approved and
+verified.
+
+[Native Function App #40](https://github.com/nathanmcnulty/azd-maester-functionapp/issues/40)
+still requires provider role-source isolation, actual report access and denial,
+the measured revocation window for fresh and existing sessions, and live
+credential reset, rollback, and cleanup.

@@ -64,12 +64,16 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
     & chmod 700 (Join-Path $bin 'az') (Join-Path $bin 'swa')
 
     function Invoke-TestSwaPublisher {
-      param([switch]$Enabled, [switch]$Simulate, [string]$TargetId = $siteId)
+      param([switch]$Enabled, [switch]$Simulate, [switch]$LegacyViewer, [string]$TargetId = $siteId)
       $previousPath = $env:PATH
       $previousLog = $env:SWA_TEST_CALLS
+      $previousWebApp = $env:INCLUDE_WEB_APP
+      $previousContainerWebApp = $env:INCLUDE_CONTAINER_WEB_APP
       try {
         $env:PATH = "$($bin.FullName):$previousPath"
         $env:SWA_TEST_CALLS = $calls
+        $env:INCLUDE_WEB_APP = if ($LegacyViewer) { 'true' } else { 'false' }
+        $env:INCLUDE_CONTAINER_WEB_APP = 'false'
         $args = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $viewer 'Publish-SwaReportBundle.ps1'),
           '-BundlePath', $bundle, '-ManifestSha256', $manifest, '-SiteResourceId', $TargetId, '-TenantId', $tenant)
         if ($Enabled) { $args += '-IncludeStaticWebApp' }
@@ -80,6 +84,8 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
       finally {
         $env:PATH = $previousPath
         $env:SWA_TEST_CALLS = $previousLog
+        $env:INCLUDE_WEB_APP = $previousWebApp
+        $env:INCLUDE_CONTAINER_WEB_APP = $previousContainerWebApp
       }
     }
   }
@@ -89,6 +95,12 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
     $result = Invoke-TestSwaPublisher
     $result.ExitCode | Should -Not -Be 0
     $result.Output | Should -Match 'requires explicit'
+    $result.Calls.Count | Should -Be 0
+  }
+  It 'refuses conflicting viewer selection before Azure reads' {
+    $result = Invoke-TestSwaPublisher -Enabled -LegacyViewer
+    $result.ExitCode | Should -Not -Be 0
+    $result.Output | Should -Match 'other viewer destinations'
     $result.Calls.Count | Should -Be 0
   }
   It 'rejects a different installed site before any Azure read' {

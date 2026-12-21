@@ -29,19 +29,23 @@ function readBounded(filename, maximum) {
   }
 }
 
-function main(args) {
-  const [mode, input, approvalOrDigest, approvalDigest, destination] = args;
-  if (!((mode === 'prepare' && args.length === 5) || (mode === 'verify' && args.length === 3))) {
-    throw new Error('Usage: prepare <projection> <approval> <approval-sha256> <new-directory> or verify <directory> <manifest-sha256>.');
-  }
-
+function loadSwaContract() {
   const vendor = path.join(__dirname, 'vendor', 'Azd.SwaReportViewer');
   for (const [relative, expected] of Object.entries(lock.files)) {
     if (sha256(readBounded(path.join(vendor, relative), 64 * 1024)) !== expected) {
       throw new Error('Pinned Reference SWA source does not match its lock.');
     }
   }
-  const { prepareBundle, writeBundle, verifyBundle } = require(path.join(vendor, 'prepare.cjs'));
+  return require(path.join(vendor, 'prepare.cjs'));
+}
+
+function main(args) {
+  const [mode, input, approvalOrDigest, approvalDigest, destination] = args;
+  if (!((mode === 'prepare' && args.length === 5) || (mode === 'verify' && args.length === 3))) {
+    throw new Error('Usage: prepare <projection> <approval> <approval-sha256> <new-directory> or verify <directory> <manifest-sha256>.');
+  }
+
+  const { prepareBundle, writeBundle, verifyBundle } = loadSwaContract();
   if (mode === 'verify') {
     verifyBundle(input, approvalOrDigest);
     return { state: 'verified-prepared-bundle', manifestSha256: approvalOrDigest };
@@ -57,11 +61,15 @@ function main(args) {
   return { state: 'prepared-not-published', manifestSha256: bundle.manifestSha256 };
 }
 
-try {
-  process.stdout.write(JSON.stringify(main(process.argv.slice(2))) + '\n');
-} catch (error) {
-  // Provider data and file paths can contain tenant details.
-  const message = /^Usage:/.test(error.message) ? error.message : 'SWA report bundle preparation or verification failed.';
-  process.stderr.write(message + '\n');
-  process.exitCode = 1;
+if (require.main === module) {
+  try {
+    process.stdout.write(JSON.stringify(main(process.argv.slice(2))) + '\n');
+  } catch (error) {
+    // Provider data and file paths can contain tenant details.
+    const message = /^Usage:/.test(error.message) ? error.message : 'SWA report bundle preparation or verification failed.';
+    process.stderr.write(message + '\n');
+    process.exitCode = 1;
+  }
 }
+
+module.exports = { loadSwaContract, readBounded, sha256 };
