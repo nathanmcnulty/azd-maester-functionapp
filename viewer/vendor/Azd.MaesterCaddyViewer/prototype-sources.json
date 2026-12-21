@@ -1,0 +1,54 @@
+{
+  "repository": "https://github.com/nathanmcnulty/azd-maester-containerappjob",
+  "revision": "7abdfa96d340aa9f31da82e22f6b3d12415cee82",
+  "files": [
+    {
+      "path": "infra/modules/maester-viewer-auth.bicep",
+      "sha256": "1352aa3a827d25bb386442c3d1bd3ef81b84bcf9bf45ef6b46c92edf6510c1ca"
+    },
+    {
+      "path": "infra/modules/maester-viewer-private.bicep",
+      "sha256": "41dc79b9cb6ae6a50034739a4d8ed0e81ff91c88a967d6e37352c67563bc9a5e"
+    },
+    {
+      "path": "scripts/Maester.ViewerContent.psm1",
+      "sha256": "de70ebade3b7843bf2b2fba78288f848554ee1ee10248afcc412c892d6bc2200"
+    },
+    {
+      "path": "scripts/Maester.ViewerIdentity.psm1",
+      "sha256": "d3aa9a5fd0bd25cf7f83f0f95d47e5eee41aab68db91556226f0184e598114e4"
+    },
+    {
+      "path": "scripts/Maester.ViewerProjection.psm1",
+      "sha256": "3a3bb89699a378cdc6061062ae36b2f5fff89a58553bb94f4d58d533fa244011"
+    },
+    {
+      "path": "scripts/Maester.ViewerWorker.psm1",
+      "sha256": "c1fb38d32150d8f605892400c0c6c35714843968b2c502e7d8c1bb6700187f5f"
+    },
+    {
+      "path": "scripts/Start-MaesterViewer.ps1",
+      "sha256": "17448028ec7f35d853080480db8243554dd51304c66d1ae80dda8b9d74caef09"
+    },
+    {
+      "path": "viewer/Caddyfile",
+      "sha256": "b666ea014c77075f3ac7a7e3f0af18a71e18e418da642862d73ea508391b3fc4"
+    },
+    {
+      "path": "viewer/Dockerfile",
+      "sha256": "b8ca65ee66b6bbba8328f81156611ca313dfd6fbca403070ececcad1efc99f5e"
+    },
+    {
+      "path": "viewer/debian-inrelease.sha256",
+      "sha256": "edf4eb769a61ec0ae7ee49edecdb842d38124f103c019f43a9cf9f3671d5a210"
+    },
+    {
+      "path": "viewer/debian-snapshot.sources",
+      "sha256": "0f0ec978ebf7f2850c6927edb48136abc873510c957acbe477bc989c494bb440"
+    },
+    {
+      "path": "viewer/syft.yaml",
+      "sha256": "956fcdb674015e7684da6e734914fb95536c15c688021269bb0dc9b4d4ac4d60"
+    }
+  ]
+}

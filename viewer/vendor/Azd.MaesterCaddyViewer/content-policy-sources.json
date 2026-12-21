@@ -1,0 +1,15 @@
+{
+  "componentVersion": "0.2.0",
+  "prototypeLedgerSha256": "1b7dcf77d5d54d03ae2ae061478ecbd0dbc8eadb2e75da116a2f628f95dc6c4b",
+  "derivedFile": {
+    "path": "scripts/Maester.ViewerContent.psm1",
+    "prototypeSha256": "de70ebade3b7843bf2b2fba78288f848554ee1ee10248afcc412c892d6bc2200",
+    "sha256": "ce4eb9c5d95b190b03e6912beb50fffe1da7e20cbace8b535151dd15592a3713"
+  },
+  "maester230": {
+    "packageVersion": "2.3.0",
+    "packageSha256": "95f720822d04271f5e15f4665bc017111dc72e17b97e5d0525cb4ec2ff5bd0b0",
+    "templateSha256": "274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f",
+    "projectedModuleSha256Base64": "WSXHwXBZXapjGOTUCCKl3WZwJEMFH6hzNTMPA6XByTI="
+  }
+}
