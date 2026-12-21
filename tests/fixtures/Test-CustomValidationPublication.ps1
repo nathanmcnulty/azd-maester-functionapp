@@ -3,6 +3,11 @@ param($BaselineApp, $CustomApp, $SyntheticTests, $Tenant, $Subscription)
 # Use the packaged wrappers, runner, and approval checks with synthetic
 # assessment output and intercepted transport.
 foreach ($app in $BaselineApp, $CustomApp) {
+  $tests = Join-Path $app 'Modules/Maester/2.2.0/maester-tests'
+  $lockedAdapters = @{}
+  foreach ($relative in 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1', 'Maester/Entra/Test-EntraRecommendations.Tests.ps1') {
+    $lockedAdapters[$relative] = [IO.File]::ReadAllBytes((Join-Path $tests $relative))
+  }
   $modules = @{
     'Az.Accounts' = '5.5.3'; 'Microsoft.Graph.Authentication' = '2.41.0'
     Maester = '2.2.0'; Pester = '6.2.0'; 'DnsClient-PS' = '1.2.1'
@@ -14,8 +19,12 @@ foreach ($app in $BaselineApp, $CustomApp) {
     $null = New-Item -ItemType Directory -Path $modulePath
     New-ModuleManifest -Path "$modulePath/$name.psd1" -ModuleVersion $version
   }
-  $tests = Join-Path $app 'Modules/Maester/2.2.0/maester-tests'
   Copy-Item -LiteralPath $SyntheticTests -Destination $tests -Recurse
+  foreach ($relative in $lockedAdapters.Keys) {
+    $file = Join-Path $tests $relative
+    $null = [IO.Directory]::CreateDirectory((Split-Path $file -Parent))
+    [IO.File]::WriteAllBytes($file, $lockedAdapters[$relative])
+  }
 }
 
 @'
@@ -46,12 +55,25 @@ function Get-FixtureToken {
   @{ Token = ConvertTo-SecureString 'fixture-token' -AsPlainText -Force }
 }
 function Invoke-FixtureMaester {
-  param($Path, $OutputFolder, $PesterConfiguration, [switch]$NonInteractive, [switch]$UseLockedTestCompatibility)
+  [CmdletBinding()]
+  param($Path, $OutputFolder, $PesterConfiguration, $OutputFolderFileName, [switch]$NonInteractive, [switch]$PassThru,
+    [switch]$DisableTelemetry, [switch]$SkipVersionCheck, [switch]$UseLockedTestCompatibility)
   if ($PSBoundParameters.ContainsKey('UseLockedTestCompatibility')) {
     throw 'Ordinary assessment received the custom compatibility switch.'
   }
   $requests.OutputFolders.Add($OutputFolder)
-  [IO.File]::WriteAllText((Join-Path $OutputFolder 'ordinary.html'), '<html>synthetic ordinary report</html>')
+  $report = Join-Path $OutputFolder "$OutputFolderFileName.html"
+  [IO.File]::WriteAllText($report, '<html>synthetic ordinary report</html>')
+  [IO.File]::WriteAllText($PesterConfiguration.TestResult.OutputPath.Value, '<testsuites tests="2" failures="0" disabled="0" errors="0" />')
+  [pscustomobject]@{
+    CurrentVersion = '2.2.0'; EndOfJson = 'EndOfJson'; TotalCount = 2; PassedCount = 2; FailedCount = 0
+    ErrorCount = 0; SkippedCount = 0; NotRunCount = 0; InvestigateCount = 0
+    OutputFiles = @{ OutputHtmlFile = $report }
+    Tests = @(
+      [pscustomobject]@{ Id = 'MT.1068'; Result = 'Passed'; ErrorRecord = @(); ScriptBlockFile = Join-Path $Path 'Maester/Entra/Test-MtTenantCreationRestricted.Tests.ps1' }
+      [pscustomobject]@{ Id = 'MT.1069'; Result = 'Passed'; ErrorRecord = @(); ScriptBlockFile = Join-Path $Path 'Maester/Entra/Test-MtSecurityGroupCreationRestricted.Tests.ps1' }
+    )
+  }
 }
 function Invoke-FixturePut {
   [CmdletBinding()]

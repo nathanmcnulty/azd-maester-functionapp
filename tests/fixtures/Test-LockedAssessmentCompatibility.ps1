@@ -4,10 +4,19 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path $Work 'locked-compatibility'
 $whatIf = 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1'
 $mdi = 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'
-foreach ($relative in $whatIf, $mdi) {
+$recommendations = 'Maester/Entra/Test-EntraRecommendations.Tests.ps1'
+$core = 'Maester/Entra/Test-MtTenantCreationRestricted.Tests.ps1', 'Maester/Entra/Test-MtSecurityGroupCreationRestricted.Tests.ps1'
+foreach ($relative in @($whatIf, $mdi, $recommendations) + $core) {
   $destination = Join-Path $root $relative
   $null = New-Item -ItemType Directory -Path (Split-Path $destination) -Force
   Copy-Item -LiteralPath (Join-Path $LockedTests $relative) -Destination $destination
+}
+
+# Keep the real locked core wrappers while replacing their service calls.
+foreach ($relative in $core) {
+  $path = Join-Path $root $relative
+  $stub = 'BeforeAll { function Test-MtTenantCreationRestricted { $true }; function Test-MtSecurityGroupCreationRestricted { $true } }'
+  [IO.File]::WriteAllText($path, $stub + "`n" + [IO.File]::ReadAllText($path))
 }
 
 $caCommands = 'Get-MtLicenseInformation', 'Get-MtUser', 'Test-MtCaWIFBlockLegacyAuthentication', 'Test-MtConditionalAccessWhatIf'
@@ -49,6 +58,8 @@ function global:Invoke-MgGraphRequest {
   if ($Uri.AbsoluteUri -ceq 'https://graph.microsoft.com/v1.0/organization/11111111-1111-4111-8111-111111111111/branding/localizations/default/bannerLogo') {
     return
   }
+  if ($Uri.Authority -ceq 'graph.microsoft.com' -and $Uri.AbsolutePath -ceq '/beta/directory/recommendations' -and
+      $Method -ceq 'GET' -and $OutputType -ceq 'Hashtable') { return @{ value = @() } }
   if ($Uri.Authority -cne 'graph.microsoft.com' -or $Uri.AbsolutePath -cne '/beta/security/identities/healthIssues' -or
       $Method -cne 'GET' -or $Headers.ConsistencyLevel -cne 'eventual') {
     $global:FunctionCustomTransportAttempts++
@@ -151,6 +162,7 @@ try {
       NonInteractive = $true
       SkipGraphConnect = $true
       IncludeLongRunning = $true
+      OutputFolderFileName = 'assessment'
       Verbosity = 'Detailed'
       PesterConfiguration = [PesterConfiguration]@{ TestRegistry = @{ Enabled = $false } }
     }
@@ -196,7 +208,7 @@ try {
     [pscustomobject]@{ Case = $case.Name; Failure = $failure; Mdi = $case.Mdi; Reason = $case.Reason; GraphCalls = $case.Calls; JUnit = $junit }
   }
 
-  foreach ($relative in $whatIf, $mdi) {
+  foreach ($relative in $whatIf, $mdi, $recommendations) {
     $source = Join-Path $root $relative
     if ((Get-FileHash $source).Hash -cne (Get-FileHash (Join-Path $LockedTests $relative)).Hash) {
       throw 'Compatibility modified the caller-owned test tree.'
@@ -206,7 +218,12 @@ try {
       $failure = $null
       try { Invoke-MaesterFunctionCustomAssessment $Package $root $options -UseLockedTestCompatibility | Out-Null }
       catch { $failure = $_.Exception.Message }
-      if ($failure -cne 'custom.compatibilitySourceUnrecognized') { throw 'Changed source was not rejected before discovery.' }
+      $expectedSourceError = switch ($relative) {
+        $whatIf { 'assessment.whatIfSourceUnrecognized' }
+        $recommendations { 'assessment.recommendationSourceUnrecognized' }
+        default { 'custom.compatibilitySourceUnrecognized' }
+      }
+      if ($failure -cne $expectedSourceError) { throw "Changed source was not rejected before discovery: $failure" }
     } finally { Copy-Item (Join-Path $LockedTests $relative) $source -Force }
   }
 } finally {

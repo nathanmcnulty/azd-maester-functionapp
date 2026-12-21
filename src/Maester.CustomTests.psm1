@@ -348,35 +348,14 @@ function Assert-MaesterCustomComposite {
 
 function Repair-FunctionCustomBuiltInTests {
   param([string]$TestsPath, $Inventory)
-  $whatIf = 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1'
   $mdi = 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'
-  $original = @{
-    $whatIf = '4eafa3104aa711bb186e0633ac1ef8ba9074f9160af8573d35570559b03ba384'
-    $mdi = '178842316bd94c8ef400a0a7f3a64ad8f04664c84085bdd46ae49ec8d8983395'
-  }
-  $effective = @{
-    $whatIf = '957ac886df9fffbeb75ba5f27ce0735057142f8bedea383d80ffe4858d138939'
-    $mdi = '817ca9c49ebb2c6875720daba462bc685a4e3b80655e737d5aa979a622f1261e'
-  }
-  $sources = @{}
-  foreach ($relative in $whatIf, $mdi) {
-    if (-not $Inventory.ContainsKey($relative)) { throw 'custom.compatibilitySourceUnrecognized' }
-    $bytes = Read-CustomLocalFile (Join-Path $TestsPath $relative) $script:MaxFile
-    if ((Get-CustomHash $bytes) -cne $original[$relative]) { throw 'custom.compatibilitySourceUnrecognized' }
-    $sources[$relative] = $script:Utf8.GetString($bytes)
-  }
-
-  # Same What If source and changes as Automation ddfa27a.
-  $replacements = @(
-    @('$RegularUsers = Get-MtUser -Count 5 -UserType ''Member''', '$RegularUsers = @(Get-MtUser -Count 5 -UserType ''Member'')'),
-    @('$AdminUsers = Get-MtUser -Count 5 -UserType ''Admin''', '$AdminUsers = @(Get-MtUser -Count 5 -UserType ''Admin'')'),
-    @('$EmergencyAccessUsers = Get-MtUser -Count 5 -UserType ''EmergencyAccess''', '$EmergencyAccessUsers = @(Get-MtUser -Count 5 -UserType ''EmergencyAccess'')'),
-    @('$RegularUsers = $RegularUsers | Where-Object { $_.id -notin $EmergencyAccessUsers.id }', '$RegularUsers = @($RegularUsers | Where-Object { $_.id -notin $EmergencyAccessUsers.id })'),
-    @('$AdminUsers = $AdminUsers | Where-Object { $_.id -notin $EmergencyAccessUsers.id }', '$AdminUsers = @($AdminUsers | Where-Object { $_.id -notin $EmergencyAccessUsers.id })'),
-    @('-ForEach @( $RegularUsers ) {', '-ForEach @( $RegularUsers ) -AllowNullOrEmptyForEach {'),
-    @('-ForEach @( $EmergencyAccessUsers ) {', '-ForEach @( $EmergencyAccessUsers ) -AllowNullOrEmptyForEach {')
-  )
-  foreach ($pair in $replacements) { $sources[$whatIf] = $sources[$whatIf].Replace($pair[0], $pair[1]) }
+  $original = '178842316bd94c8ef400a0a7f3a64ad8f04664c84085bdd46ae49ec8d8983395'
+  $effective = '817ca9c49ebb2c6875720daba462bc685a4e3b80655e737d5aa979a622f1261e'
+  if (-not $Inventory.ContainsKey($mdi)) { throw 'custom.compatibilitySourceUnrecognized' }
+  $mdiPath = Join-Path $TestsPath $mdi
+  $bytes = Read-CustomLocalFile $mdiPath $script:MaxFile
+  if ((Get-CustomHash $bytes) -cne $original) { throw 'custom.compatibilitySourceUnrecognized' }
+  $mdiSource = $script:Utf8.GetString($bytes)
 
   # Invoke-MtGraphRequest enumerates value, so its output cannot distinguish a
   # successful empty collection from an absent response. Read the same Graph
@@ -464,24 +443,27 @@ if ($MdiAllHealthIssues.Count -eq 0) {
     }
 }
 '@
-  $bodyStart = $sources[$mdi].IndexOf('    $MdiHealthIssues =', [StringComparison]::Ordinal)
+  $bodyStart = $mdiSource.IndexOf('    $MdiHealthIssues =', [StringComparison]::Ordinal)
   $crlf = "`r`n"
-  $mdiBody = $sources[$mdi].Substring($bodyStart).Replace('-ForEach $MdiHealthIssuesGrouped {',
+  $mdiBody = $mdiSource.Substring($bodyStart).Replace('-ForEach $MdiHealthIssuesGrouped {',
     '-ForEach $MdiHealthIssuesGrouped -AllowNullOrEmptyForEach:($MdiAllHealthIssues.Count -eq 0) {')
-  $sources[$mdi] = $mdiDiscovery.Replace("`n", $crlf) + $crlf + $mdiBody +
+  $mdiSource = $mdiDiscovery.Replace("`n", $crlf) + $crlf + $mdiBody +
     $crlf + $mdiEmpty.Replace("`n", $crlf) + $crlf
 
-  $patched = @{}
-  foreach ($relative in $whatIf, $mdi) {
-    $patched[$relative] = $script:Utf8.GetBytes($sources[$relative])
-    if ((Get-CustomHash $patched[$relative]) -cne $effective[$relative]) { throw 'custom.compatibilityPatchInvalid' }
-  }
-  foreach ($relative in $whatIf, $mdi) {
-    [IO.File]::WriteAllBytes((Join-Path $TestsPath $relative), $patched[$relative])
-    $Inventory[$relative] = $effective[$relative].ToUpperInvariant()
+  $patched = $script:Utf8.GetBytes($mdiSource)
+  if ((Get-CustomHash $patched) -cne $effective) { throw 'custom.compatibilityPatchInvalid' }
+  [IO.File]::WriteAllBytes($mdiPath, $patched)
+  $Inventory[$mdi] = $effective.ToUpperInvariant()
+
+  . (Join-Path $PSScriptRoot 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
+  . (Join-Path $PSScriptRoot 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1')
+  Repair-Maester22RecommendationDiscovery -TestsPath $TestsPath
+  Repair-Maester22WhatIfDiscovery -TestsPath $TestsPath
+  foreach ($relative in 'Maester/Entra/Test-EntraRecommendations.Tests.ps1', 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1') {
+    $Inventory[$relative] = (Get-FileHash -LiteralPath (Join-Path $TestsPath $relative) -Algorithm SHA256).Hash
   }
   Assert-MaesterCustomComposite $TestsPath $Inventory
-  Write-Host "custom.testCompatibility caWhatIf=$($original[$whatIf])/$($effective[$whatIf]) defenderMdi=$($original[$mdi])/$($effective[$mdi])"
+  Write-Host "custom.testCompatibility defenderMdi=$original/$effective"
 }
 
 function Copy-MaesterFunctionBuiltInTests {
@@ -679,6 +661,11 @@ function Invoke-MaesterFunctionCustomAssessment {
       throw 'custom.assessmentExecutionFailed'
     }
     $report = Assert-FunctionCustomAssessment $output $junit $parameters.OutputFolder $testsPath
+    if ($UseLockedTestCompatibility) {
+      Import-Module (Join-Path $PSScriptRoot 'Maester.AssessmentHealth.psm1') -ErrorAction Stop
+      $expectedReport = Join-Path $parameters.OutputFolder 'assessment.html'
+      $null = Get-MaesterAssessmentEvidence -Output $output -JunitPath $junit -TestsPath $testsPath -ReportPath $expectedReport
+    }
     [pscustomobject]@{
       ReportPath = $report
       Evidence = Get-MaesterCustomEvidence $Package $output $testsPath

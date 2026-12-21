@@ -229,7 +229,13 @@ function Invoke-MaesterApprovedDrift {
         $config.TestResult.OutputPath = $junitPath
         $config.TestResult.OutputEncoding = 'UTF8'
         $config.TestResult.TestSuiteName = 'MaesterApprovedDrift'
-        $result = Invoke-Maester @MaesterInvokeParameters
+        $output = @(Invoke-Maester @MaesterInvokeParameters 2>&1)
+        if ($output.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
+            throw (New-DriftSafeError 'drift.assessmentExecutionFailed')
+        }
+        $result = @($output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] })
+        if ($result.Count -ne 1) { throw (New-DriftSafeError 'drift.resultAccounting') }
+        $result = $result[0]
         $result = Assert-MaesterDriftResults -MaesterResult $result -Receipt $Receipt -SuitePath $suite -JunitPath $junitPath
         foreach ($reportName in @('approved-drift.html', 'approved-drift.json', 'approved-drift.md', 'approved-drift-summary.md')) {
             $reportPath = Join-Path $OutputParent $reportName

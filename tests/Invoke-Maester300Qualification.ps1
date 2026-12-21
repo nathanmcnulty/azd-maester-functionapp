@@ -32,6 +32,8 @@ try {
     }
 
     $scenarios = if ($candidate) {
+      'CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit', 'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure'
+      'CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml', 'CandidateEngineNotRun'
       'Finding', 'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
       'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
       'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'
@@ -50,7 +52,12 @@ try {
         }
       }
     }
-    else { 'Rollback' }
+    else {
+      'Rollback', 'LegacyEmittedError', 'LegacyAuthorization', 'LegacyStructuredError', 'LegacyIncomplete'
+      'LegacyRecommendationEmpty', 'LegacyRecommendationComplete', 'LegacyRecommendationFirstDenied',
+      'LegacyRecommendationLateDenied', 'LegacyRecommendationLicenseDenied', 'LegacyRecommendationMalformed',
+      'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage'
+    }
     foreach ($scenario in $scenarios) {
       $workspace = Join-Path $work $scenario
       $null = New-Item -ItemType Directory -Path $workspace

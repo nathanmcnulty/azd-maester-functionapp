@@ -89,7 +89,7 @@ Describe 'Inert reviewed package' {
     $baselineTimer = Get-Content -LiteralPath (Join-Path $baselineRoot $timerRelative) -Raw
     $import = [regex]::Match($baselineTimer, "(?m)^.*Import-LockedModule -Name 'Maester' -Version '2\.2\.0'.*$")
     $selectionStart = $baselineTimer.IndexOf('$moduleRoot = $maesterModule.ModuleBase', [StringComparison]::Ordinal)
-    $selectionEnd = $baselineTimer.IndexOf('Write-Step "Using Maester test path:', $selectionStart)
+    $selectionEnd = $baselineTimer.IndexOf('if (-not $customPackage)', $selectionStart)
     if (-not $import.Success -or $selectionStart -le 0 -or $selectionEnd -le $selectionStart) {
       throw 'Could not isolate the packaged timer import and test selection.'
     }
@@ -98,6 +98,7 @@ Describe 'Inert reviewed package' {
     @(
       $prefix
       "Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'"
+      "Import-LockedModule -Name 'Pester' -Version '6.2.0'"
       $import.Value
       $baselineTimer.Substring($selectionStart, $selectionEnd - $selectionStart)
       '$testsPath'

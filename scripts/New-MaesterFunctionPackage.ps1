@@ -102,7 +102,7 @@ try {
     $zipOptions.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
   }
   $zipStream = [IO.File]::Open($zipPath, $zipOptions)
-  try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $zipStream }
+  try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $zipStream -Plan $Plan }
   finally { $zipStream.Dispose() }
   Remove-Item -LiteralPath $stagingPath -Recurse -Force
   [pscustomobject]@{

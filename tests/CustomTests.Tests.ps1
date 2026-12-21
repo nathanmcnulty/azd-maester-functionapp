@@ -281,6 +281,7 @@ Describe 'Mixed Maester build refusal through Function wrappers' {
     $app = Join-Path $TestDrive ([guid]::NewGuid())
     $null = New-Item -ItemType Directory -Path $app
     Copy-Item -LiteralPath "$sourceRoot/MaesterTimerTrigger", "$sourceRoot/MaesterValidationTrigger" -Destination $app -Recurse
+    Copy-Item -LiteralPath "$sourceRoot/Maester.AssessmentHealth.psm1" -Destination $app
     $runner = "$app/MaesterTimerTrigger/Invoke-MaesterRun.ps1"
     $adapter = Join-Path (Split-Path $sourceRoot -Parent) 'scripts/Maester300Assessment.ps1'
     Copy-Item -LiteralPath $adapter -Destination "$app/MaesterTimerTrigger/Maester300Assessment.ps1"

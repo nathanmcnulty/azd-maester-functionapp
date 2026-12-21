@@ -11,10 +11,13 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
-foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1',
+foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'Maester.AssessmentHealth.psm1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1', 'MaesterTimerTrigger/Invoke-MaesterRun.ps1',
+    'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1',
+    'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1',
     'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
     throw "Required Function source file is missing: $file"
@@ -75,7 +78,7 @@ try {
   }
   $stream = [IO.File]::Open($temporaryZip, $options)
   $ownsZip = $true
-  try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $stream }
+  try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $stream -Plan $Plan }
   finally { $stream.Dispose() }
   [IO.File]::Move($temporaryZip, $zipFullPath)
   $ownsZip = $false

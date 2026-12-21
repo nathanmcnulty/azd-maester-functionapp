@@ -89,12 +89,14 @@ Describe 'Unconfirmed Function deployment' {
     $null = New-Item -ItemType Directory -Path $scripts, (Join-Path $src 'MaesterTimerTrigger'), $bin
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-MaesterFunctionPackage.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/vendor') -Destination $scripts -Recurse
     '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $src 'host.json')
     '@{}' | Set-Content (Join-Path $src 'requirements.psd1')
     '# Test-only packaging fixture' | Set-Content (Join-Path $src 'profile.ps1')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../src/Maester.AssessmentHealth.psm1') -Destination $src
     foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
       $triggerDir = Join-Path $src $trigger
       New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null
@@ -102,8 +104,15 @@ Describe 'Unconfirmed Function deployment' {
       '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
     }
     '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1')
     # This fixture starts after successful module verification, covered above.
-    'param($LockPath, $DestinationRoot, $PackageNames)' | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
+    @'
+param($LockPath, $DestinationRoot, $PackageNames)
+if (Get-Command Save-TestStagingBeforeZip -CommandType Function -ErrorAction SilentlyContinue) {
+  Save-TestStagingBeforeZip (Split-Path -Parent $DestinationRoot)
+}
+'@ | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
     $stubScriptPath = Join-Path $bin 'az-stub.ps1'
     $stubScript = @(
       'param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)',
@@ -178,58 +187,91 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
-  It 'builds an ordinary ZIP with intact Function content and portable POSIX modes' {
-    $source = Join-Path $src 'host.json'
-    $scriptPath = Join-Path $src 'MaesterTimerTrigger/run.ps1'
-    $packagePath = Join-Path $TestDrive 'ordinary.zip'
-    if (-not $IsWindows) {
-      $originalMode = [IO.File]::GetUnixFileMode($source)
-      $originalScriptMode = [IO.File]::GetUnixFileMode($scriptPath)
-      $privateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
-      $executableMode = $privateMode -bor [IO.UnixFileMode]::UserExecute
+  It 'builds a <Plan> ZIP with preserved staging data and platform mount permissions' -ForEach @(
+    @{ Plan = 'FC1'; ReadableMode = 0x1a4; ExecutableMode = 0x1ed }
+    @{ Plan = 'B1'; ReadableMode = 0x180; ExecutableMode = 0x1c0 }
+  ) {
+    $unixModes = $IsLinux -or $IsMacOS
+    $hostPath = Join-Path $src 'host.json'
+    $profilePath = Join-Path $src 'profile.ps1'
+    $empty = (New-Item -ItemType Directory -Path (Join-Path $src 'private-empty')).FullName
+    $zip = Join-Path $TestDrive "mount-$Plan.zip"
+    $stagingBeforeZip = @{}
+    $stagingAfterZip = @{}
+
+    function Save-TestStagingSnapshot {
+      param([string]$Directory, [hashtable]$Snapshot)
+      foreach ($name in 'host.json', 'profile.ps1') {
+        $stagedFile = Join-Path $Directory $name
+        $Snapshot[$name] = @{
+          Hash = (Get-FileHash -LiteralPath $stagedFile).Hash
+          Mode = if ($unixModes) { [IO.File]::GetUnixFileMode($stagedFile) }
+        }
+      }
+      if ($unixModes) {
+        $Snapshot['private-empty'] = [IO.File]::GetUnixFileMode((Join-Path $Directory 'private-empty'))
+      }
     }
 
+    function Save-TestStagingBeforeZip {
+      param([string]$Directory)
+      Save-TestStagingSnapshot $Directory $stagingBeforeZip
+    }
+
+    function Remove-Item {
+      [CmdletBinding()]
+      param([string]$LiteralPath, [switch]$Recurse, [switch]$Force)
+      if ((Split-Path -Leaf $LiteralPath) -like 'func-staging-*' -and [IO.Directory]::Exists($LiteralPath)) {
+        Save-TestStagingSnapshot $LiteralPath $stagingAfterZip
+      }
+      Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
+    }
+
+    if ($unixModes) {
+      $originalHostMode = [IO.File]::GetUnixFileMode($hostPath)
+      $originalProfileMode = [IO.File]::GetUnixFileMode($profilePath)
+      $hostMode = [IO.UnixFileMode]'UserRead,UserWrite'
+      $profileMode = $hostMode -bor [IO.UnixFileMode]::UserExecute
+    }
     try {
-      if (-not $IsWindows) {
-        [IO.File]::SetUnixFileMode($source, $privateMode)
-        [IO.File]::SetUnixFileMode($scriptPath, $executableMode)
+      if ($unixModes) {
+        [IO.File]::SetUnixFileMode($hostPath, $hostMode)
+        [IO.File]::SetUnixFileMode($profilePath, $profileMode)
+        [IO.File]::SetUnixFileMode($empty, $profileMode)
       }
-      & (Join-Path $scripts 'New-FunctionPackage.ps1') -ZipPath $packagePath
-
-      $extracted = Join-Path $TestDrive 'ordinary-extracted'
-      [IO.Compression.ZipFile]::ExtractToDirectory($packagePath, $extracted)
-      $hostConfig = Get-Content -LiteralPath (Join-Path $extracted 'host.json') -Raw | ConvertFrom-Json
-      $hostConfig.functionTimeout | Should -BeExactly '00:30:00'
-      $hostConfig.managedDependency.enabled | Should -BeFalse
-      (Import-PowerShellDataFile -LiteralPath (Join-Path $extracted 'requirements.psd1')).Count | Should -Be 0
-      foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
-        foreach ($file in 'function.json', 'run.ps1') {
-          $member = Join-Path $trigger $file
-          (Get-FileHash -LiteralPath (Join-Path $extracted $member)).Hash |
-            Should -BeExactly (Get-FileHash -LiteralPath (Join-Path $src $member)).Hash -Because $member
-        }
-      }
-
-      if (-not $IsWindows) {
-        [IO.File]::GetUnixFileMode($packagePath) | Should -Be $privateMode
-        $zip = [IO.Compression.ZipFile]::OpenRead($packagePath)
-        try {
-          foreach ($entry in $zip.Entries) {
-            if ($entry.Name) {
-              (($entry.ExternalAttributes -shr 16) -band 0xFFFF) | Should -Be 0x81A4 -Because $entry.FullName
-            }
+      & (Join-Path $scripts 'New-FunctionPackage.ps1') -ZipPath $zip -Plan $Plan
+      $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+      try {
+        foreach ($name in 'host.json', 'profile.ps1') {
+          $stagingAfterZip[$name].Hash | Should -BeExactly $stagingBeforeZip[$name].Hash
+          $stream = $archive.GetEntry($name).Open()
+          try {
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) |
+              Should -BeExactly $stagingBeforeZip[$name].Hash
           }
+          finally { $stream.Dispose() }
         }
-        finally { $zip.Dispose() }
-        [IO.File]::GetUnixFileMode($source) | Should -Be $privateMode
-        [IO.File]::GetUnixFileMode($scriptPath) | Should -Be $executableMode
+        if ($unixModes) {
+          (($archive.GetEntry('host.json').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be $ReadableMode
+          (($archive.GetEntry('profile.ps1').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be $ExecutableMode
+          (($archive.GetEntry('private-empty/').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be 0x1ed
+        }
+      }
+      finally { $archive.Dispose() }
+      if ($unixModes) {
+        $stagingAfterZip['host.json'].Mode | Should -Be $stagingBeforeZip['host.json'].Mode
+        $stagingAfterZip['profile.ps1'].Mode | Should -Be $stagingBeforeZip['profile.ps1'].Mode
+        $stagingAfterZip['private-empty'] | Should -Be $stagingBeforeZip['private-empty']
+        [IO.File]::GetUnixFileMode($hostPath) | Should -Be $hostMode
+        [IO.File]::GetUnixFileMode($profilePath) | Should -Be $profileMode
       }
     }
     finally {
-      if (-not $IsWindows) {
-        [IO.File]::SetUnixFileMode($source, $originalMode)
-        [IO.File]::SetUnixFileMode($scriptPath, $originalScriptMode)
+      if ($unixModes) {
+        [IO.File]::SetUnixFileMode($hostPath, $originalHostMode)
+        [IO.File]::SetUnixFileMode($profilePath, $originalProfileMode)
       }
+      Remove-Item -LiteralPath $empty
     }
   }
 

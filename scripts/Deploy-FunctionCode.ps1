@@ -174,7 +174,7 @@ if ($buildApprovedDrift) {
       $stream = [IO.File]::Open($zipPath, $options)
     }
     $ownsZip = $true
-    try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $stream }
+    try { & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -StagingPath $stagingPath -Stream $stream -Plan $Plan }
     finally { $stream.Dispose() }
 
     $zipSizeKB = [math]::Round((Get-Item -LiteralPath $zipPath -Force).Length / 1024, 1)
