@@ -42,7 +42,7 @@ node viewer/review-swa-lifecycle.cjs verify intent.json INTENT_SHA256 current-bu
 ```
 
 For owned rollback, append `retained-bundle ownership-receipt.json` to either
-command. The review command reads only local files and does not authorize or
+command. For owned cleanup, append only `ownership-receipt.json`. The review command reads only local files and does not authorize or
 perform the operation. A successful result means the supplied evidence matches
 the approved offline contract.
 
@@ -60,11 +60,14 @@ inventory item has `id`, `principalId`, `principalType`, `resourceId`, and
 | `revoke-reader` | `assignmentId` and `reportReaderAppRoleId` from the inspected role and assignment inventory | The exact assignment is absent. The role definition, unrelated assignments, deployed report bundle, and ownership marker match the before-state. |
 | `reset-publisher-credential` | `publisherClientId` distinct from the reader app and its federated identity | The old deployment credential is rejected and the replacement is accepted by the selected provider. The deployment, reader roles, and ownership match the before-state. Keep both credential values out of the evidence. |
 | `restore-owned-bundle` | `retainedManifestSha256` and `ownershipReceiptSha256` | The exact previous bundle is active under a new deployment ID. The target, executable and authorization files, reader assignments, and ownership marker are preserved. |
+| `cleanup-owned-site` | `ownershipReceiptSha256` | A separate readback returns HTTP 404 for the exact created site in the approved tenant. The existing reader role and its complete assignment inventory remain intact. |
 
 An observation uses schema `1.0` and contains the returned `planSha256`, the exact
 `siteResourceId` and `tenantId`, the `before` and `after` snapshots, and `result`.
-The result carries an opaque, sanitized `operationReference`. For credential
-reset, it also records the approved `publisherClientId`, `previousCredential`
+The result carries an opaque, sanitized `operationReference`. For owned cleanup, the after-state contains the exact `siteResourceId`, `tenantId`,
+numeric `httpStatus`, `reportReaderRole` and `readerAssignments`. Its result
+includes a separate `absenceCheckReference`. The cleanup evidence covers the
+site recorded in the ownership receipt. For credential reset, the result also records the approved `publisherClientId`, `previousCredential`
 as `rejected`, and `replacementCredential` as `accepted`. Use authoritative
 readback and preserve pending or uncertain provider results for reconciliation.
 

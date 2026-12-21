@@ -1,5 +1,5 @@
 Describe 'Offline SWA lifecycle contract' -Skip:(-not $IsLinux) {
-  It 'matches only the approved role, credential and owned rollback observations' {
+  It 'matches only the approved role, credential, owned rollback and cleanup observations' {
     $suite = Join-Path $PSScriptRoot 'swa/lifecycle.test.cjs'
     $output = & node $suite 2>&1
     $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")

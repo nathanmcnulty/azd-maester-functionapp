@@ -65,6 +65,7 @@ function fixture(t, operation) {
     'revoke-reader': { assignmentId: guid(8), reportReaderAppRoleId: role.id },
     'reset-publisher-credential': { publisherClientId: guid(10) },
     'restore-owned-bundle': { retainedManifestSha256: retainedDigest, ownershipReceiptSha256: sha256(jsonBytes(ownership)) },
+    'cleanup-owned-site': { ownershipReceiptSha256: sha256(jsonBytes(ownership)) },
   }[operation];
   const intent = {
     schemaVersion: '1.0', operation, siteResourceId: target.siteResourceId, tenantId: target.tenantId,
@@ -79,18 +80,24 @@ function fixture(t, operation) {
       args.push(receiptPath);
     }
     if (operation === 'restore-owned-bundle') args.push(retainedPath, ownershipPath);
+    if (operation === 'cleanup-owned-site') args.push(ownershipPath);
     return reviewLifecycle(args);
   }
   function observation() {
     const plan = run('plan');
     assert.equal(plan.state, 'reviewed-offline-plan');
-    const after = structuredClone(before);
+    let after = structuredClone(before);
     if (operation === 'revoke-reader') after.readerAssignments.pop();
     if (operation === 'restore-owned-bundle') {
       after.deploymentId = 'prod-after';
       after.activeManifestSha256 = retainedDigest;
     }
     const evidence = { operationReference: 'synthetic-provider-readback' };
+    if (operation === 'cleanup-owned-site') {
+      after = { siteResourceId: target.siteResourceId, tenantId: target.tenantId, httpStatus: 404,
+        reportReaderRole: after.reportReaderRole, readerAssignments: after.readerAssignments };
+      evidence.absenceCheckReference = 'synthetic-exact-site-get';
+    }
     if (operation === 'reset-publisher-credential') Object.assign(evidence, {
       publisherClientId: guid(10), previousCredential: 'rejected', replacementCredential: 'accepted',
     });
@@ -102,7 +109,7 @@ function fixture(t, operation) {
   return { run, observation, intent, ownershipPath, ownership, retainedPath };
 }
 
-for (const operation of ['revoke-reader', 'reset-publisher-credential', 'restore-owned-bundle']) {
+for (const operation of ['revoke-reader', 'reset-publisher-credential', 'restore-owned-bundle', 'cleanup-owned-site']) {
   test(`${operation} verifies exact offline after-state`, (t) => {
     const scenario = fixture(t, operation);
     const observation = scenario.observation();
@@ -210,4 +217,28 @@ test('verification accepts both copies of a large inventory admitted at planning
   const observation = scenario.observation();
   assert.ok(jsonBytes(observation).length > 256 * 1024);
   assert.equal(scenario.run('verify', observation).state, 'offline-contract-matched');
+});
+
+test('cleanup refuses an adopted site or a foreign site absence receipt', (t) => {
+  const scenario = fixture(t, 'cleanup-owned-site');
+  const observation = scenario.observation();
+  observation.after.siteResourceId = target.siteResourceId.replace('/fixture/', '/foreign/');
+  assert.throws(() => scenario.run('verify', observation));
+  scenario.ownership.ownership = 'adopted';
+  fs.writeFileSync(scenario.ownershipPath, jsonBytes(scenario.ownership));
+  scenario.intent.change.ownershipReceiptSha256 = sha256(jsonBytes(scenario.ownership));
+  assert.throws(() => scenario.run('plan'));
+});
+
+test('cleanup requires exact absence and unchanged directory authority', (t) => {
+  const scenario = fixture(t, 'cleanup-owned-site');
+  const observation = scenario.observation();
+  observation.after.httpStatus = 403;
+  assert.throws(() => scenario.run('verify', observation));
+  observation.after.httpStatus = 404;
+  observation.after.readerAssignments.pop();
+  assert.throws(() => scenario.run('verify', observation));
+  observation.after.readerAssignments = observation.before.readerAssignments;
+  observation.result.absenceCheckReference = observation.result.operationReference;
+  assert.throws(() => scenario.run('verify', observation));
 });

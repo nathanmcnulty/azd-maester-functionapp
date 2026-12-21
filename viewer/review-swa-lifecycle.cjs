@@ -6,7 +6,7 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const REFERENCE = /^[A-Za-z0-9_-]{1,128}$/;
 const SITE = /^\/subscriptions\/[0-9a-f-]{36}\/resourceGroups\/[A-Za-z0-9._()-]{1,90}\/providers\/Microsoft\.Web\/staticSites\/[A-Za-z0-9-]{1,60}$/;
-const operations = ['revoke-reader', 'reset-publisher-credential', 'restore-owned-bundle'];
+const operations = ['revoke-reader', 'reset-publisher-credential', 'restore-owned-bundle', 'cleanup-owned-site'];
 
 function requireCondition(condition, message) {
   if (!condition) throw new Error(message);
@@ -73,6 +73,16 @@ function checkTarget(intent, manifest) {
   'Verified artifact did not match the selected production site and reader application.');
 }
 
+function checkOwnership(intent, before, ownershipPath) {
+  const ownership = readJson(ownershipPath, intent.change.ownershipReceiptSha256);
+  shape(ownership, ['schemaVersion', 'ownership', 'siteResourceId', 'tenantId', 'creationReference', 'marker'],
+    'Invalid site ownership receipt.');
+  requireCondition(ownership.schemaVersion === '1.0' && ownership.ownership === 'created' &&
+    ownership.siteResourceId === intent.siteResourceId && ownership.tenantId === intent.tenantId &&
+    matches(REFERENCE, ownership.creationReference) && matches(GUID, ownership.marker) &&
+    ownership.marker === before.ownershipMarker, 'The retained ownership receipt does not cover the observed site.');
+}
+
 function planLifecycle(intent, currentPath, retainedPath, ownershipPath, contract) {
   shape(intent, ['schemaVersion', 'operation', 'siteResourceId', 'tenantId', 'readerResourceId', 'currentManifestSha256',
     'before', 'change'], 'Invalid lifecycle intent.');
@@ -100,7 +110,7 @@ function planLifecycle(intent, currentPath, retainedPath, ownershipPath, contrac
     requireCondition(matches(GUID, intent.change.publisherClientId) &&
       ![current.target.applicationClientId, current.target.federatedIdentityClientId].includes(intent.change.publisherClientId),
     'Publisher authority must be separate from the reader application and federated identity.');
-  } else {
+  } else if (intent.operation === 'restore-owned-bundle') {
     shape(intent.change, ['retainedManifestSha256', 'ownershipReceiptSha256'], 'Invalid owned rollback intent.');
     requireCondition(matches(HASH, intent.change.retainedManifestSha256) &&
       intent.change.retainedManifestSha256 === current.previous.artifactSha256 &&
@@ -111,14 +121,12 @@ function planLifecycle(intent, currentPath, retainedPath, ownershipPath, contrac
     requireCondition(same(current.target, retained.target) && same(current.sourceHashes, retained.sourceHashes) &&
       same(codeAndAuth(current), codeAndAuth(retained)) && retained.projection.generation === current.previous.generation,
     'Rollback would change the approved target, authorization or executable files.');
-    const ownership = readJson(ownershipPath, intent.change.ownershipReceiptSha256);
-    shape(ownership, ['schemaVersion', 'ownership', 'siteResourceId', 'tenantId', 'creationReference', 'marker'],
-      'Invalid site ownership receipt.');
-    requireCondition(ownership.schemaVersion === '1.0' && ownership.ownership === 'created' &&
-      ownership.siteResourceId === intent.siteResourceId && ownership.tenantId === intent.tenantId &&
-      matches(REFERENCE, ownership.creationReference) && matches(GUID, ownership.marker) &&
-      ownership.marker === before.ownershipMarker, 'The retained ownership receipt does not cover the observed site.');
+    checkOwnership(intent, before, ownershipPath);
     afterSha256 = intent.change.retainedManifestSha256;
+  } else {
+    shape(intent.change, ['ownershipReceiptSha256'], 'Invalid owned cleanup intent.');
+    checkOwnership(intent, before, ownershipPath);
+    afterSha256 = null;
   }
 
   const binding = { ...intent, before, afterManifestSha256: afterSha256, afterReaderAssignments: afterAssignments };
@@ -133,8 +141,24 @@ function verifyLifecycle(plan, receipt) {
     receipt.siteResourceId === intent.siteResourceId && receipt.tenantId === intent.tenantId,
   'Lifecycle observation did not match the reviewed plan and target.');
   const before = normalizeSnapshot(receipt.before, intent.readerResourceId);
-  const after = normalizeSnapshot(receipt.after, intent.readerResourceId);
   requireCondition(same(before, intent.before), 'Observed before-state changed after review.');
+  if (intent.operation === 'cleanup-owned-site') {
+    shape(receipt.after, ['siteResourceId', 'tenantId', 'httpStatus', 'reportReaderRole', 'readerAssignments'],
+      'Invalid owned cleanup observation.');
+    const remaining = normalizeSnapshot({
+      ...before, reportReaderRole: receipt.after.reportReaderRole, readerAssignments: receipt.after.readerAssignments,
+    }, intent.readerResourceId);
+    requireCondition(receipt.after.siteResourceId === intent.siteResourceId &&
+      receipt.after.tenantId === intent.tenantId && receipt.after.httpStatus === 404 && same(before, remaining),
+    'Cleanup must verify absence of the exact owned site and preserve reader authority.');
+    shape(receipt.result, ['operationReference', 'absenceCheckReference'], 'Invalid cleanup evidence reference.');
+    requireCondition(matches(REFERENCE, receipt.result.operationReference) &&
+      matches(REFERENCE, receipt.result.absenceCheckReference) &&
+      receipt.result.operationReference !== receipt.result.absenceCheckReference,
+    'Cleanup requires a separate sanitized absence readback.');
+    return { state: 'offline-contract-matched', operation: intent.operation, planSha256: plan.planSha256 };
+  }
+  const after = normalizeSnapshot(receipt.after, intent.readerResourceId);
   requireCondition(after.activeManifestSha256 === intent.afterManifestSha256 &&
     after.ownershipMarker === before.ownershipMarker && same(after.reportReaderRole, before.reportReaderRole) &&
     same(after.readerAssignments, intent.afterReaderAssignments),
@@ -159,9 +183,12 @@ function main(args) {
   const intent = readJson(intentPath, intentSha256);
   const isRollback = intent.operation === 'restore-owned-bundle';
   const receiptPath = mode === 'verify' ? evidencePaths.shift() : undefined;
-  requireCondition((mode === 'plan' || receiptPath) && evidencePaths.length === (isRollback ? 2 : 0),
-    'Owned rollback requires the retained bundle and its ownership receipt.');
-  const [retainedPath, ownershipPath] = evidencePaths;
+  const isCleanup = intent.operation === 'cleanup-owned-site';
+  const expectedEvidenceCount = isRollback ? 2 : Number(isCleanup);
+  requireCondition((mode === 'plan' || receiptPath) && evidencePaths.length === expectedEvidenceCount,
+    'Owned operations require their exact retained evidence.');
+  const retainedPath = isRollback ? evidencePaths[0] : undefined;
+  const ownershipPath = isRollback ? evidencePaths[1] : evidencePaths[0];
   const plan = planLifecycle(intent, currentPath, retainedPath, ownershipPath, loadSwaContract());
   // Verification compares two inventories of the size admitted by the intent.
   if (mode === 'verify') return verifyLifecycle(plan, readJson(receiptPath, undefined, 1024 * 1024));
