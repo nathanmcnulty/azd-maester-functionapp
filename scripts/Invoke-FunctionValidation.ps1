@@ -8,7 +8,8 @@ param(
   [string]$StorageAccountName,
   [ValidateRange(1, 120)][int]$TimeoutMinutes = 15,
   [guid]$ApprovedDriftRunId,
-  [switch]$PassThru
+  [switch]$PassThru,
+  [switch]$SingleAttempt
 )
 
 Set-StrictMode -Version Latest
@@ -95,26 +96,42 @@ $accepted = $false
 while ((Get-Date) -lt $triggerDeadline) {
   # A target failure is terminal, including after waits for the worker to start.
   $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
-  try {
-    if ($approvedDrift) {
-      $subscriptionUri = "https://management.azure.com/subscriptions/${SubscriptionId}?api-version=2022-12-01"
-      $selected = Invoke-RestMethod -Method GET -Uri $subscriptionUri -Headers $armHeaders -ErrorAction Stop
-      if (-not $selected -or -not $selected.PSObject.Properties['subscriptionId'] -or
-          -not $selected.PSObject.Properties['tenantId'] -or -not $selected.PSObject.Properties['state'] -or
-          $selected.subscriptionId -ne $SubscriptionId -or $selected.tenantId -ne $TenantId -or $selected.state -cne 'Enabled') {
-        throw 'The selected ARM subscription must match the approved tenant and be Enabled.'
-      }
+  if ($approvedDrift -or $SingleAttempt) {
+    $subscriptionUri = "https://management.azure.com/subscriptions/${SubscriptionId}?api-version=2022-12-01"
+    $selected = Invoke-RestMethod -Method GET -Uri $subscriptionUri -Headers $armHeaders -ErrorAction Stop
+    if (-not $selected -or -not $selected.PSObject.Properties['subscriptionId'] -or
+        -not $selected.PSObject.Properties['tenantId'] -or -not $selected.PSObject.Properties['state'] -or
+        $selected.subscriptionId -ne $SubscriptionId -or $selected.tenantId -ne $TenantId -or $selected.state -cne 'Enabled') {
+      throw 'The selected ARM subscription must match the approved tenant and be Enabled.'
     }
+  }
+  $requestOptions = @{}
+  if ($SingleAttempt) {
+    $requestOptions = @{
+      MaximumRedirection = 0
+      MaximumRetryCount = 0
+      ConnectionTimeoutSeconds = 60
+      OperationTimeoutSeconds = 60
+    }
+    Write-Host "Submitting Function validation request '$validationId' once."
+  }
+  $response = $null
+  try {
     $response = Invoke-WebRequest -Uri $triggerUrl -Method POST -Headers @{
       'x-functions-key' = $masterKey
       'Content-Type' = 'application/json'
-    } -Body $body -UseBasicParsing -ErrorAction Stop
+    } -Body $body -UseBasicParsing -ErrorAction Stop @requestOptions
     if ([int]$response.StatusCode -ne 202) { throw "Validation trigger returned unexpected HTTP $($response.StatusCode)." }
     $accepted = $true
     break
   }
   catch {
     $code = Get-HttpStatusCode $_
+    if ($SingleAttempt) {
+      if ($null -eq $code -and $null -ne $response) { $code = [int]$response.StatusCode }
+      $outcome = if ($null -ne $code) { "HTTP $code" } else { 'no confirmed HTTP response' }
+      throw "Function validation POST for request '$validationId' returned $outcome. Reconcile the private claim and receipt before any new request."
+    }
     if ($approvedDrift -or $code -notin @(404, 500, 502, 503, 504)) { throw }
     Start-Sleep -Seconds 20
   }

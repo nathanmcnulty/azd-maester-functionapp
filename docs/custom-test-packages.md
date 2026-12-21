@@ -34,6 +34,8 @@ On an enabled run, the runner verifies the packaged manifest and archive, checks
 
 For an approved custom package invoked through `MaesterValidationTrigger`, the report is created at `archive/validation/<validationId>.html.gz` in private storage. Before assessment, the invocation must create `validation/claims/<validationId>.json` in the existing private validation container. Only the invocation that confirms creation may publish the create-only terminal receipt at `validation/<validationId>.json`, and it records success only after the archive upload succeeds. Keep the claim after failure or an uncertain result and use a fresh request ID to run validation again. Ordinary runs and scheduled custom runs continue to use their existing report destinations.
 
+For a bounded native validation, use `scripts/Invoke-FunctionValidation.ps1 -SingleAttempt` with the exact approved subscription, tenant, resource group, Function App, and storage account. The command logs the request ID before submitting one trigger POST, with redirects and HTTP retries disabled. After HTTP 202 it only polls the private receipt. On an uncertain submission, retain the request ID and reconcile the private claim and receipt before approving any new request.
+
 The normal azd hooks keep custom tests off and build Maester 2.2.0. The [offline Maester 3.0.0 qualification build](maester-300-qualification.md) is separate and rejects custom test activation. Hosted custom execution on Linux PowerShell 7.6 still requires approval for the exact reviewed package and permissions, plus verification of the run, report delivery and cleanup.
 
 ## Validate offline

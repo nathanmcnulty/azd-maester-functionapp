@@ -26,7 +26,10 @@ function Throw-Http404 {
   throw $errorValue
 }
 function Invoke-WebRequest {
-  param($Uri, $Method, $Headers, $Body, [switch]$UseBasicParsing, $ErrorAction)
+  param(
+    $Uri, $Method, $Headers, $Body, [switch]$UseBasicParsing, $ErrorAction,
+    $MaximumRedirection, $MaximumRetryCount, $ConnectionTimeoutSeconds, $OperationTimeoutSeconds
+  )
   if ($Method -eq 'HEAD') {
     if ($env:VALIDATION_TEST_MODE -eq 'collision') { return [pscustomobject]@{ StatusCode = 200 } }
     if ($env:VALIDATION_TEST_MODE -in @('forbidden', 'approved-forbidden')) {
@@ -39,6 +42,31 @@ function Invoke-WebRequest {
   if ($Method -eq 'POST' -and $Uri -like '*/admin/functions/MaesterValidationTrigger') {
     Write-Host 'trigger-post-attempted'
     $global:requestId = ($Body | ConvertFrom-Json).input
+    if ($env:VALIDATION_TEST_MODE -like 'single-*') {
+      if (-not $global:armSubscriptionChecked) { throw 'Single attempt lacked a fresh ARM subscription check.' }
+      if ($MaximumRedirection -ne 0 -or $MaximumRetryCount -ne 0 -or
+          $ConnectionTimeoutSeconds -ne 60 -or $OperationTimeoutSeconds -ne 60 -or $ErrorAction -ne 'Stop') {
+        throw 'Single attempt lacked explicit transport controls.'
+      }
+      if ($env:VALIDATION_TEST_MODE -eq 'single-response-lost') {
+        throw 'simulated response lost after provider accepted the request'
+      }
+      if ($env:VALIDATION_TEST_MODE -eq 'single-unexpected-status') {
+        return [pscustomobject]@{ StatusCode = 200 }
+      }
+      if ($env:VALIDATION_TEST_MODE -match '^single-http-(\d{3})$') {
+        $errorValue = [Exception]::new('simulated response with private body')
+        $errorValue | Add-Member -MemberType NoteProperty -Name Response -Value ([pscustomobject]@{ StatusCode = [int]$Matches[1] })
+        throw $errorValue
+      }
+    }
+    if ($env:VALIDATION_TEST_MODE -eq 'legacy-retry' -and -not $global:attempted) {
+      if ($ErrorAction -ne 'Stop' -or $null -ne $MaximumRedirection -or $null -ne $MaximumRetryCount) {
+        throw 'Legacy transport behavior changed.'
+      }
+      $global:attempted = $true
+      Throw-Http404
+    }
     if ($env:VALIDATION_TEST_MODE -like 'approved*') {
       if (-not $global:armSubscriptionChecked) { throw 'Approved request lacked a fresh ARM subscription check.' }
       if (-not $global:requestId.StartsWith('approved-drift:', [StringComparison]::Ordinal)) {
@@ -67,7 +95,7 @@ function Invoke-RestMethod {
       state = 'Enabled'
     }
     switch ($env:VALIDATION_TEST_MODE) {
-      'approved-disabled' { $response.state = 'Disabled' }
+      { $_ -in @('approved-disabled', 'single-disabled') } { $response.state = 'Disabled' }
       'approved-foreign-tenant' { $response.tenantId = '44444444-4444-4444-8444-444444444444' }
       'approved-foreign-subscription' { $response.subscriptionId = '44444444-4444-4444-8444-444444444444' }
       'approved-missing-state' { $response.Remove('state') }
@@ -85,7 +113,8 @@ function Invoke-RestMethod {
     return [pscustomobject]@{ name = 'sttest' }
   }
   if ($Uri -like 'https://sttest.blob.core.windows.net/validation/*.json') {
-    if ($env:VALIDATION_TEST_MODE -eq 'missing') { Throw-Http404 }
+    Write-Host 'receipt-read-attempted'
+    if ($env:VALIDATION_TEST_MODE -in @('missing', 'single-missing')) { Throw-Http404 }
     $receiptId = if ($env:VALIDATION_TEST_MODE -eq 'stale') { [guid]::NewGuid().ToString('D') } else { $global:requestId }
     $state = if ($env:VALIDATION_TEST_MODE -eq 'failed') { 'Failed' } else { 'Succeeded' }
     return [pscustomobject]@{
@@ -105,6 +134,7 @@ try {
   if ($env:VALIDATION_TEST_MODE -like 'approved*') {
     $validationParameters.ApprovedDriftRunId = [guid]'33333333-3333-4333-8333-333333333333'
   }
+  if ($env:VALIDATION_TEST_MODE -like 'single-*') { $validationParameters.SingleAttempt = $true }
   switch ($env:VALIDATION_TEST_MODE) {
     'success' { $validationParameters.Remove('TenantId') }
     'approved' { $env:AZURE_TENANT_ID = '44444444-4444-4444-8444-444444444444' }
