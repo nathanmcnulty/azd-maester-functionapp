@@ -4,8 +4,9 @@ Describe 'Function deployment ZIP portability' -Skip:$IsWindows {
     @{ Plan = 'B1'; FileMode = 0x180; ExecutableMode = 0x1C0 }
   ) {
     $repo = Split-Path $PSScriptRoot -Parent
-    $scripts = Join-Path $TestDrive 'scripts'
-    $src = Join-Path $TestDrive 'src'
+    $caseRoot = Join-Path $TestDrive $Plan
+    $scripts = Join-Path $caseRoot 'scripts'
+    $src = Join-Path $caseRoot 'src'
     $null = New-Item -ItemType Directory -Path $scripts
     Copy-Item -LiteralPath (Join-Path $repo 'src') -Destination $src -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'scripts/New-MaesterFunctionPackage.ps1') -Destination $scripts
@@ -21,7 +22,7 @@ Describe 'Function deployment ZIP portability' -Skip:$IsWindows {
 
     $executable = 'MaesterTimerTrigger/run.ps1'
     [IO.File]::SetUnixFileMode((Join-Path $src $executable), ($ownerReadWrite -bor [IO.UnixFileMode]::UserExecute))
-    $package = & (Join-Path $scripts 'New-MaesterFunctionPackage.ps1') -TemporaryRoot $TestDrive -Plan $Plan
+    $package = & (Join-Path $scripts 'New-MaesterFunctionPackage.ps1') -TemporaryRoot $caseRoot -Plan $Plan
     $zip = [IO.Compression.ZipFile]::OpenRead($package.Path)
     try {
       $hostEntry = $zip.GetEntry('host.json')
