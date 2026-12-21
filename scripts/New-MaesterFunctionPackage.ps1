@@ -25,7 +25,8 @@ $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1', 'MaesterTimerTrigger/Invoke-MaesterRun.ps1',
-    'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1') {
+    'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1', 'Maester.AssessmentHealth.psm1',
+    'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1', 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
     throw "Required function app file is missing: $file"
   }
@@ -90,32 +91,18 @@ try {
   }
 
   $zipPath = Join-Path $workspace 'function-app.zip'
-  if ($IsWindows) {
-    [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipPath)
-  } else {
-    $zipOptions = [IO.FileStreamOptions]::new()
-    $zipOptions.Mode = [IO.FileMode]::CreateNew
-    $zipOptions.Access = [IO.FileAccess]::ReadWrite
+  $zipOptions = [IO.FileStreamOptions]::new()
+  $zipOptions.Mode = [IO.FileMode]::CreateNew
+  $zipOptions.Access = [IO.FileAccess]::ReadWrite
+  if (-not $IsWindows) {
     $zipOptions.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
-    $zipStream = [IO.File]::Open($zipPath, $zipOptions)
-    try {
-      [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipStream)
-      $archive = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Update, $true)
-      try {
-        # Flex extracts these modes. Store regular files as 0644 while keeping staging private.
-        foreach ($entry in $archive.Entries) {
-          if ($entry.Name) {
-            $entry.ExternalAttributes = ($entry.ExternalAttributes -band 0xFFFF) -bor 0x81A40000
-          }
-        }
-      }
-      finally {
-        $archive.Dispose()
-      }
-    }
-    finally {
-      $zipStream.Dispose()
-    }
+  }
+  $zipStream = [IO.File]::Open($zipPath, $zipOptions)
+  try { [IO.Compression.ZipFile]::CreateFromDirectory($stagingPath, $zipStream) }
+  finally { $zipStream.Dispose() }
+  if ($Plan -eq 'FC1' -and ($IsLinux -or $IsMacOS)) {
+    . (Join-Path $PSScriptRoot 'Set-FunctionFlexArchivePermissions.ps1')
+    Set-FunctionFlexArchivePermissions -Path $zipPath
   }
   Remove-Item -LiteralPath $stagingPath -Recurse -Force
   [pscustomobject]@{
