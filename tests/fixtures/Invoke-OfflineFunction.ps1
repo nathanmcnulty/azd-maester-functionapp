@@ -433,7 +433,8 @@ else {
 
 try {
   & "$App/MaesterValidationTrigger/run.ps1" -ValidationRequest $validationId -TriggerMetadata @{
-    sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = $invocationId }
+    FunctionName = 'MaesterValidationTrigger'
+    InvocationId = $invocationId
   } | ForEach-Object {
     if ($staleEvidence -and $_ -match '^\[\d+:\d+\] Temp output folder: (.+)$') {
       $script:seededEvidencePath = Join-Path $Matches[1] $staleEvidence.Name
