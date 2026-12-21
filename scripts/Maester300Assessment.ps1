@@ -69,7 +69,10 @@ function ConvertFrom-Maester300Evidence {
     throw "Maester 3.0 $Source returned no executed controls."
   }
 
-  [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows }
+  foreach ($row in $rows.Values) {
+    Assert-MaesterAssessmentRowHealth -Row $row -Format $row.Format
+  }
+  [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows; Counts = $counts }
 }
 
 function Invoke-Maester300Assessment {
@@ -80,6 +83,7 @@ function Invoke-Maester300Assessment {
   $ErrorActionPreference = 'Stop'
   $emptyTests = Join-Path $OutputDirectory 'no-custom-tests'
   $null = New-Item -ItemType Directory -Path $emptyTests
+  $junitPath = Join-Path $OutputDirectory 'pester-junit.xml'
   $parameters = @{
     Path                 = $emptyTests
     Config               = @{}
@@ -91,6 +95,7 @@ function Invoke-Maester300Assessment {
     DisableTelemetry     = $true
     NonInteractive       = $true
     PassThru             = $true
+    PesterConfiguration  = @{ TestResult = @{ Enabled = $true; OutputFormat = 'JUnitXml'; OutputPath = $junitPath; OutputEncoding = 'UTF8' } }
   }
 
   $output = @(Invoke-Maester @parameters 2>&1)
@@ -117,6 +122,9 @@ function Invoke-Maester300Assessment {
       throw "Maester 3.0 JSON disagrees with pass-through for '$($row.Id)'."
     }
   }
+
+  $junit = Get-MaesterAssessmentJUnit -JunitPath $junitPath -Merged
+  Assert-MaesterAssessmentJUnitCounts -JUnit $junit -Counts $result.Counts
 
   $report = Get-Item -LiteralPath (Join-Path $OutputDirectory 'assessment.html') -ErrorAction Stop
   if ($report.PSIsContainer -or $report.Length -le 0) { throw 'Maester 3.0 generated no nonempty HTML report.' }

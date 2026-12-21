@@ -32,6 +32,7 @@ try {
     }
 
     $scenarios = if ($candidate) {
+      'CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit', 'CandidateJUnitErrorNode', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure'
       'Finding', 'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
       'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
       'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'
@@ -50,7 +51,7 @@ try {
         }
       }
     }
-    else { 'Rollback' }
+    else { 'Rollback', 'LegacyEmittedError', 'LegacyAuthorization', 'LegacyStructuredError', 'LegacyIncomplete' }
     foreach ($scenario in $scenarios) {
       $workspace = Join-Path $work $scenario
       $null = New-Item -ItemType Directory -Path $workspace
