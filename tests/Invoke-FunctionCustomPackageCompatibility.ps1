@@ -89,7 +89,7 @@ Describe 'Inert reviewed package' {
     $baselineTimer = Get-Content -LiteralPath (Join-Path $baselineRoot $timerRelative) -Raw
     $import = [regex]::Match($baselineTimer, "(?m)^.*Import-LockedModule -Name 'Maester' -Version '2\.2\.0'.*$")
     $selectionStart = $baselineTimer.IndexOf('$moduleRoot = $maesterModule.ModuleBase', [StringComparison]::Ordinal)
-    $selectionEnd = $baselineTimer.IndexOf('if (-not $customPackage)', $selectionStart)
+    $selectionEnd = $baselineTimer.IndexOf('if ($driftRequest)', $selectionStart)
     if (-not $import.Success -or $selectionStart -le 0 -or $selectionEnd -le $selectionStart) {
       throw 'Could not isolate the packaged timer import and test selection.'
     }
