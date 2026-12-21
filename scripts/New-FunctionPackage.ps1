@@ -15,8 +15,8 @@ $ErrorActionPreference = 'Stop'
 function Set-FunctionFlexArchivePermissions {
   param([Parameter(Mandatory)][string]$Path)
 
-  # Flex mounts the ZIP under another identity. Adjust entries without changing
-  # source or staging permissions, before calculating the approval hash.
+  # Flex mounts the ZIP under another identity. Make the archive entries readable
+  # while preserving source and staging permissions.
   $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Update)
   try {
     foreach ($entry in $archive.Entries) {
