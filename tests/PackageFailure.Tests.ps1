@@ -43,7 +43,7 @@ function az {
       @($output) -join "`n" | Should -Match 'failed SHA-256 verification'
       (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'download-attempted')) | Should -BeTrue
       (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'az-called')) | Should -BeFalse
-      @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 0
+      @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 0
   }
 
   It 'rejects a partial approved drift build before downloading or deploying' {
@@ -90,6 +90,7 @@ Describe 'Unconfirmed Function deployment' {
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-MaesterFunctionPackage.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/vendor') -Destination $scripts -Recurse
     '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $src 'host.json')
     '@{}' | Set-Content (Join-Path $src 'requirements.psd1')
@@ -247,7 +248,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $LASTEXITCODE | Should -Be 1
     ($output -join "`n") | Should -Match 'did not confirm completion'
     @(Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')).Count | Should -Be 1
-    $preserved = @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip')
+    $preserved = @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip')
     $preserved.Count | Should -Be 1
     (Get-FileHash $preserved[0].FullName -Algorithm SHA256).Hash |
       Should -BeExactly (Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submitted.sha256'))
@@ -267,7 +268,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     try { $null = & pwsh -NoProfile -File $dispatchHarnessPath 2>&1 } finally { $env:PATH = $oldPath }
     $LASTEXITCODE | Should -Be 0
     @(Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')).Count | Should -Be 1
-    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 0
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 0
   }
   It 'drains large subprocess output and preserves literal deployment arguments' {
     $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -282,7 +283,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $LASTEXITCODE | Should -Be 0
     (Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'arguments.json') -Raw | ConvertFrom-Json) | Should -Contain "rg'quoted"
     $output.Count | Should -BeGreaterThan 1000
-    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 0
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 0
   }
   It 'kills a hanging subprocess tree at the local deadline and preserves the package' {
     $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -300,7 +301,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $elapsed.Elapsed.TotalSeconds | Should -BeLessThan 30
     ($output -join "`n") | Should -Match 'local deadline'
     @(Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')).Count | Should -Be 1
-    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 1
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 1
     $processIds = @(
       [int](Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'stub.pid'))
       [int](Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'child.pid'))
@@ -330,6 +331,6 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $LASTEXITCODE | Should -Be 1
     ($output -join "`n") | Should -Match 'unsupported shell-expansion'
     (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')) | Should -BeFalse
-    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 1
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 1
   }
 }

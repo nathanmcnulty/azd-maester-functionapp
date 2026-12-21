@@ -31,7 +31,11 @@ param(
 
   [Parameter(Mandatory = $false)]
   [ValidateRange(1, 3600)]
-  [int]$DeploymentTimeoutSeconds = 600
+  [int]$DeploymentTimeoutSeconds = 600,
+
+  [switch]$EnableCustomTests,
+  [string]$CustomPackageRoot,
+  [string]$CustomManifestSha256
 )
 
 Set-StrictMode -Version Latest
@@ -39,6 +43,10 @@ $ErrorActionPreference = 'Stop'
 
 $driftParameters = @('ApprovedDriftApprovalPath','ApprovedDriftApprovalSha256','ApprovedDriftInputRoot','ApprovedDriftOutputPath','ApprovedDriftModulePackageDirectory')
 $buildApprovedDrift = @($driftParameters.Where({ $PSBoundParameters.ContainsKey($_) })).Count -gt 0
+if ($buildApprovedDrift -and ($EnableCustomTests -or $PSBoundParameters.ContainsKey('CustomPackageRoot') -or
+    $PSBoundParameters.ContainsKey('CustomManifestSha256'))) {
+  throw 'Approved drift and custom test package arguments cannot be combined.'
+}
 if ($buildApprovedDrift) {
   foreach ($parameter in $driftParameters) {
     if (-not $PSBoundParameters.ContainsKey($parameter) -or [string]::IsNullOrWhiteSpace($PSBoundParameters[$parameter])) {
@@ -58,7 +66,7 @@ if ($buildApprovedDrift) {
 }
 else {
   Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
-  if ([string]::IsNullOrWhiteSpace($TenantId)) { $TenantId = $env:AZURE_TENANT_ID }
+  if (-not $PSBoundParameters.ContainsKey('TenantId')) { $TenantId = $env:AZURE_TENANT_ID }
   if ([string]::IsNullOrWhiteSpace($TenantId)) {
     throw 'TenantId is required. Pass -TenantId or set AZURE_TENANT_ID to the expected tenant.'
   }
@@ -102,6 +110,9 @@ if ($buildApprovedDrift) {
     Copy-Item -Path $srcPath -Destination $stagingPath -Recurse -Force
 
     # An explicit, independently approved input is the only package opt-in.
+    if (Test-Path -LiteralPath (Join-Path $stagingPath '_maester-custom')) {
+      throw 'The Function source tree must not contain an approved custom test package.'
+    }
     if (Test-Path -LiteralPath (Join-Path $stagingPath 'ApprovedDrift')) {
       throw 'The Function source tree must not contain an approved drift package.'
     }
@@ -190,9 +201,18 @@ if ($buildApprovedDrift) {
   }
 }
 
-$zipFileName = "function-app-deploy-$(Get-Date -Format 'yyyyMMddHHmmss')-$([guid]::NewGuid().ToString('N')).zip"
-$zipPath = Join-Path -Path $temporaryRoot -ChildPath $zipFileName
-& (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $zipPath
+$packageOptions = @{
+  Plan = $Plan
+  IncludeExchange = $IncludeExchange
+  IncludeTeams = $IncludeTeams
+  TemporaryRoot = $temporaryRoot
+}
+foreach ($name in 'EnableCustomTests', 'CustomPackageRoot', 'CustomManifestSha256') {
+  if ($PSBoundParameters.ContainsKey($name)) { $packageOptions[$name] = $PSBoundParameters[$name] }
+}
+$package = & (Join-Path $PSScriptRoot 'New-MaesterFunctionPackage.ps1') @packageOptions
+$zipPath = $package.Path
+Write-Host "Deployment package SHA-256: $($package.Sha256)"
 
 function ConvertTo-PowerShellLiteral {
   param([Parameter(Mandatory = $true)][string]$Value)
@@ -324,15 +344,17 @@ if ($deployExitCode -ne 0) {
 
 Write-Host "Function code deployed successfully to '$FunctionAppName'."
 
-# Clean up temp artifacts
+# Preserve the private workspace on an unconfirmed submission and remove it only after success.
 try {
-  $temporaryPrefix = $temporaryRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+  $workspace = [IO.Path]::GetFullPath($package.Workspace)
+  $parent = [IO.Path]::GetDirectoryName($workspace)
   $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-  if (-not [IO.Path]::GetFullPath($zipPath).StartsWith($temporaryPrefix, $comparison)) {
-    throw 'Temporary artifact cleanup target is outside the selected temporary directory.'
+  if (-not [string]::Equals($parent, [IO.Path]::TrimEndingDirectorySeparator($temporaryRoot), $comparison) -or
+      -not [string]::Equals([IO.Path]::GetFullPath($zipPath), (Join-Path $workspace 'function-app.zip'), $comparison)) {
+    throw 'Temporary artifact cleanup target is outside the selected package workspace.'
   }
-  Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction Stop
 }
 catch {
-  Write-Verbose "Could not remove temporary deployment artifacts."
+  Write-Verbose 'Could not remove temporary deployment artifacts.'
 }

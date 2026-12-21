@@ -29,7 +29,11 @@ $stagingPath = Join-Path ([IO.Path]::GetTempPath()) "func-staging-$([guid]::NewG
 $temporaryZip = "$zipFullPath.$([guid]::NewGuid().ToString('N')).tmp"
 $ownsZip = $false
 try {
-  Copy-Item -LiteralPath $srcPath -Destination $stagingPath -Recurse -Force
+  $null = New-Item -ItemType Directory -Path $stagingPath
+  # This builder never carries an approved custom test package.
+  Get-ChildItem -LiteralPath $srcPath -Force | Where-Object Name -NE '_maester-custom' | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $stagingPath -Recurse -Force
+  }
   if ((Test-Path -LiteralPath (Join-Path $stagingPath 'ApprovedDrift')) -or
       (Test-Path -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Maester300Assessment.ps1'))) {
     throw 'The Function source tree must not contain pre-staged approved drift or Maester 3.0 content.'
