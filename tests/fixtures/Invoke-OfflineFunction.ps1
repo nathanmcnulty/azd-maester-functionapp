@@ -185,7 +185,13 @@ function Test-Fixture1002 {
 "@ | Set-Content -LiteralPath "$custom/Test.FIXTURE.1002.ps1"
   }
   $junitPath = $PesterConfiguration.TestResult.OutputPath
-  if ($junitPath -cne (Join-Path $OutputFolder 'pester-junit.xml')) { throw 'Candidate did not select a request-local JUnit receipt.' }
+  if ($junitPath -cne (Join-Path $OutputFolder 'pester-engine.xml') -or $PesterConfiguration.TestResult.OutputFormat -cne 'NUnit3') {
+    throw 'Candidate did not request a raw, request-local Pester engine witness.'
+  }
+  if ($Scenario -eq 'CandidateDiscoveryFailure') {
+    "BeforeDiscovery { throw [IO.IOException]::new('Synthetic discovery failure.') }" |
+      Set-Content -LiteralPath "$custom/FailedDiscovery.Tests.ps1"
+  }
   $PSBoundParameters.Path = $custom
   $assessment = Maester\Invoke-Maester @PSBoundParameters -SkipBuiltIn
   $typed = if ($hasNativeError) { 'Error' } else { 'Passed' }
@@ -202,12 +208,6 @@ function Test-Fixture1002 {
         $native.Count -ne $expectedNativeCount -or
         ($expectedNativeCount -and ($native[0].Format -cne 'Native' -or $native[0].Result -cne $typed))) {
       throw "Unexpected typed outputs: $($evidence.Tests | Select-Object Id, Format, Result, ReasonCode, ReasonDetail, Diagnostics | ConvertTo-Json -Compress)."
-    }
-  }
-  if ($hasNativeError) {
-    $junit = [xml](Get-Content -LiteralPath $junitPath -Raw)
-    if (-not $junit.SelectSingleNode("//testcase[contains(@name,'FIXTURE.1002:')]/skipped")) {
-      throw 'The native runtime error did not reproduce the JUnit skip.'
     }
   }
   if ((Get-Item -LiteralPath "$OutputFolder/assessment.md").Length -le 0) {
@@ -227,13 +227,13 @@ function Test-Fixture1002 {
   }
   if ($Scenario -eq 'CandidateJUnitErrorNode') {
     $junit = [xml](Get-Content -LiteralPath $junitPath -Raw)
-    $case = $junit.SelectSingleNode('//testcase')
+    $case = $junit.SelectSingleNode('//test-case')
     $null = $case.AppendChild($junit.CreateElement('error'))
     $junit.Save($junitPath)
   }
   if ($Scenario -eq 'CandidateIncompleteJUnit') {
     $junit = [xml](Get-Content -LiteralPath $junitPath -Raw)
-    $junit.DocumentElement.SetAttribute('tests', '0')
+    $junit.DocumentElement.SetAttribute('total', '0')
     $junit.Save($junitPath)
   }
   $writeJson = $false
@@ -318,7 +318,7 @@ function Test-Fixture1002 {
       'RuntimeError' {}
       'UploadFailure' {}
       { $_ -in @('CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit',
-          'CandidateJUnitErrorNode', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure') } {}
+          'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure') } {}
       'EmptyHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '') }
       default {
         $writeJson = $true
@@ -395,9 +395,10 @@ else {
     'LegacyIncomplete' { 'assessment.coreNotExecuted' }
     'CandidateAuthorizationLabelledFailed' { 'assessment.unclassifiedFailure' }
     'CandidateEmittedError' { 'Maester 3.0 returned unexpected output or a PowerShell error.' }
-    'CandidateIncompleteJUnit' { 'assessment.junitCountMismatch' }
+    'CandidateIncompleteJUnit' { 'assessment.pesterEngineCountMismatch' }
     'CandidateNativeDiagnostic' { 'assessment.invalidNativeDiagnostics' }
-    'CandidateJUnitErrorNode' { 'assessment.junitErrors' }
+    'CandidateJUnitErrorNode' { 'assessment.pesterEngineFailure' }
+    'CandidateDiscoveryFailure' { 'assessment.pesterEngineFailure' }
     'CandidateArchiveFailure' { 'Synthetic archive upload failure.' }
     'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
     'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }

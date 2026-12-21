@@ -376,9 +376,7 @@ if ($includeAzure) {
 # Run Maester tests
 # ──────────────────────────────────────────────
 
-$tempBase = [System.IO.Path]::GetTempPath()
-$tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
-New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
+$tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
 Write-Step "Temp output folder: $tempRoot"
 
 if ($isMaester300Candidate) {

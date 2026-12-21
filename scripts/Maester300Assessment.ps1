@@ -72,7 +72,7 @@ function ConvertFrom-Maester300Evidence {
   foreach ($row in $rows.Values) {
     Assert-MaesterAssessmentRowHealth -Row $row -Format $row.Format
   }
-  [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows; Counts = $counts }
+  [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows }
 }
 
 function Invoke-Maester300Assessment {
@@ -83,7 +83,9 @@ function Invoke-Maester300Assessment {
   $ErrorActionPreference = 'Stop'
   $emptyTests = Join-Path $OutputDirectory 'no-custom-tests'
   $null = New-Item -ItemType Directory -Path $emptyTests
-  $junitPath = Join-Path $OutputDirectory 'pester-junit.xml'
+  # Maester 3.0 substitutes a merged file for JUnit. NUnit3 is passed through
+  # to Pester and exposes container discovery and setup failures.
+  $enginePath = Join-Path $OutputDirectory 'pester-engine.xml'
   $parameters = @{
     Path                 = $emptyTests
     Config               = @{}
@@ -95,7 +97,7 @@ function Invoke-Maester300Assessment {
     DisableTelemetry     = $true
     NonInteractive       = $true
     PassThru             = $true
-    PesterConfiguration  = @{ TestResult = @{ Enabled = $true; OutputFormat = 'JUnitXml'; OutputPath = $junitPath; OutputEncoding = 'UTF8' } }
+    PesterConfiguration  = @{ TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = $enginePath; OutputEncoding = 'UTF8' } }
   }
 
   $output = @(Invoke-Maester @parameters 2>&1)
@@ -123,10 +125,16 @@ function Invoke-Maester300Assessment {
     }
   }
 
-  $junit = Get-MaesterAssessmentJUnit -JunitPath $junitPath -Merged
-  Assert-MaesterAssessmentJUnitCounts -JUnit $junit -Counts $result.Counts
+  Assert-MaesterPesterEngineEvidence -Path $enginePath -Rows @($result.Rows.Values)
 
-  $report = Get-Item -LiteralPath (Join-Path $OutputDirectory 'assessment.html') -ErrorAction Stop
+  $reportPath = Join-Path $OutputDirectory 'assessment.html'
+  foreach ($evidence in $output[0], $jsonEvidence) {
+    if ($evidence.OutputFiles.OutputHtmlFile -isnot [string] -or
+        [IO.Path]::GetFullPath($evidence.OutputFiles.OutputHtmlFile) -cne [IO.Path]::GetFullPath($reportPath)) {
+      throw 'assessment.reportMismatch'
+    }
+  }
+  $report = Get-Item -LiteralPath $reportPath -ErrorAction Stop
   if ($report.PSIsContainer -or $report.Length -le 0) { throw 'Maester 3.0 generated no nonempty HTML report.' }
   return $report.FullName
 }

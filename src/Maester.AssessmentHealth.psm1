@@ -50,44 +50,68 @@ function Assert-MaesterAssessmentRowHealth {
   }
 }
 
-function Get-MaesterAssessmentJUnit {
-  param([Parameter(Mandatory)][string]$JunitPath, [switch]$Merged)
+function Read-MaesterAssessmentXml {
+  param([Parameter(Mandatory)][string]$Path)
   $reader = $null
   try {
     $settings = [Xml.XmlReaderSettings]::new()
     $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
     $settings.XmlResolver = $null
     $settings.MaxCharactersInDocument = 16777216
-    $reader = [Xml.XmlReader]::Create($JunitPath, $settings)
+    $reader = [Xml.XmlReader]::Create($Path, $settings)
     $document = [Xml.XmlDocument]::new()
     $document.XmlResolver = $null
     $document.Load($reader)
-    $root = $document.DocumentElement
+    return $document.DocumentElement
+  }
+  catch { throw 'assessment.engineEvidenceInvalid' }
+  finally { if ($null -ne $reader) { $reader.Dispose() } }
+}
+
+function Get-MaesterXmlCounts {
+  param([Parameter(Mandatory)][Xml.XmlElement]$Root, [string[]]$Attributes)
+  $counts = [ordered]@{}
+  foreach ($name in $Attributes) {
+    $number = 0
+    if (-not $Root.HasAttribute($name) -or $Root.GetAttribute($name) -cnotmatch '^(0|[1-9][0-9]*)\z' -or
+        -not [int]::TryParse($Root.GetAttribute($name), [ref]$number)) { throw 'assessment.engineEvidenceInvalid' }
+    $counts[$name] = $number
+  }
+  return $counts
+}
+
+function Get-MaesterAssessmentJUnit {
+  param([Parameter(Mandatory)][string]$JunitPath)
+  try {
+    $root = Read-MaesterAssessmentXml -Path $JunitPath
     if ($null -eq $root -or $root.get_Name() -cne 'testsuites') { throw 'assessment.junitInvalid' }
-    $junit = [ordered]@{}
-    $attributes = if ($Merged) { @('tests','failures','skipped') } else { @('tests','errors','failures','disabled') }
-    if ($Merged -and $root.HasAttribute('errors')) { $attributes += 'errors' }
-    foreach ($name in $attributes) {
-      $n = 0
-      if (-not $root.HasAttribute($name) -or $root.GetAttribute($name) -cnotmatch '^(0|[1-9][0-9]*)\z' -or
-          -not [int]::TryParse($root.GetAttribute($name), [ref]$n)) { throw 'assessment.junitInvalid' }
-      $junit[$name] = $n
-    }
+    $junit = Get-MaesterXmlCounts -Root $root -Attributes 'tests','errors','failures','disabled'
   }
   catch { throw 'assessment.junitInvalid' }
-  finally { if ($null -ne $reader) { $reader.Dispose() } }
-  if (($junit.Contains('errors') -and $junit.errors -ne 0) -or $root.SelectSingleNode('.//error')) {
-    throw 'assessment.junitErrors'
-  }
-  if ($Merged) {
-    $junit.disabled = $junit.skipped
-    if ($root.SelectNodes('.//testcase').Count -ne $junit.tests -or
-        $root.SelectNodes('.//testcase[failure]').Count -ne $junit.failures -or
-        $root.SelectNodes('.//testcase[skipped]').Count -ne $junit.disabled) {
-      throw 'assessment.junitCountMismatch'
-    }
-  }
+  if ($junit.errors -ne 0 -or $root.SelectSingleNode('.//error')) { throw 'assessment.junitErrors' }
   return $junit
+}
+
+function Assert-MaesterPesterEngineEvidence {
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows)
+  $root = Read-MaesterAssessmentXml -Path $Path
+  if ($null -eq $root -or $root.get_Name() -cne 'test-run') { throw 'assessment.engineEvidenceInvalid' }
+
+  # Pester 6.2 records failed discovery on a container and setup/teardown
+  # errors on a suite. A regular assertion fails a test case instead.
+  if ($root.SelectSingleNode('.//test-suite/failure | .//error')) { throw 'assessment.pesterEngineFailure' }
+  $counts = Get-MaesterXmlCounts -Root $root -Attributes 'total','passed','failed','skipped','inconclusive'
+  $expected = [ordered]@{ Passed = 0; Failed = 0; Skipped = 0; NotRun = 0; Investigate = 0 }
+  foreach ($row in $Rows) {
+    if ($row.Format -ceq 'Pester') { $expected[$row.Result]++ }
+  }
+  $executed = $expected.Passed + $expected.Failed + $expected.Skipped + $expected.Investigate
+  if ($counts.total -ne $executed -or $root.SelectNodes('.//test-case').Count -ne $counts.total -or
+      $counts.passed -lt $expected.Passed -or $counts.failed -lt $expected.Failed -or
+      ($counts.skipped + $counts.inconclusive) -lt $expected.Skipped -or
+      ($counts.passed + $counts.failed + $counts.skipped + $counts.inconclusive) -ne $counts.total) {
+    throw 'assessment.pesterEngineCountMismatch'
+  }
 }
 
 function Assert-MaesterAssessmentJUnitCounts {
@@ -159,4 +183,4 @@ function Get-MaesterAssessmentEvidence {
   }
 }
 
-Export-ModuleMember -Function Assert-MaesterAssessmentRowHealth, Get-MaesterAssessmentJUnit, Assert-MaesterAssessmentJUnitCounts, Get-MaesterAssessmentEvidence
+Export-ModuleMember -Function Assert-MaesterAssessmentRowHealth, Assert-MaesterPesterEngineEvidence, Get-MaesterAssessmentEvidence
