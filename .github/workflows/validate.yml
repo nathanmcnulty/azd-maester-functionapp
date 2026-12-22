@@ -109,7 +109,7 @@ jobs:
           }
           Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force -SkipPublisherCheck
           Import-Module Pester -RequiredVersion 6.2.0 -Force
-          $result = Invoke-Pester -Path ./tests/PackageFailure.Tests.ps1 -PassThru
+          $result = Invoke-Pester -Path ./tests/PackageFailure.Tests.ps1, ./tests/FunctionPackageLinks.Tests.ps1 -PassThru
           if ($null -eq $result -or $result.Result -ne 'Passed' -or $result.PassedCount -le 0 -or
               $result.PassedCount -ne $result.TotalCount -or $result.FailedCount -ne 0 -or
               $result.FailedBlocksCount -ne 0 -or $result.FailedContainersCount -ne 0 -or
