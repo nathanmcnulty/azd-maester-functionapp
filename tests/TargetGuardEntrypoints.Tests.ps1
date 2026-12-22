@@ -9,14 +9,20 @@ BeforeAll {
     Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/$name") -Destination $scripts
   }
   Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/vendor') -Destination $scripts -Recurse
-  # Setup invokes this separate grant script and ZIP script. Capture the real
-  # caller splat at that boundary; direct ZIP tests use the unchanged ZIP script.
   $setupFixture = Join-Path $TestDrive 'setup-guard-fixture'
   Copy-Item -LiteralPath $fixture -Destination $setupFixture -Recurse
+  'throw "Unexpected automatic Graph grant"' | Set-Content (Join-Path $setupFixture 'scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1')
   @'
-param($TenantId, $PrincipalObjectId, $PermissionProfile, $IncludeMailSend)
-Write-TargetGuardEvent 'graph-permissions' $PSBoundParameters
-'@ | Set-Content (Join-Path $setupFixture 'scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1')
+param($TenantId, $PrincipalId, $FunctionAppResourceId, [switch]$IncludeMailSend)
+[pscustomobject]@{
+  TenantId=$TenantId; PrincipalId=$PrincipalId; FunctionAppResourceId=$FunctionAppResourceId
+  ClientId='88888888-8888-4888-8888-888888888888'
+  ReviewedOperations=@([pscustomobject]@{
+    ApplicationRole='Policy.Read.All'; AppRoleId='99999999-9999-4999-8999-999999999999'
+    Granted=$env:TARGET_GUARD_SCENARIO -ne 'missing-graph-role'
+  })
+}
+'@ | Set-Content (Join-Path $setupFixture 'scripts/Get-FunctionGraphPermissionReview.ps1')
   @'
 param($SubscriptionId, $TenantId, $ResourceGroupName, $FunctionAppName, $Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
 Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
@@ -143,6 +149,20 @@ Describe 'Actual optional Exchange setup caller' {
       [Array]::IndexOf($result.Events.kind, 'exchange-connect') | Should -BeLessThan ([Array]::IndexOf($result.Events.kind, $kind))
     }
   }
+  It 'returns a read-only review before optional setup and deployment' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'review-only'
+    $result.ExitCode | Should -Be 0 -Because $result.Output
+    $result.Output | Should -Match 'ReviewedOperations'
+    Assert-NoCloudMutation $result
+  }
+
+  It 'stops missing Graph assignments before environment or provider writes' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'missing-graph-role'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'Policy.Read.All'
+    Assert-NoCloudMutation $result
+  }
+
   It 'stops failed <Scenario> target validation before any role or deployment change' -ForEach @(
     @{ Scenario = 'wrong-tenant' }, @{ Scenario = 'wrong-subscription' }, @{ Scenario = 'stale-enabled' },
     @{ Scenario = 'missing-state' }, @{ Scenario = 'query-failure' }, @{ Scenario = 'missing-tenant' }

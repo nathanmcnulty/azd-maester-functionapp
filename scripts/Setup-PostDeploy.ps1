@@ -37,7 +37,9 @@ param(
 
   [Parameter(Mandatory = $false)]
   [ValidateSet('FC1', 'B1')]
-  [string]$Plan
+  [string]$Plan,
+
+  [switch]$GraphPermissionReviewOnly
 )
 
 Set-StrictMode -Version Latest
@@ -163,6 +165,21 @@ $functionApp = Resolve-MaesterMainDeploymentTarget -EnvironmentValues $deploymen
   }
 $functionAppName = [string]$functionApp.name
 $principalId = [string]$functionApp.identity.principalId
+
+$mailConfigured = -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)
+$graphReviewParameters = @{
+  TenantId = $TenantId
+  PrincipalId = $principalId
+  FunctionAppResourceId = $functionApp.id
+  IncludeMailSend = $mailConfigured
+}
+$graphReview = & (Join-Path $PSScriptRoot 'Get-FunctionGraphPermissionReview.ps1') @graphReviewParameters
+if ($GraphPermissionReviewOnly) { return $graphReview }
+$missingRoles = @($graphReview.ReviewedOperations | Where-Object { -not $_.Granted })
+if ($missingRoles.Count -gt 0) {
+  $missing = ($missingRoles | ForEach-Object { "$($_.ApplicationRole) [$($_.AppRoleId)]" }) -join ', '
+  throw "Function '$($graphReview.FunctionAppResourceId)', tenant '$($graphReview.TenantId)', managed identity principal '$($graphReview.PrincipalId)' (client '$($graphReview.ClientId)') needs administrator review of these missing Microsoft Graph application roles: $missing. Run Setup-PostDeploy.ps1 -GraphPermissionReviewOnly for the operation map."
+}
 Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'STORAGE_ACCOUNT_NAME' -Value $storageAccount.name
 
 # ──────────────────────────────────────────────
@@ -215,20 +232,6 @@ else {
 Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_NAME' -Value $functionAppName
 Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'FUNCTION_APP_MI_PRINCIPAL_ID' -Value $principalId
 
-# ──────────────────────────────────────────────
-# Grant Graph API permissions
-# ──────────────────────────────────────────────
-
-$mailRecipientForGraph = if ($env:MAIL_RECIPIENT) { $env:MAIL_RECIPIENT.Trim() } else { '' }
-$includeMailSend = -not [string]::IsNullOrWhiteSpace($mailRecipientForGraph)
-
-& (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Grant-MaesterGraphPermissions.ps1') `
-  -TenantId $TenantId `
-  -PrincipalObjectId $principalId `
-  -PermissionProfile $PermissionProfile `
-  -IncludeMailSend $includeMailSend
-
-Write-Host "Function App '$functionAppName' managed identity is configured for Maester Graph permissions."
 
 # ──────────────────────────────────────────────
 # Advanced workload setup (Exchange, Teams, Azure)

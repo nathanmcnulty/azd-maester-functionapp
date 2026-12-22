@@ -1,0 +1,97 @@
+#Requires -Version 7.6
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory)][guid]$TenantId,
+  [Parameter(Mandatory)][guid]$PrincipalId,
+  [Parameter(Mandatory)][string]$FunctionAppResourceId,
+  [switch]$IncludeMailSend
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$token = Get-GraphAccessToken -TenantId $TenantId.ToString('D') -AllowInteractiveLogin:$false
+$headers = @{ Authorization = "Bearer $token" }
+$graph = 'https://graph.microsoft.com'
+$graphAppId = '00000003-0000-0000-c000-000000000000'
+$principal = $PrincipalId.ToString('D')
+
+function Read-ReviewGraph([uri]$Uri) {
+  Invoke-RestMethod -Method GET -Uri $Uri -Headers $headers -MaximumRedirection 0 -MaximumRetryCount 0 -ConnectionTimeoutSeconds 30 -OperationTimeoutSeconds 30 -ErrorAction Stop
+}
+
+$worker = Read-ReviewGraph ($graph + '/v1.0/servicePrincipals/' + $principal + '?$select=id,appId,servicePrincipalType')
+$workerClientId = [guid]::Empty
+if ($worker.id -isnot [string] -or $worker.id -ine $principal -or $worker.servicePrincipalType -cne 'ManagedIdentity' -or
+    $worker.appId -isnot [string] -or -not [guid]::TryParse($worker.appId, [ref]$workerClientId) -or $workerClientId -eq [guid]::Empty) {
+  throw 'Graph did not return the exact Function managed identity.'
+}
+
+$resource = Read-ReviewGraph ($graph + "/v1.0/servicePrincipals(appId='$graphAppId')" + '?$select=id,appId,appRoles')
+$resourceId = [guid]::Empty
+if ($resource.appId -isnot [string] -or $resource.appId -ine $graphAppId -or
+    $resource.id -isnot [string] -or -not [guid]::TryParse($resource.id, [ref]$resourceId) -or
+    $resourceId -eq [guid]::Empty -or $resource.appRoles -isnot [array]) {
+  throw 'Graph did not return the exact Microsoft Graph application role catalog.'
+}
+
+# This is a floor for documented operations in the locked suite. Other
+# selected tests and provider entitlement still require separate review.
+$operationRoles = [ordered]@{
+  'GET /beta/policies/authorizationPolicy (MT.1068, MT.1069)' = 'Policy.Read.All'
+  'GET /beta/directory/recommendations (MT.1024)' = 'DirectoryRecommendations.Read.All'
+  'GET /beta/policies/deviceRegistrationPolicy (MT.1070, MT.1090, MT.1091)' = 'Policy.Read.DeviceConfiguration'
+  'GET /beta/security/identities/healthIssues (MT.1059)' = 'SecurityIdentitiesHealth.Read.All'
+}
+if ($IncludeMailSend) { $operationRoles['Configured Graph mail delivery'] = 'Mail.Send' }
+
+$path = "/v1.0/servicePrincipals/$principal/appRoleAssignments"
+$uri = [uri]"$graph$path"
+$visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$assigned = [Collections.Generic.HashSet[guid]]::new()
+do {
+  if ($visited.Count -ge 100 -or -not $visited.Add($uri.AbsoluteUri)) {
+    throw 'Graph assignment listing was incomplete or repeated a continuation.'
+  }
+  $page = Read-ReviewGraph $uri
+  if ($null -eq $page -or $page.value -isnot [array]) { throw 'Graph assignment response is missing its collection.' }
+  foreach ($row in $page.value) {
+    $roleId = [guid]::Empty
+    $rowResource = [guid]::Empty
+    if ($row.principalId -isnot [string] -or $row.principalId -ine $principal -or
+        $row.resourceId -isnot [string] -or -not [guid]::TryParse($row.resourceId, [ref]$rowResource) -or
+        $row.appRoleId -isnot [string] -or -not [guid]::TryParse($row.appRoleId, [ref]$roleId)) {
+      throw 'Graph assignment response contains an invalid principal, resource or role.'
+    }
+    if ($rowResource -eq $resourceId) { $null = $assigned.Add($roleId) }
+  }
+  $next = $page.PSObject.Properties['@odata.nextLink']
+  $uri = $null
+  if ($null -ne $next -and ($next.Value -isnot [string] -or
+      -not [uri]::TryCreate($next.Value, [UriKind]::Absolute, [ref]$uri) -or
+      $uri.Scheme -cne 'https' -or $uri.Authority -ine 'graph.microsoft.com' -or
+      $uri.UserInfo -or $uri.Fragment -or $uri.AbsolutePath -cne $path)) {
+    throw 'Graph assignment continuation does not match the exact Function identity.'
+  }
+} while ($uri)
+
+$roles = foreach ($entry in $operationRoles.GetEnumerator()) {
+  $matches = @($resource.appRoles | Where-Object {
+    $_.value -ceq $entry.Value -and $_.isEnabled -is [bool] -and $_.isEnabled -and
+    $_.allowedMemberTypes -is [array] -and 'Application' -cin $_.allowedMemberTypes
+  })
+  $roleId = [guid]::Empty
+  if ($matches.Count -ne 1 -or $matches[0].id -isnot [string] -or
+      -not [guid]::TryParse($matches[0].id, [ref]$roleId) -or $roleId -eq [guid]::Empty) {
+    throw "Microsoft Graph does not define one enabled application role '$($entry.Value)'."
+  }
+  [pscustomobject]@{ Operation = $entry.Key; ApplicationRole = $entry.Value; AppRoleId = $roleId; Granted = $assigned.Contains($roleId) }
+}
+
+[pscustomobject]@{
+  TenantId = $TenantId
+  FunctionAppResourceId = $FunctionAppResourceId
+  PrincipalId = $PrincipalId
+  ClientId = $workerClientId
+  MicrosoftGraphResourcePrincipalId = $resourceId
+  ReviewedOperations = @($roles)
+}

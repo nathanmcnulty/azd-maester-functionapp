@@ -192,6 +192,7 @@ try {
       & (Join-Path $FixtureRoot 'scripts/Deploy-FunctionCode.ps1') @invoke -FunctionAppName 'func-test' -Plan B1 -DeploymentTimeoutSeconds 10
     }
     'Setup' {
+      if ($Scenario -eq 'review-only') { $invoke.GraphPermissionReviewOnly = $true }
       & (Join-Path $FixtureRoot 'scripts/Setup-PostDeploy.ps1') @invoke -EnvironmentName 'guard-test' -IncludeExchange -Plan B1
     }
     'PreUp' {
