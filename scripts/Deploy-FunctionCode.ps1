@@ -360,11 +360,9 @@ if ((Get-StagedFunctionWorkerBinding) -cne $binding) {
   $null = & $azPath functionapp config appsettings set @siteArguments `
     --settings "MAESTER_WORKER_IDENTITY=$binding" --output none --only-show-errors 2>$null
   if ($LASTEXITCODE -ne 0) { throw 'Could not stage the Function app identity binding. Verify its setting before retrying ZIP deployment.' }
-  if ((Get-StagedFunctionWorkerBinding) -cne $binding) {
-    throw 'The Function app identity binding was not confirmed before ZIP deployment.'
-  }
 }
 if ((Get-FunctionWorkerBinding) -cne $binding) { throw 'The Function app identity changed before ZIP deployment.' }
+if ((Get-StagedFunctionWorkerBinding) -cne $binding) { throw 'The Function app identity binding was not confirmed before ZIP deployment.' }
 $deployResult = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments @(
   'functionapp', 'deployment', 'source', 'config-zip',
   '--subscription', $SubscriptionId,

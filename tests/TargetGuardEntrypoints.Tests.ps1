@@ -84,7 +84,12 @@ if ($command.StartsWith('functionapp show ')) {
 }
 if ($command -eq 'functionapp config appsettings list') {
   Write-StubEvent 'worker-binding-read'
-  if ($env:TARGET_GUARD_FIXTURE_CASE -ne 'unconfirmed-worker-binding' -and (Test-Path $bindingPath)) {
+  if ($env:TARGET_GUARD_FIXTURE_CASE -in 'already-staged-worker', 'changed-staged-worker') {
+    $binding = 'func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333'
+    if ($env:TARGET_GUARD_FIXTURE_CASE -eq 'changed-staged-worker' -and (Test-Path $bindingPath)) { $binding += '-changed' }
+    $binding | Set-Content $bindingPath
+    ConvertTo-Json -InputObject @($binding) -Compress
+  } elseif ($env:TARGET_GUARD_FIXTURE_CASE -ne 'unconfirmed-worker-binding' -and (Test-Path $bindingPath)) {
     ConvertTo-Json -InputObject @((Get-Content $bindingPath -Raw).Trim()) -Compress
   } else { '[]' }
   exit 0
@@ -134,7 +139,7 @@ exit 0
   }
   function Assert-NoCloudMutation {
     param($Result)
-    @($Result.Events | Where-Object kind -in @('deployment', 'setup-deploy', 'group-create', 'exchange-app-role', 'exchange-service-principal', 'exchange-rbac', 'graph-permissions', 'environment-write')).Count | Should -Be 0
+    @($Result.Events | Where-Object kind -in @('deployment', 'worker-binding-stage', 'setup-deploy', 'group-create', 'exchange-app-role', 'exchange-service-principal', 'exchange-rbac', 'graph-permissions', 'environment-write')).Count | Should -Be 0
     @($Result.Events | Where-Object kind -in @('module-download', 'download-or-http-write', 'unexpected-az')).Count | Should -Be 0
   }
 }
@@ -161,7 +166,7 @@ Describe 'Actual direct ZIP entrypoint target guards' {
   ) {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario $Scenario
     $result.ExitCode | Should -Be 0 -Because $result.Output
-    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-binding-read,worker-site,deployment'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-site,worker-binding-read,deployment'
     $deployment = @($result.Events | Where-Object kind -eq 'deployment')[0].data
     $deployment[[Array]::IndexOf($deployment, '--subscription') + 1] | Should -Be '11111111-1111-4111-8111-111111111111'
   }
@@ -178,7 +183,18 @@ Describe 'Actual direct ZIP entrypoint target guards' {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'unconfirmed-worker-binding'
     $result.ExitCode | Should -Be 1
     $result.Output | Should -Match 'identity binding was not confirmed'
-    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-binding-read'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-site,worker-binding-read'
+  }
+  It 'does not update an already matching worker binding' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'already-staged-worker'
+    $result.ExitCode | Should -Be 0 -Because $result.Output
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-site,worker-binding-read,deployment'
+  }
+  It 'does not send a ZIP after a previously matching setting changes' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'changed-staged-worker'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'identity binding was not confirmed'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-site,worker-binding-read'
     Assert-NoCloudMutation $result
   }
   It 'rechecks current state after packaging and stops before config-zip when the target becomes Disabled' {
