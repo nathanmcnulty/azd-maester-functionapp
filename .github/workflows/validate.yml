@@ -69,6 +69,10 @@ jobs:
               if ($result.Result -ne "Passed" -or $result.PassedCount -le 0 -or $result.PassedCount -ne $result.TotalCount) {
                 throw "Every offline predown case must run and pass."
               }
+              $recovery = @($result.Tests | Where-Object Name -CEQ "retries only remaining tracked IDs after manual reconciliation")
+              if ($recovery.Count -ne 1 -or $recovery[0].Result -ne "Passed") {
+                throw "The multi-invocation predown recovery case must run and pass offline."
+              }
             ' "$pester_path"
       - name: Verify locked Function assessment compatibility
         run: |

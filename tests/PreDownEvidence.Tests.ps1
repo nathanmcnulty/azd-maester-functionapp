@@ -16,7 +16,10 @@ if ($Tool -eq 'azd' -and $command -ceq 'env get-values --output json') {
     AZURE_SUBSCRIPTION_ID = $sub
     AZURE_RESOURCE_GROUP = 'rg-test'
   }
-  if ($env:TEST_PREDOWN_MODE -eq 'graph') {
+  if ($env:TEST_PREDOWN_MODE -eq 'recovery') {
+    $values.TEAMS_READER_ROLE_ASSIGNMENT_IDS = Get-Content -LiteralPath $env:TEST_PREDOWN_LIST -Raw
+  }
+  elseif ($env:TEST_PREDOWN_MODE -eq 'graph') {
     $values.TEAMS_READER_ROLE_ASSIGNMENT_IDS = '["directory-test"]'
     $values.EXO_APPROLE_ASSIGNMENT_IDS = '["exchange-test"]'
     $values.FUNCTION_APP_MI_PRINCIPAL_ID = '44444444-4444-4444-8444-444444444444'
@@ -28,7 +31,7 @@ if ($Tool -eq 'azd' -and $command -ceq 'env get-values --output json') {
   exit 0
 }
 Add-Content -LiteralPath $env:TEST_PREDOWN_TRACE -Value "$Tool $command"
-if ($Tool -eq 'az' -and $env:TEST_PREDOWN_MODE -in 'partial', 'success', 'application-list', 'graph') {
+if ($Tool -eq 'az' -and $env:TEST_PREDOWN_MODE -in 'partial', 'success', 'application-list', 'graph', 'recovery') {
   if ($command -ceq "role assignment delete --ids $failed --subscription $sub") {
     if ($env:TEST_PREDOWN_MODE -eq 'partial') { exit 1 }
     exit 0
@@ -55,6 +58,21 @@ function global:Invoke-RestMethod {
   param($Method, $Uri, $Headers)
   Add-Content -LiteralPath $env:TEST_PREDOWN_TRACE -Value "$Method $Uri"
   if ($Method -ceq 'DELETE' -and $Headers.Authorization -ceq 'Bearer offline-graph-token') {
+    if ($env:TEST_PREDOWN_MODE -eq 'recovery') {
+      if ($Uri -ceq 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments/first') {
+        if (Test-Path -LiteralPath $env:TEST_PREDOWN_DELETED) {
+          throw [Net.Http.HttpRequestException]::new('Offline stale ID', $null, [Net.HttpStatusCode]::NotFound)
+        }
+        New-Item -ItemType File -Path $env:TEST_PREDOWN_DELETED | Out-Null
+        return
+      }
+      if ($Uri -ceq 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments/remaining') {
+        if ((Get-Content -LiteralPath $env:TEST_PREDOWN_LIST -Raw | ConvertFrom-Json -NoEnumerate).Count -eq 2) {
+          throw [Net.Http.HttpRequestException]::new('Offline denial', $null, [Net.HttpStatusCode]::Forbidden)
+        }
+        return
+      }
+    }
     if ($Uri -ceq 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments/directory-test') {
       throw [Net.Http.HttpRequestException]::new('Offline denial', $null, [Net.HttpStatusCode]::Forbidden)
     }
@@ -161,5 +179,50 @@ Describe 'Legacy predown evidence from the registered wrapper' {
       "GET https://management.azure.com/subscriptions/$sub/resourceGroups/rg-test/providers/Microsoft.Authorization/locks?api-version=2016-09-01"
     )
     (Get-Content -LiteralPath $trace) -join "`n" | Should -BeExactly ($expectedCalls -join "`n")
+  }
+
+  It 'retries only remaining tracked IDs after manual reconciliation' {
+    $oldPath = $env:PATH
+    $env:PATH = "$bin$([IO.Path]::PathSeparator)$oldPath"
+    $env:TEST_PREDOWN_MODE = 'recovery'
+    $env:TEST_PREDOWN_LIST = Join-Path $TestDrive 'selected-roles.json'
+    $env:TEST_PREDOWN_DELETED = Join-Path $TestDrive 'first-removed'
+    $initial = '["first","remaining"]'
+    Set-Content -LiteralPath $env:TEST_PREDOWN_LIST -Value $initial
+    try {
+      foreach ($attempt in 'partial', 'stale', 'reconciled') {
+        $trace = Join-Path $TestDrive "recovery-$attempt.trace"
+        $env:TEST_PREDOWN_TRACE = $trace
+        if ($attempt -eq 'reconciled') {
+          # Simulate an operator updating only the local list after an authoritative absence check.
+          Set-Content -LiteralPath $env:TEST_PREDOWN_LIST -Value '["remaining"]'
+        }
+        $output = & pwsh -NoProfile -NonInteractive -File $harness -Hook $preDownPath 2>&1
+        $exit = $LASTEXITCODE
+        $deletes = @(Get-Content -LiteralPath $trace | Where-Object { $_ -like 'DELETE *' })
+        $prefix = 'DELETE https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments/'
+        if ($attempt -eq 'reconciled') {
+          $exit | Should -Be 0
+          ($deletes -join ',') | Should -BeExactly "${prefix}remaining"
+          Get-Content -LiteralPath $env:TEST_PREDOWN_LIST | Should -BeExactly '["remaining"]'
+        }
+        else {
+          $exit | Should -Be 1
+          ($deletes -join ',') | Should -BeExactly "${prefix}first,${prefix}remaining"
+          Get-Content -LiteralPath $env:TEST_PREDOWN_LIST | Should -BeExactly $initial
+          ($output -join "`n") | Should -Match 'docs/predown-recovery.md'
+          if ($attempt -eq 'stale') {
+            ($output -join "`n") | Should -Match "Failed to remove Teams Reader role assignment id 'first'"
+          }
+        }
+      }
+    }
+    finally {
+      $env:PATH = $oldPath
+      $env:TEST_PREDOWN_MODE = $null
+      $env:TEST_PREDOWN_TRACE = $null
+      $env:TEST_PREDOWN_LIST = $null
+      $env:TEST_PREDOWN_DELETED = $null
+    }
   }
 }

@@ -120,6 +120,8 @@ attempts, then returns an error so `azd down` stops. Use the warning and setup
 summary to verify the exact assignment in Azure or Entra and resolve any
 remaining assignment before continuing teardown. A warning, including an
 unavailable environment or a failed deletion, provides no proof of absence.
+See [predown recovery](docs/predown-recovery.md) for reconciling verified-absent
+IDs in the same azd environment after partial cleanup.
 
 ## Architecture
 
