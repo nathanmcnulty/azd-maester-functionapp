@@ -1,4 +1,4 @@
-Describe 'Locked Function module packaging' {
+﻿Describe 'Locked Function module packaging' {
   AfterAll {
     foreach ($name in 'RUNNER_TEST_TEMP_ROOT', 'RUNNER_TEST_PLAN') {
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
@@ -80,6 +80,7 @@ Describe 'Unconfirmed Function deployment' {
     $env:RUNNER_TEST_RESOURCE_GROUP = $null
     $env:RUNNER_TEST_TIMEOUT = $null
     $env:RUNNER_TEST_NO_TEMP = $null
+    $env:RUNNER_TEST_EXISTING_INTENT = $null
   }
   BeforeAll {
     $fixture = Join-Path $TestDrive 'deployment-fixture'
@@ -130,11 +131,17 @@ if (Get-Command Save-TestStagingBeforeZip -CommandType Function -ErrorAction Sil
       '  exit 0',
       '}',
       'if (($Arguments[0..3] -join '' '') -eq ''functionapp config appsettings list'') {',
+      '  if ($env:RUNNER_TEST_EXISTING_INTENT -eq ''1'') {',
+      '    $zip = Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -File -Filter ''*.zip'' | Select-Object -First 1',
+      '    Set-Content -LiteralPath ($zip.FullName + ''.submission-intent.json'') -Value ''existing local evidence''',
+      '  }',
       '  ''["func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333"]''',
       '  exit 0',
       '}',
       '$srcIndex = [Array]::IndexOf($Arguments, ''--src'')',
       'if ($srcIndex -lt 0) { exit 9 }',
+      '$receipt = $Arguments[$srcIndex + 1] + ''.submission-intent.json''',
+      'if (Test-Path -LiteralPath $receipt) { Copy-Item -LiteralPath $receipt -Destination (Join-Path $env:RUNNER_TEST_TEMP_ROOT ''observed-intent.json'') }',
       'Add-Content -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT ''submissions.txt'') -Value ''submitted''',
       '(Get-FileHash -LiteralPath $Arguments[$srcIndex + 1] -Algorithm SHA256).Hash | Set-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT ''submitted.sha256'')',
       '$Arguments | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT ''arguments.json'')',
@@ -196,7 +203,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     Set-Content -LiteralPath $dispatchHarnessPath -Value $dispatchHarness
   }
   AfterAll {
-    foreach ($name in 'RUNNER_TEST_TEMP_ROOT', 'RUNNER_TEST_DEPLOY_MESSAGE', 'RUNNER_TEST_DEPLOY_EXIT_CODE', 'RUNNER_TEST_DEPLOY_MODE', 'RUNNER_TEST_TIMEOUT', 'RUNNER_TEST_RESOURCE_GROUP', 'RUNNER_TEST_NO_TEMP') {
+    foreach ($name in 'RUNNER_TEST_TEMP_ROOT', 'RUNNER_TEST_DEPLOY_MESSAGE', 'RUNNER_TEST_DEPLOY_EXIT_CODE', 'RUNNER_TEST_DEPLOY_MODE', 'RUNNER_TEST_TIMEOUT', 'RUNNER_TEST_RESOURCE_GROUP', 'RUNNER_TEST_NO_TEMP', 'RUNNER_TEST_EXISTING_INTENT') {
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
@@ -307,6 +314,47 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $preserved.Count | Should -Be 1
     (Get-FileHash $preserved[0].FullName -Algorithm SHA256).Hash |
       Should -BeExactly (Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submitted.sha256'))
+    $intentPath = $preserved[0].FullName + '.submission-intent.json'
+    $raw = Get-Content -LiteralPath $intentPath -Raw
+    $raw | Should -BeExactly (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'observed-intent.json') -Raw)
+    $intent = $raw | ConvertFrom-Json -AsHashtable -DateKind String
+    ($intent.Keys -join ',') | Should -BeExactly 'schemaVersion,operation,preparedAtUtc,tenantId,resourceId,principalId,plan,sha256'
+    $intent.schemaVersion | Should -Be 1
+    $intent.operation | Should -BeExactly 'FunctionZipSubmissionIntent'
+    ([DateTimeOffset]::ParseExact($intent.preparedAtUtc, 'o', [Globalization.CultureInfo]::InvariantCulture)).Offset | Should -Be ([TimeSpan]::Zero)
+    $intent.tenantId | Should -BeExactly '22222222-2222-4222-8222-222222222222'
+    $intent.resourceId | Should -BeExactly '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-test/providers/Microsoft.Web/sites/func-test'
+    $intent.principalId | Should -BeExactly '33333333-3333-4333-8333-333333333333'
+    $intent.plan | Should -BeExactly 'B1'
+    $intent.sha256 | Should -BeExactly (Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submitted.sha256')).ToLowerInvariant()
+    $raw | Should -Not -Match ([regex]::Escape($message))
+    if ($IsWindows) {
+      $acl = Get-Acl -LiteralPath $intentPath
+      $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+      $acl.AreAccessRulesProtected | Should -BeTrue
+      $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -BeExactly $sid.Value
+      $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+      $rules.Count | Should -Be 1
+      $rules[0].IdentityReference.Value | Should -BeExactly $sid.Value
+      $rules[0].FileSystemRights | Should -Be ([Security.AccessControl.FileSystemRights]::FullControl)
+      $rules[0].AccessControlType | Should -Be ([Security.AccessControl.AccessControlType]::Allow)
+    }
+    else {
+      [IO.File]::GetUnixFileMode($intentPath) | Should -Be ([IO.UnixFileMode]'UserRead,UserWrite')
+    }
+  }
+  It 'preserves existing intent and stops before ZIP dispatch if a record cannot be created' {
+    $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $env:RUNNER_TEST_EXISTING_INTENT = '1'
+    $null = New-Item -ItemType Directory -Path $env:RUNNER_TEST_TEMP_ROOT
+    $oldPath = $env:PATH
+    $env:PATH = "$bin$([IO.Path]::PathSeparator)$oldPath"
+    try { $null = & pwsh -NoProfile -File $dispatchHarnessPath 2>&1 } finally { $env:PATH = $oldPath }
+    $LASTEXITCODE | Should -Be 1
+    Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt') | Should -BeFalse
+    $existing = @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -File -Filter '*.submission-intent.json')
+    $existing.Count | Should -Be 1
+    Get-Content -LiteralPath $existing[0].FullName | Should -BeExactly 'existing local evidence'
   }
   It 'removes the transport ZIP only after confirmed deployment success <tempCase>' -ForEach @(
     @{ tempCase = 'with explicit TEMP'; noTemp = '0' },
@@ -324,6 +372,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $LASTEXITCODE | Should -Be 0
     @(Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')).Count | Should -Be 1
     @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 0
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.submission-intent.json').Count | Should -Be 0
   }
   It 'drains large subprocess output and preserves literal deployment arguments' {
     $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
