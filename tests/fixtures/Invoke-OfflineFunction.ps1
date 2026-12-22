@@ -162,10 +162,17 @@ function global:Invoke-FixtureDiscoveryGraph {
           else { $page['@odata.nextLink'] = 'https://graph.microsoft.com/beta/security/identities/healthIssues?$skiptoken=fixture' }
         }
         'LegacyMdiMalformed' { $page.value = $null }
+        'LegacyMdiFutureOnly' {
+          $page.value = @(@{ displayName = 'Synthetic future status'; status = 'unknownFutureValue'; severity = 'high'
+              createdDateTime = '2026-01-01T00:00:00Z'; recommendations = @() })
+        }
         'LegacyMdiTransport' { throw [Net.Http.HttpRequestException]::new('private provider details') }
       }
       $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$code)
-      $response.Content = [Net.Http.StringContent]::new(($page | ConvertTo-Json -Depth 6 -Compress))
+      $body = if ($global:FixtureMdiMode -eq 'LegacyMdiDuplicateStatus') {
+        '{"value":[{"displayName":"Synthetic contradictory status","severity":"high","status":"open","status":"closed"}]}'
+      } else { $page | ConvertTo-Json -Depth 6 -Compress }
+      $response.Content = [Net.Http.StringContent]::new($body)
       return $response
     }
     '/v1.0/organization' { return [pscustomobject]@{ value = @([pscustomobject]@{ DisplayName = 'Fixture' }) } }
@@ -283,6 +290,11 @@ Describe 'Offline controls' {
         'LegacyMdiEmpty' {
           if ($rows.Count -ne 1 -or $rows[0].Id -cne 'MT.1059' -or $rows[0].Result -cne 'Skipped') {
             throw 'Authorized empty MDI did not produce a named skip.'
+          }
+        }
+        'LegacyMdiFutureOnly' {
+          if ($rows.Count -ne 1 -or $rows[0].Id -cnotmatch '^MT\.1059\.[0-9a-f]{32}$' -or $rows[0].Result -cne 'Skipped') {
+            throw 'An unrecognized MDI status did not produce a named skip.'
           }
         }
         'LegacyMdiFinding' {
@@ -560,7 +572,7 @@ else {
     'LegacyStructuredError' { 'assessment.maesterErrors' }
     'LegacyIncomplete' { 'assessment.coreNotExecuted' }
     'LegacyRecommendationLicenseDenied' { 'assessment.maesterErrors' }
-    { $_ -in 'LegacyMdiLateDenied', 'LegacyMdiMalformed', 'LegacyMdiTransport' } { 'assessment.junitErrors' }
+    { $_ -in 'LegacyMdiLateDenied', 'LegacyMdiMalformed', 'LegacyMdiTransport', 'LegacyMdiDuplicateStatus' } { 'assessment.junitErrors' }
     { $_ -in 'LegacyRecommendationFirstDenied', 'LegacyRecommendationLateDenied', 'LegacyRecommendationMalformed',
         'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage' } { 'assessment.junitErrors' }
     'CandidateAuthorizationLabelledFailed' { 'assessment.unclassifiedFailure' }
@@ -647,6 +659,7 @@ if ($mdiScenario) {
   $diagnostic = switch ($Scenario) {
     'LegacyMdiLateDenied' { 'custom.mdi.http403' }
     'LegacyMdiMalformed' { 'custom.mdi.invalidCollection' }
+    'LegacyMdiDuplicateStatus' { 'custom.mdi.invalidJson' }
     'LegacyMdiTransport' { 'custom.mdi.transport' }
   }
   if (($diagnostic -and -not $junit.Contains($diagnostic, [StringComparison]::Ordinal)) -or

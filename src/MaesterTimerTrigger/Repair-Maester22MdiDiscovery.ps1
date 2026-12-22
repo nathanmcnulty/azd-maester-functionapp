@@ -6,7 +6,7 @@ function Repair-Maester22MdiDiscovery {
   # Patch only the reviewed Maester 2.2.0 test in the invocation-owned copy.
   $mdi = 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'
   $original = '178842316bd94c8ef400a0a7f3a64ad8f04664c84085bdd46ae49ec8d8983395'
-  $effective = 'd4e096e224a5bc36ea2423b504744f3e440cb5b725f2a49c2b07f594376aa276'
+  $effective = '525b8d020ce39a3cf027bd27feca3013fd54fd42e5fada467106718b99e4db9a'
   $mdiPath = Join-Path $TestsPath $mdi
   $file = Get-Item -LiteralPath $mdiPath
   if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -gt 1MB) { throw 'assessment.mdiSourceInvalid' }
@@ -25,6 +25,18 @@ BeforeDiscovery {
     function Stop-MdiDiscovery([string]$Reason) {
         Write-Host "custom.mdiDiagnostic reason=$Reason"
         throw "custom.mdi.$Reason"
+    }
+
+    function Assert-MdiJsonKeys([System.Text.Json.JsonElement]$Element) {
+        if ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+            $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($property in $Element.EnumerateObject()) {
+                if (-not $keys.Add($property.Name)) { throw 'ambiguousObject' }
+                Assert-MdiJsonKeys $property.Value
+            }
+        } elseif ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
+            foreach ($member in $Element.EnumerateArray()) { Assert-MdiJsonKeys $member }
+        }
     }
 
     try {
@@ -75,12 +87,7 @@ BeforeDiscovery {
             $document = $null
             try {
                 $document = [System.Text.Json.JsonDocument]::Parse($body)
-                $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-                if ($document.RootElement.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
-                    foreach ($property in $document.RootElement.EnumerateObject()) {
-                        if (-not $keys.Add($property.Name)) { throw 'ambiguousCollection' }
-                    }
-                }
+                Assert-MdiJsonKeys $document.RootElement
                 $page = ConvertFrom-Json -InputObject $body -AsHashtable -NoEnumerate -ErrorAction Stop
             } catch { Stop-MdiDiscovery 'invalidJson' }
             finally { if ($document) { $document.Dispose() } }
@@ -125,6 +132,18 @@ if ($MdiAllHealthIssues.Count -eq 0) {
   $crlf = "`r`n"
   $mdiBody = $mdiSource.Substring($bodyStart).Replace('-ForEach $MdiHealthIssuesGrouped {',
     '-ForEach $MdiHealthIssuesGrouped -AllowNullOrEmptyForEach:($MdiAllHealthIssues.Count -eq 0) {')
+  $resultStart = '        #region Add detailed test description'
+  $unknownStatus = @'
+        # Graph can return a future status. Preserve a genuine open finding, but
+        # do not report an issue resolved when its only unresolved state is unknown.
+        if ('Open' -notin $_.Group.status -and
+            @($_.Group.status | Where-Object { $_ -notin @('Open', 'Closed', 'Dismissed', 'Suppressed') }).Count -gt 0) {
+            Add-MtTestResultDetail -SkippedBecause Custom -SkippedCustomReason 'Microsoft Graph returned an unrecognized Defender for Identity health issue status.'
+            return
+        }
+
+'@
+  $mdiBody = $mdiBody.Replace($resultStart, $unknownStatus.Replace("`r`n", "`n").Replace("`n", $crlf) + $crlf + $resultStart)
   $mdiSource = $mdiDiscovery.Replace("`r`n", "`n").Replace("`n", $crlf) + $crlf + $mdiBody +
     $crlf + $mdiEmpty.Replace("`r`n", "`n").Replace("`n", $crlf) + $crlf
 

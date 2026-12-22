@@ -119,6 +119,7 @@ $cases = @(
   @{ Name = 'closed'; Body = (New-IssuePage @($closed)); Mdi = 'Passed'; Calls = 1 }
   @{ Name = 'open-paged'; Body = (New-IssuePage @($closed) $nextLink); NextBody = (New-IssuePage @($open)); Mdi = 'Failed'; Calls = 2 }
   @{ Name = 'suppressed'; Body = (New-IssuePage @($suppressed)); Mdi = 'Skipped'; Calls = 1 }
+  @{ Name = 'future-only'; Body = (New-IssuePage @($future)); Mdi = 'Skipped'; Calls = 1 }
   @{ Name = 'future-status'; Body = (New-IssuePage @($open, $future)); Mdi = 'Failed'; Calls = 1 }
   @{ Name = 'empty-paged'; Body = (New-IssuePage @() $nextLink); NextBody = $empty; Mdi = 'Skipped'; Reason = 'confirmedEmpty'; Calls = 2 }
   @{ Name = 'http401'; Status = 401; Body = $empty; Reason = 'http401'; Calls = 1 }
@@ -135,6 +136,8 @@ $cases = @(
   @{ Name = 'scalar-value'; Body = '{"value":{}}'; Reason = 'invalidCollection'; Calls = 1 }
   @{ Name = 'invalid-row'; Body = '{"value":[null]}'; Reason = 'invalidIssue'; Calls = 1 }
   @{ Name = 'invalid-status'; Body = '{"value":[{"displayName":"private fixture body","severity":"high","status":["open"]}]}'; Reason = 'invalidIssue'; Calls = 1 }
+  @{ Name = 'duplicate-row-status'; Body = '{"value":[{"displayName":"Synthetic health issue","severity":"high","status":"open","stat\u0075s":"closed"}]}'; Reason = 'invalidJson'; Calls = 1 }
+  @{ Name = 'duplicate-nested-key'; Body = '{"value":[{"displayName":"Synthetic health issue","severity":"high","status":"closed","additionalInformation":{"flag":1,"FLAG":2}}]}'; Reason = 'invalidJson'; Calls = 1 }
   @{ Name = 'duplicate-value'; Body = '{"value":[{}],"value":[]}'; Reason = 'invalidJson'; Calls = 1 }
   @{ Name = 'next-denied'; Body = (New-IssuePage @($closed) $nextLink); NextBody = $empty; NextStatus = 403; Reason = 'http403'; Calls = 2 }
   @{ Name = 'null-next'; Body = '{"value":[],"@odata.nextLink":null}'; Reason = 'invalidNextLink'; Calls = 1 }
@@ -203,6 +206,9 @@ try {
           throw 'The confirmed-empty report did not retain its named skip and reason.'
         }
       } else {
+        if ($case.Name -ceq 'future-only' -and ($mdiCases[0] | ConvertTo-Json -Depth 5) -notmatch 'unrecognized Defender for Identity health issue status') {
+          throw 'The unknown-state report did not retain its named skip reason.'
+        }
         if ($mdiCases[0].Id -cnotmatch '^MT\.1059\.[0-9a-f]{32}$' -or ($populatedId -and $mdiCases[0].Id -cne $populatedId)) {
           throw 'Populated issue grouping did not retain its stable case ID.'
         }

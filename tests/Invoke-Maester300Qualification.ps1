@@ -57,7 +57,7 @@ try {
       'LegacyRecommendationEmpty', 'LegacyRecommendationComplete', 'LegacyRecommendationFirstDenied',
       'LegacyRecommendationLateDenied', 'LegacyRecommendationLicenseDenied', 'LegacyRecommendationMalformed',
       'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage'
-      'LegacyMdiEmpty', 'LegacyMdiFinding', 'LegacyMdiLateDenied', 'LegacyMdiMalformed', 'LegacyMdiTransport'
+      'LegacyMdiEmpty', 'LegacyMdiFinding', 'LegacyMdiLateDenied', 'LegacyMdiMalformed', 'LegacyMdiTransport', 'LegacyMdiDuplicateStatus', 'LegacyMdiFutureOnly'
     }
     foreach ($scenario in $scenarios) {
       $workspace = Join-Path $work $scenario
