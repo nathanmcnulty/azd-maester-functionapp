@@ -69,7 +69,9 @@ jobs:
             }
             # The harness verifies archive hashes before loading the locked modules and uses synthetic transport.
             ./tests/Invoke-FunctionCustomPackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
-            ./tests/Invoke-FunctionCaddyPublisherCompatibility.ps1 -ModulePackageDirectory $packageDirectory
+            # The first harness replaces module fixtures and removes its private package tree.
+            & (Join-Path $PSHOME 'pwsh') -NoProfile -NonInteractive -File ./tests/Invoke-FunctionCaddyPublisherCompatibility.ps1 -ModulePackageDirectory $packageDirectory
+            if ($LASTEXITCODE -ne 0) { throw 'Locked Function Caddy publisher compatibility failed.' }
           }
           finally { Remove-Item -LiteralPath $packageDirectory -Recurse -Force }
       - name: Parse PowerShell
