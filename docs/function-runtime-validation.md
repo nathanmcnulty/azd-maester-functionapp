@@ -30,6 +30,21 @@ two storage-scoped role assignments and two managed-identity service principals
 were verified absent. Failed probe and deployment diagnostics remain preserved
 privately; B1 execution and the broader MFUNC-002 lifecycle gates remain open.
 
+## Unconfirmed worker identity setting
+
+If deployment needs to change `MAESTER_WORKER_IDENTITY`, it writes a private
+`<package>.worker-identity-intent.json` before making one settings attempt.
+The record contains the target resource ID, UTC time, setting name and the
+desired value's SHA-256. The CLI's settings output stays out of the log.
+
+The settings attempt and each read use the shorter of 30 seconds or the
+configured deployment timeout. Readback must match the freshly verified
+Function identity exactly before ZIP submission. This also reconciles a missing acknowledgement.
+If readback fails or differs, stop and keep the settings intent and package
+for private reconciliation. Verify the exact target and setting before retrying.
+Updating the setting can restart the Function. The settings intent and ZIP
+submission intent describe separate operations.
+
 ## Unconfirmed package deployment
 
 `Deploy-FunctionCode.ps1` submits a package once. A nonzero CLI result can leave

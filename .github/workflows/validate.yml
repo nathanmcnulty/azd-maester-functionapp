@@ -143,3 +143,8 @@ jobs:
               $result.SkippedCount -ne 0 -or $result.InconclusiveCount -ne 0 -or $result.NotRunCount -ne 0) {
             throw 'Every registered Windows ZIP and cleanup case must pass without omissions.'
           }
+          $settings = Invoke-Pester -Path ./tests/TargetGuardEntrypoints.Tests.ps1 `
+            -FullNameFilter '*reconciles a single worker settings attempt*' -PassThru
+          if ($settings.Result -ne 'Passed' -or $settings.PassedCount -ne 7) {
+            throw 'Every Windows worker identity reconciliation control must run and pass.'
+          }

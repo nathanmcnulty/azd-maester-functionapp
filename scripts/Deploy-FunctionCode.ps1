@@ -307,6 +307,7 @@ function Invoke-BoundedAzDeployment {
       ExitCode = if ($exited) { $process.ExitCode } else { $null }
       TimedOut = $timedOut
       StreamsTimedOut = -not $streamsDrained
+      StandardOutput = $stdout
       Output = @($stdout -split "`r?`n", 0) + @($stderr -split "`r?`n", 0)
     }
   }
@@ -365,11 +366,44 @@ function Get-FunctionWorkerBinding {
   }
 }
 
+function Write-FunctionDeploymentIntent {
+  param([string]$Path, [System.Collections.IDictionary]$Record)
+
+  if ($IsWindows) {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetOwner($sid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+    $intentStream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($Path), 'CreateNew', 'FullControl', 'None', 4096, 'None', $acl)
+  }
+  else {
+    $options = [IO.FileStreamOptions]::new()
+    $options.Mode = [IO.FileMode]::CreateNew
+    $options.Access = [IO.FileAccess]::Write
+    $options.UnixCreateMode = [IO.UnixFileMode]'UserRead,UserWrite'
+    $intentStream = [IO.File]::Open($Path, $options)
+  }
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Record | ConvertTo-Json -Compress) + "`n")
+    $intentStream.Write($bytes, 0, $bytes.Length)
+    $intentStream.Flush($true)
+  }
+  finally { $intentStream.Dispose() }
+}
+
 function Get-StagedFunctionWorkerBinding {
-  $result = & $azPath functionapp config appsettings list @siteArguments `
-    --query "[?name=='MAESTER_WORKER_IDENTITY'].value" --output json --only-show-errors 2>$null
-  if ($LASTEXITCODE -ne 0 -or -not $result) { throw 'Could not read the Function app identity binding before ZIP deployment.' }
-  $values = ($result -join "`n") | ConvertFrom-Json -NoEnumerate
+  $result = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments (@(
+    'functionapp', 'config', 'appsettings', 'list'
+  ) + $siteArguments + @(
+    '--query', "[?name=='MAESTER_WORKER_IDENTITY'].value", '--output', 'json', '--only-show-errors'
+  )) -TimeoutSeconds $bindingTimeoutSeconds
+  if ($result.TimedOut -or $result.StreamsTimedOut -or $result.ExitCode -ne 0 -or
+      [string]::IsNullOrWhiteSpace($result.StandardOutput)) {
+    throw 'Could not read the Function app identity binding before ZIP deployment.'
+  }
+  try { $values = $result.StandardOutput | ConvertFrom-Json -NoEnumerate }
+  catch { throw 'The Function app identity binding returned an unexpected response.' }
   if ($values -isnot [array] -or $values.Count -gt 1 -or ($values.Count -eq 1 -and $values[0] -isnot [string])) {
     throw 'The Function app identity binding returned an unexpected shape.'
   }
@@ -435,16 +469,43 @@ try {
   $hasExpectedPrincipal = $PSBoundParameters.ContainsKey('ExpectedPrincipalId')
   $targetBinding = Get-FunctionWorkerBinding
   $binding = $targetBinding.Setting
-  if ((Get-StagedFunctionWorkerBinding) -cne $binding) {
-    $null = & $azPath functionapp config appsettings set @siteArguments `
-      --settings "MAESTER_WORKER_IDENTITY=$binding" --output none --only-show-errors 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'Could not stage the Function app identity binding. Verify its setting before retrying ZIP deployment.' }
+  $bindingTimeoutSeconds = [Math]::Min(30, $DeploymentTimeoutSeconds)
+  $bindingIntentPath = $null
+  $bindingWriteAcknowledged = $true
+  if (-not [string]::Equals((Get-StagedFunctionWorkerBinding), $binding, [StringComparison]::Ordinal)) {
+    $bindingIntentPath = "$zipPath.worker-identity-intent.json"
+    Write-FunctionDeploymentIntent -Path $bindingIntentPath -Record ([ordered]@{
+      schemaVersion = 1
+      operation = 'FunctionWorkerIdentitySettingIntent'
+      preparedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+      resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName"
+      settingName = 'MAESTER_WORKER_IDENTITY'
+      valueSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($binding))).ToLowerInvariant()
+    })
+    Write-Host "Local worker identity setting intent: $bindingIntentPath"
+    $retainPreparedRoot = $deployPrepared
+    try {
+      $bindingWrite = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments (@(
+        'functionapp', 'config', 'appsettings', 'set'
+      ) + $siteArguments + @(
+        '--settings', "MAESTER_WORKER_IDENTITY=$binding", '--output', 'none', '--only-show-errors'
+      )) -TimeoutSeconds $bindingTimeoutSeconds
+      $bindingWriteAcknowledged = -not $bindingWrite.TimedOut -and -not $bindingWrite.StreamsTimedOut -and $bindingWrite.ExitCode -eq 0
+    }
+    catch { $bindingWriteAcknowledged = $false }
   }
   $currentBinding = Get-FunctionWorkerBinding
   if ($currentBinding.Setting -cne $binding -or $currentBinding.PlanId -ine $targetBinding.PlanId) {
     throw 'The Function app identity or hosting plan changed before ZIP deployment.'
   }
-  if ((Get-StagedFunctionWorkerBinding) -cne $binding) { throw 'The Function app identity binding was not confirmed before ZIP deployment.' }
+  try { $readBackBinding = Get-StagedFunctionWorkerBinding }
+  catch { throw 'The Function app identity binding was not confirmed before ZIP deployment. Verify its setting before retrying.' }
+  if (-not [string]::Equals($readBackBinding, $binding, [StringComparison]::Ordinal)) {
+    throw 'The Function app identity binding was not confirmed before ZIP deployment. Verify its setting before retrying.'
+  }
+  if (-not $bindingWriteAcknowledged) {
+    Write-Host 'Exact readback confirmed the worker identity setting after an unconfirmed write.'
+  }
   if ($deployPrepared) {
     $preparedStream = [IO.File]::Open($zipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     $submissionHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($preparedStream)).ToLowerInvariant()
@@ -468,27 +529,7 @@ try {
     $intent.sourceRevision = $PreparedSourceRevision
     $intent.manifestSha256 = $verifiedPackage.ManifestSha256
   }
-  if ($IsWindows) {
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = [Security.AccessControl.FileSecurity]::new()
-    $acl.SetOwner($sid)
-    $acl.SetAccessRuleProtection($true, $false)
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
-    $intentStream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($intentPath), 'CreateNew', 'FullControl', 'None', 4096, 'None', $acl)
-  }
-  else {
-    $options = [IO.FileStreamOptions]::new()
-    $options.Mode = [IO.FileMode]::CreateNew
-    $options.Access = [IO.FileAccess]::Write
-    $options.UnixCreateMode = [IO.UnixFileMode]'UserRead,UserWrite'
-    $intentStream = [IO.File]::Open($intentPath, $options)
-  }
-  try {
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($intent | ConvertTo-Json -Compress) + "`n")
-    $intentStream.Write($bytes, 0, $bytes.Length)
-    $intentStream.Flush($true)
-  }
-  finally { $intentStream.Dispose() }
+  Write-FunctionDeploymentIntent -Path $intentPath -Record $intent
   Write-Host "Local ZIP submission intent: $intentPath"
 
   $retainPreparedRoot = $deployPrepared
@@ -546,6 +587,7 @@ try {
       }
       Remove-Item -LiteralPath $zipPath -Force -ErrorAction Stop
       Remove-Item -LiteralPath $intentPath -Force -ErrorAction Stop
+      if ($bindingIntentPath) { Remove-Item -LiteralPath $bindingIntentPath -Force -ErrorAction Stop }
     }
   }
   catch {
