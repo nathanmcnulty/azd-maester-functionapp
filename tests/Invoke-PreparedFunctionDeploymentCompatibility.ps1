@@ -17,9 +17,8 @@ try {
   $null = New-Item -ItemType Directory -Path $callerRoot, $bin
   $prepared = & "$repo/scripts/Build-FunctionPackage.ps1" -OutputDirectory (Join-Path $callerRoot 'approved') `
     -SourceRevision $revision -PackageDirectory $ModulePackageDirectory -Plan B1
-  $callerZip = Join-Path $prepared.OutputDirectory 'function.zip'
-  $callerManifest = Join-Path $prepared.OutputDirectory 'manifest.json'
-  $manifestBytes = [IO.File]::ReadAllBytes($callerManifest)
+  $flex = & "$repo/scripts/Build-FunctionPackage.ps1" -OutputDirectory (Join-Path $callerRoot 'flex') `
+    -SourceRevision $revision -PackageDirectory $ModulePackageDirectory -Plan FC1
   $stub = Join-Path $bin 'az-stub.ps1'
   Set-Content -LiteralPath $stub -Value @'
 $sub = '11111111-1111-4111-8111-111111111111'
@@ -33,6 +32,11 @@ if ($args[0] -ceq 'rest') {
 }
 switch ($args[0..1] -join ' ') {
   'functionapp show' {
+    if ($env:FIXTURE_MODE -eq 'StaleSnapshot') {
+      $snapshot = @(Get-ChildItem -LiteralPath $env:TMPDIR -Filter 'function.zip' -File -Recurse)
+      if ($snapshot.Count -ne 1) { exit 8 }
+      [IO.File]::AppendAllText($snapshot[0].FullName, 'offline stale snapshot')
+    }
     if ($env:FIXTURE_MODE -eq 'Stale') {
       $countPath = Join-Path $env:FIXTURE_CASE 'site-read'
       if (Test-Path -LiteralPath $countPath) { $principal = '44444444-4444-4444-8444-444444444444' }
@@ -46,7 +50,7 @@ switch ($args[0..1] -join ' ') {
   }
   'appservice plan' {
     if ($args[2] -cne 'show' -or $args[4] -cne $plan) { exit 8 }
-    @{ id = $plan; sku = if ($env:FIXTURE_MODE -eq 'TargetPlan') { 'FC1' } else { 'B1' } } | ConvertTo-Json -Compress
+    @{ id = $plan; sku = if ($env:FIXTURE_MODE -in 'TargetPlan','FlexSuccess') { 'FC1' } else { 'B1' } } | ConvertTo-Json -Compress
     exit 0
   }
 }
@@ -80,7 +84,7 @@ exit 0
     PreparedSourceRevision = $revision; PreparedModulePackageDirectory = $ModulePackageDirectory
     DeploymentTimeoutSeconds = 5
   }
-  foreach ($mode in 'Success','Cancel','Stale','WrongDigest','WrongManifest','WrongRevision','WrongPlan','TargetPlan') {
+  foreach ($mode in 'Success','FlexSuccess','Cancel','Stale','StaleSnapshot','WrongDigest','WrongManifest','WrongRevision','WrongPlan','TargetPlan') {
     $casePath = Join-Path $work $mode
     $env:FIXTURE_CASE = $casePath
     $env:FIXTURE_MODE = $mode
@@ -89,6 +93,16 @@ exit 0
     $env:TMPDIR = Join-Path $casePath 'TMPDIR'
     $null = New-Item -ItemType Directory -Path $env:TEMP, $env:TMP, $env:TMPDIR
     $arguments = $base.Clone()
+    $reviewed = $prepared
+    if ($mode -eq 'FlexSuccess') {
+      $reviewed = $flex
+      $arguments.Plan = 'FC1'
+      $arguments.PreparedPackageDirectory = $flex.OutputDirectory
+      $arguments.PreparedPackageSha256 = $flex.ZipSha256
+    }
+    $callerZip = Join-Path $reviewed.OutputDirectory 'function.zip'
+    $callerManifest = Join-Path $reviewed.OutputDirectory 'manifest.json'
+    $manifestBytes = [IO.File]::ReadAllBytes($callerManifest)
     switch ($mode) {
       'WrongDigest' { $arguments.PreparedPackageSha256 = '0' * 64 }
       'WrongManifest' { [IO.File]::AppendAllText($callerManifest, ' ') }
@@ -98,6 +112,7 @@ exit 0
     $expectedError = switch ($mode) {
       'Cancel' { 'local deadline' }
       'Stale' { 'identity does not match' }
+      'StaleSnapshot' { 'verified prepared ZIP changed before submission' }
       'WrongDigest' { 'approved SHA-256' }
       'WrongManifest' { 'manifest differs' }
       'WrongRevision' { 'checkout does not match' }
@@ -113,19 +128,19 @@ exit 0
         throw "Unexpected prepared deployment result for $mode. $failure"
       }
       if ((Get-FileHash -LiteralPath $callerManifest).Hash -cne $manifestBefore -or
-          (Get-FileHash -LiteralPath $callerZip).Hash -ine $prepared.ZipSha256 -or
-          @(Get-ChildItem -LiteralPath $prepared.OutputDirectory -Force).Count -ne 2 -or
+          (Get-FileHash -LiteralPath $callerZip).Hash -ine $reviewed.ZipSha256 -or
+          @(Get-ChildItem -LiteralPath $reviewed.OutputDirectory -Force).Count -ne 2 -or
           (Test-Path -LiteralPath (Join-Path $casePath 'unexpected'))) {
         throw "Caller artifacts changed or an unexpected provider operation occurred for $mode."
       }
       $dispatch = Join-Path $casePath 'dispatch'
-      if ($mode -in 'Success','Cancel') {
+      if ($mode -in 'Success','FlexSuccess','Cancel') {
         $paths = @(Get-Content -LiteralPath $dispatch)
         $intent = Get-Content -LiteralPath (Join-Path $casePath 'observed-intent.json') -Raw | ConvertFrom-Json
         if ($paths.Count -ne 1 -or $paths[0] -ceq $callerZip -or
-            (Get-Content -LiteralPath (Join-Path $casePath 'submitted-sha')) -ine $prepared.ZipSha256 -or
-            $intent.sha256 -cne $prepared.ZipSha256 -or $intent.manifestSha256 -cne $prepared.ManifestSha256 -or
-            $intent.sourceRevision -cne $revision -or $intent.plan -cne 'B1') {
+            (Get-Content -LiteralPath (Join-Path $casePath 'submitted-sha')) -ine $reviewed.ZipSha256 -or
+            $intent.sha256 -cne $reviewed.ZipSha256 -or $intent.manifestSha256 -cne $reviewed.ManifestSha256 -or
+            $intent.sourceRevision -cne $revision -or $intent.plan -cne $arguments.Plan) {
           throw "Dispatch did not consume the approved snapshot and its intent for $mode."
         }
         if ((Test-Path -LiteralPath $paths[0]) -ne ($mode -eq 'Cancel') -or
@@ -134,8 +149,9 @@ exit 0
         }
       }
       elseif (Test-Path -LiteralPath $dispatch) { throw "Unexpected ZIP submission for $mode." }
-      if ($mode -ne 'Cancel' -and @(Get-ChildItem -LiteralPath $env:TMPDIR -Force).Count) {
-        throw "Temporary staging was not removed for $mode."
+      if (@(Get-ChildItem -LiteralPath $env:TEMP, $env:TMP -Force).Count -ne 0 -or
+          ($mode -ne 'Cancel' -and @(Get-ChildItem -LiteralPath $env:TMPDIR -Force).Count)) {
+        throw "Temporary staging was not removed from the correct root for $mode."
       }
       "Prepared deployment $mode passed."
     }

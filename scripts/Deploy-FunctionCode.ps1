@@ -96,8 +96,10 @@ else {
   $SubscriptionId = $target.id
   $TenantId = $target.tenantId
 
-  $temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
-  $temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
+  if (-not $deployPrepared) {
+    $temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
+    $temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
+  }
 }
 
 if ($buildApprovedDrift) {
