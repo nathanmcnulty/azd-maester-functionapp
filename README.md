@@ -115,6 +115,12 @@ Defaults:
 
 The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked assignment IDs used for cleanup.
 
+If a tracked role deletion fails, predown finishes the remaining best-effort
+attempts, then returns an error so `azd down` stops. Use the warning and setup
+summary to verify the exact assignment in Azure or Entra and resolve any
+remaining assignment before continuing teardown. A warning, including an
+unavailable environment or a failed deletion, provides no proof of absence.
+
 ## Architecture
 
 ```

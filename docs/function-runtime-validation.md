@@ -46,9 +46,12 @@ submission. The local record describes intent only. It provides no Azure receipt
 resource ownership, cleanup authorization or proof of absence. A confirmed CLI
 success removes the temporary artifacts through the usual cleanup path.
 
-The legacy `azd down` predown hook is best-effort. Keep its warnings and reconcile
-each affected resource and assignment against authoritative Azure or Entra reads.
-A normal return can accompany a skipped cleanup or a failed deletion.
+The legacy `azd down` predown hook attempts its existing cleanup steps
+best-effort. A failed tracked role deletion surfaces the assignment warning
+and returns an error after the attempted cleanup. Keep its warnings and verify
+the exact assignment against authoritative Azure or Entra reads before
+continuing. Other best-effort warnings can accompany a normal return, including
+when cleanup is skipped. Neither result verifies absence.
 
 ## Fresh B1 isolation attempt
 
