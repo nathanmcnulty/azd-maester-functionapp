@@ -56,11 +56,19 @@ if ($Scenario -ceq 'LegacyIdentityForeignSubscription') {
 }
 $env:MAESTER_WORKER_IDENTITY = ConvertTo-FixtureWorkerBinding $fixtureIdentity
 if ($Scenario -ceq 'LegacyIdentityMissingBinding') { $env:MAESTER_WORKER_IDENTITY = $null }
+$global:fixtureArmConnected = $false
 function Connect-FixtureAzAccount {
   param([switch]$Identity, $Tenant, $Scope, [switch]$SkipContextPopulation, $ErrorAction)
   if (-not $Identity -or $Tenant -cne $fixtureIdentity.tenantId -or $Scope -cne 'Process' -or
       -not $SkipContextPopulation -or -not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment')) -or $ErrorAction -ne 'Stop') { throw 'Unsafe fixture ARM connection.' }
+  $global:fixtureArmConnected = $true
   $fixtureProfile
+}
+function Get-FixtureAzContext {
+  if (-not $global:fixtureArmConnected -or -not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment'))) {
+    Invoke-UnexpectedTransport
+  }
+  $fixtureProfile.Context
 }
 function Get-FixtureToken {
   param($ResourceUrl, $DefaultProfile, [switch]$AsSecureString, $ErrorAction)
@@ -121,7 +129,7 @@ function Invoke-FixturePut {
   }
 }
 
-Set-Alias -Name Get-AzContext -Value Invoke-UnexpectedTransport
+Set-Alias -Name Get-AzContext -Value Get-FixtureAzContext
 Set-Alias -Name Get-AzAccessToken -Value Get-FixtureToken
 foreach ($command in 'Disable-AzContextAutosave', 'Connect-ExchangeOnline', 'Connect-MicrosoftTeams', 'Invoke-MgGraphRequest') {
   Set-Alias -Name $command -Value Invoke-FixtureConnection
