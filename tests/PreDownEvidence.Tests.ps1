@@ -1,5 +1,7 @@
 BeforeAll {
-  $preDownPath = Join-Path $PSScriptRoot '../scripts/Run-AzdPreDown.ps1'
+  $projectRoot = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'project')).FullName
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts') -Destination $projectRoot -Recurse
+  $preDownPath = Join-Path $projectRoot 'scripts/Run-AzdPreDown.ps1'
   $bin = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'bin')).FullName
   $stub = Join-Path $bin 'az-stub.ps1'
   $harness = Join-Path $TestDrive 'predown-harness.ps1'
@@ -13,6 +15,7 @@ $command = $args -join ' '
 if ($Tool -eq 'azd' -and $command -ceq 'env get-values --output json') {
   if ($env:TEST_PREDOWN_MODE -eq 'skip') { exit 8 }
   $values = @{
+    AZURE_ENV_NAME = if ($env:TEST_PREDOWN_MODE -eq 'Mismatch') { 'other' } else { 'selected' }
     AZURE_SUBSCRIPTION_ID = $sub
     AZURE_RESOURCE_GROUP = 'rg-test'
   }
@@ -27,6 +30,7 @@ if ($Tool -eq 'azd' -and $command -ceq 'env get-values --output json') {
   else {
     $values.AZURE_ROLE_ASSIGNMENT_IDS = ConvertTo-Json -InputObject @($failed, $other) -Compress
   }
+  if ($env:TEST_PREDOWN_OUTPUT) { $values[$env:TEST_PREDOWN_OUTPUT] = '[]' }
   $values | ConvertTo-Json -Compress
   exit 0
 }
@@ -54,6 +58,8 @@ exit 9
 '@
   Set-Content -LiteralPath $harness -Value @'
 param([string]$Hook)
+if ($env:TEST_PREDOWN_MODE -ne 'MissingSelection') { $env:AZURE_ENV_NAME = 'selected' }
+else { Remove-Item Env:AZURE_ENV_NAME -ErrorAction SilentlyContinue }
 function global:Invoke-RestMethod {
   param($Method, $Uri, $Headers)
   Add-Content -LiteralPath $env:TEST_PREDOWN_TRACE -Value "$Method $Uri"
@@ -115,7 +121,7 @@ exit /b %ERRORLEVEL%
 
 Describe 'Legacy predown evidence from the registered wrapper' {
   It 'returns the expected caller result for <Mode> with the same provider calls' -ForEach @(
-    @{ Mode = 'skip'; ExitCode = 0; Warning = 'Could not load azd environment values during predown cleanup. Skipping.' }
+    @{ Mode = 'skip'; ExitCode = 1; Warning = $null }
     @{ Mode = 'partial'; ExitCode = 1; Warning = 'Failed to remove Azure RBAC role assignment id' }
     @{ Mode = 'success'; ExitCode = 0; Warning = $null }
     @{ Mode = 'application-list'; ExitCode = 0; Warning = 'Unable to list Web Apps' }
@@ -140,16 +146,17 @@ Describe 'Legacy predown evidence from the registered wrapper' {
     }
     else { $warnings.Count | Should -Be 0 }
     $exit | Should -Be $ExitCode
+    if ($Mode -eq 'skip') {
+      ($output -join "`n") | Should -Match 'Could not verify the selected azd environment'
+      Test-Path -LiteralPath $trace | Should -BeFalse
+      return
+    }
     if ($ExitCode -ne 0) {
       ($output -join "`n") | Should -Match 'role assignment deletion was unconfirmed'
       ($output -join "`n") | Should -Match 'Verify the listed assignment IDs'
     }
     else {
       ($output -join "`n") | Should -Not -Match 'role assignment deletion was unconfirmed'
-    }
-    if ($Mode -eq 'skip') {
-      Test-Path -LiteralPath $trace | Should -BeFalse
-      return
     }
     $sub = '11111111-1111-4111-8111-111111111111'
     if ($Mode -eq 'graph') {
@@ -223,6 +230,73 @@ Describe 'Legacy predown evidence from the registered wrapper' {
       $env:TEST_PREDOWN_TRACE = $null
       $env:TEST_PREDOWN_LIST = $null
       $env:TEST_PREDOWN_DELETED = $null
+    }
+  }
+}
+
+
+Describe 'Managed ownership evidence in the selected Function environment' {
+  It 'guards <Case> before the pinned cleanup can make provider calls' -ForEach @(
+    @{ Case = 'Infrastructure'; Artifact = 'selected/maester-infrastructure-ownership.json'; Refusal = 'Managed Maester ownership evidence' }
+    @{ Case = 'Journal'; Artifact = 'selected/maester-setup-ownership.json'; Refusal = 'Managed Maester ownership evidence' }
+    @{ Case = 'ReceiptSidecar'; Artifact = 'selected/maester-infrastructure-ownership.json.generation'; Refusal = 'Managed Maester ownership evidence' }
+    @{ Case = 'JournalLock'; Artifact = 'selected/maester-setup-ownership.json.lock'; Refusal = 'Managed Maester ownership evidence' }
+    @{ Case = 'InfrastructureId'; Key = 'MAESTER_INFRASTRUCTURE_OWNERSHIP_ID'; Refusal = 'Managed Maester ownership evidence' }
+    @{ Case = 'ResourceIds'; Key = 'MAESTER_OWNED_RESOURCE_IDS'; Refusal = 'Managed Maester ownership evidence' }
+    @{ Case = 'LockIds'; Key = 'MAESTER_OWNED_LOCK_IDS'; Refusal = 'Managed Maester ownership evidence' }
+    @{ Case = 'Inherited'; Inherited = 'MAESTER_OWNED_LOCK_IDS'; Refusal = 'Managed Maester ownership evidence' }
+    @{ Case = 'Mismatch'; Refusal = 'Could not verify the selected azd environment' }
+    @{ Case = 'MissingSelection'; Refusal = 'explicit selected azd environment' }
+    @{ Case = 'LinkedDirectory'; Refusal = 'Cannot verify the local azd ownership directory' }
+    @{ Case = 'OtherEnvironment'; Artifact = 'other/maester-infrastructure-ownership.json'; Refusal = $null }
+  ) {
+    $azdRoot = Join-Path $projectRoot '.azure'
+    $null = New-Item -ItemType Directory -Path $azdRoot
+    $hasArtifact = $Case -in 'Infrastructure','Journal','ReceiptSidecar','JournalLock','OtherEnvironment'
+    if ($hasArtifact) {
+      $artifactPath = Join-Path $azdRoot $Artifact
+      $null = New-Item -ItemType Directory -Path (Split-Path $artifactPath -Parent)
+      Set-Content -LiteralPath $artifactPath -Value 'synthetic ownership evidence'
+    }
+    if ($Case -eq 'LinkedDirectory') {
+      $linkTarget = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'linked-environment')).FullName
+      $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+      $null = New-Item -ItemType $linkType -Path (Join-Path $azdRoot 'selected') -Target $linkTarget
+    }
+
+    $oldPath = $env:PATH
+    $env:PATH = "$bin$([IO.Path]::PathSeparator)$oldPath"
+    $env:TEST_PREDOWN_MODE = if ($Case -in 'Mismatch','MissingSelection') { $Case } else { 'success' }
+    $env:TEST_PREDOWN_OUTPUT = if ($Case -in 'InfrastructureId','ResourceIds','LockIds') { $Key }
+    $trace = Join-Path $TestDrive "$Case.trace"
+    $env:TEST_PREDOWN_TRACE = $trace
+    $originalOutput = if ($Case -eq 'Inherited') { Get-Item -LiteralPath "Env:$Inherited" -ErrorAction SilentlyContinue }
+    if ($Case -eq 'Inherited') { Set-Item -LiteralPath "Env:$Inherited" -Value '[]' }
+    try {
+      $output = & pwsh -NoProfile -NonInteractive -File $harness -Hook $preDownPath 2>&1
+      $exitCode = $LASTEXITCODE
+      if ($Refusal) {
+        $exitCode | Should -Be 1
+        ($output -join "`n") | Should -Match ([regex]::Escape($Refusal))
+        Test-Path -LiteralPath $trace | Should -BeFalse
+      }
+      else {
+        $exitCode | Should -Be 0 -Because ($output -join "`n")
+        (Get-Content -LiteralPath $trace | Where-Object { $_ -like 'az role assignment delete*' }).Count | Should -Be 2
+      }
+      if ($hasArtifact) { Get-Content -LiteralPath $artifactPath | Should -BeExactly 'synthetic ownership evidence' }
+    }
+    finally {
+      $env:PATH = $oldPath
+      $env:TEST_PREDOWN_MODE = $null
+      $env:TEST_PREDOWN_TRACE = $null
+      $env:TEST_PREDOWN_OUTPUT = $null
+      if ($Case -eq 'Inherited') {
+        if ($originalOutput) { Set-Item -LiteralPath "Env:$Inherited" -Value $originalOutput.Value }
+        else { Remove-Item -LiteralPath "Env:$Inherited" }
+      }
+      if ($Case -eq 'LinkedDirectory') { [IO.Directory]::Delete((Join-Path $azdRoot 'selected')) }
+      Remove-Item -LiteralPath $azdRoot -Recurse -Force
     }
   }
 }

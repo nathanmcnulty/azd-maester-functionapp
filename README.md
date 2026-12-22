@@ -115,11 +115,15 @@ Defaults:
 
 The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked assignment IDs used for cleanup.
 
+Use the exact environment selected for teardown. The legacy hook stops if it
+cannot verify that selection or finds a managed ownership receipt, journal,
+sidecar, or output for the selected environment. Preserve those records and
+use the reviewed ownership workflow for that environment.
+
 If a tracked role deletion fails, predown finishes the remaining best-effort
 attempts, then returns an error so `azd down` stops. Use the warning and setup
 summary to verify the exact assignment in Azure or Entra and resolve any
-remaining assignment before continuing teardown. A warning, including an
-unavailable environment or a failed deletion, provides no proof of absence.
+remaining assignment before continuing teardown. A failed deletion provides no proof of absence.
 See [predown recovery](docs/predown-recovery.md) for reconciling verified-absent
 IDs in the same azd environment after partial cleanup.
 

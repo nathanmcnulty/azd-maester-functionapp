@@ -50,8 +50,9 @@ The legacy `azd down` predown hook attempts its existing cleanup steps
 best-effort. A failed tracked role deletion surfaces the assignment warning
 and returns an error after the attempted cleanup. Keep its warnings and verify
 the exact assignment against authoritative Azure or Entra reads before
-continuing. Other best-effort warnings can accompany a normal return, including
-when cleanup is skipped. Neither result verifies absence.
+continuing. Other best-effort warnings can accompany a normal return. Verify
+absence separately. An unverified environment or managed ownership evidence
+blocks legacy cleanup before the pinned helper runs.
 
 ## Fresh B1 isolation attempt
 
