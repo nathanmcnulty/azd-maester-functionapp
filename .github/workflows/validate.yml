@@ -74,7 +74,8 @@ jobs:
                 throw "The multi-invocation predown recovery case must run and pass offline."
               }
               $ownership = @($result.Tests | Where-Object { $_.Path -contains "Managed ownership evidence in the selected Function environment" })
-              if ($ownership.Count -lt 2 -or @($ownership | Where-Object Result -CNE "Passed").Count) {
+              $snapshot = @($ownership | Where-Object Name -CEQ "uses the guarded environment snapshot for cleanup")
+              if ($ownership.Count -lt 2 -or @($ownership | Where-Object Result -CNE "Passed").Count -or $snapshot.Count -ne 1) {
                 throw "The selected-environment ownership refusal and legacy controls must run and pass offline."
               }
             ' "$pester_path"

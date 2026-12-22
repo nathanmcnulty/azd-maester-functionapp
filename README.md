@@ -118,7 +118,8 @@ The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked
 Use the exact environment selected for teardown. The legacy hook stops if it
 cannot verify that selection or finds a managed ownership receipt, journal,
 sidecar, or output for the selected environment. Preserve those records and
-use the reviewed ownership workflow for that environment.
+use the reviewed ownership workflow for that environment. Legacy cleanup uses
+the same verified environment values that the guard checked.
 
 If a tracked role deletion fails, predown finishes the remaining best-effort
 attempts, then returns an error so `azd down` stops. Use the warning and setup

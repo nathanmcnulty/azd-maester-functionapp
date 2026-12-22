@@ -14,6 +14,23 @@ $other = $prefix + '33333333-3333-4333-8333-333333333333'
 $command = $args -join ' '
 if ($Tool -eq 'azd' -and $command -ceq 'env get-values --output json') {
   if ($env:TEST_PREDOWN_MODE -eq 'skip') { exit 8 }
+  if ($env:TEST_PREDOWN_MODE -eq 'Snapshot') {
+    $attempts = $env:TEST_PREDOWN_TRACE + '.env-reads'
+    $previous = Test-Path -LiteralPath $attempts
+    Add-Content -LiteralPath $attempts -Value 'read'
+    $snapshot = @{
+      AZURE_ENV_NAME = 'selected'
+      AZURE_SUBSCRIPTION_ID = $sub
+      AZURE_RESOURCE_GROUP = 'rg-test'
+      AZURE_ROLE_ASSIGNMENT_IDS = '[]'
+    }
+    if ($previous) {
+      $snapshot.MAESTER_OWNED_RESOURCE_IDS = '[]'
+      $snapshot.AZURE_ROLE_ASSIGNMENT_IDS = ConvertTo-Json -InputObject @($failed) -Compress
+    }
+    $snapshot | ConvertTo-Json -Compress
+    exit 0
+  }
   $values = @{
     AZURE_ENV_NAME = if ($env:TEST_PREDOWN_MODE -eq 'Mismatch') { 'other' } else { 'selected' }
     AZURE_SUBSCRIPTION_ID = $sub
@@ -35,7 +52,7 @@ if ($Tool -eq 'azd' -and $command -ceq 'env get-values --output json') {
   exit 0
 }
 Add-Content -LiteralPath $env:TEST_PREDOWN_TRACE -Value "$Tool $command"
-if ($Tool -eq 'az' -and $env:TEST_PREDOWN_MODE -in 'partial', 'success', 'application-list', 'graph', 'recovery') {
+if ($Tool -eq 'az' -and $env:TEST_PREDOWN_MODE -in 'partial', 'success', 'application-list', 'graph', 'recovery', 'Snapshot') {
   if ($command -ceq "role assignment delete --ids $failed --subscription $sub") {
     if ($env:TEST_PREDOWN_MODE -eq 'partial') { exit 1 }
     exit 0
@@ -236,6 +253,24 @@ Describe 'Legacy predown evidence from the registered wrapper' {
 
 
 Describe 'Managed ownership evidence in the selected Function environment' {
+  It 'uses the guarded environment snapshot for cleanup' {
+    $oldPath = $env:PATH
+    $env:PATH = "$bin$([IO.Path]::PathSeparator)$oldPath"
+    $env:TEST_PREDOWN_MODE = 'Snapshot'
+    $trace = Join-Path $TestDrive 'selected-snapshot.trace'
+    $env:TEST_PREDOWN_TRACE = $trace
+    try { $output = & pwsh -NoProfile -NonInteractive -File $harness -Hook $preDownPath 2>&1 }
+    finally {
+      $env:PATH = $oldPath
+      $env:TEST_PREDOWN_MODE = $null
+      $env:TEST_PREDOWN_TRACE = $null
+    }
+    $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
+    @(Get-Content -LiteralPath "$trace.env-reads").Count | Should -Be 1
+    (Get-Content -LiteralPath $trace -Raw) | Should -Not -Match 'role assignment delete|33333333-3333-4333-8333-333333333333'
+    (Get-Content -LiteralPath $trace -Raw) | Should -Match 'resource list --resource-group rg-test'
+  }
+
   It 'guards <Case> before the pinned cleanup can make provider calls' -ForEach @(
     @{ Case = 'Infrastructure'; Artifact = 'selected/maester-infrastructure-ownership.json'; Refusal = 'Managed Maester ownership evidence' }
     @{ Case = 'Journal'; Artifact = 'selected/maester-setup-ownership.json'; Refusal = 'Managed Maester ownership evidence' }
