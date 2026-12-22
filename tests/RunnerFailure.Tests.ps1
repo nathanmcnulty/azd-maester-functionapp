@@ -55,6 +55,9 @@ function Invoke-MaesterApprovedDrift {
 }
 function Publish-WebAppContent { throw 'Unapproved Web App publication.' }
 function Invoke-Maester {
+  [CmdletBinding()]
+  param([string]$MailRecipient, [string]$MailUserId)
+  if ($MailRecipient -or $MailUserId) { throw 'Mail was enabled before assessment verification.' }
   if ($null -ne [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')) { throw 'Ambient drift value leaked to ordinary invocation.' }
   $mode = $env:RUNNER_TEST_MODE
   if ($mode -eq 'throw') { throw 'simulated execution failure' }
@@ -62,13 +65,14 @@ function Invoke-Maester {
   if ($mode -eq 'emitted') { Write-Error 'simulated emitted execution diagnostic' -ErrorAction Continue }
   $report = Join-Path $tempRoot 'assessment.html'
   Set-Content -LiteralPath $report -Value '<html>security finding</html>'
-  New-FixtureAssessment -Report $report -Mode $mode
+  $script:sentinelAssessment = New-FixtureAssessment -Report $report -Mode $mode
+  $script:sentinelAssessment
 }
 function New-FixtureAssessment {
   param($Report, [string]$Mode)
   $marker = [pscustomobject]@{ FullyQualifiedErrorId = 'PesterAssertionFailed' }
   $records = @($marker)
-  if ($mode -eq 'authorization') {
+  if ($mode -in 'authorization', 'mail-unhealthy') {
     $records += [pscustomobject]@{ FullyQualifiedErrorId = 'Authorization_RequestDenied' }
   }
   $rows = @(
@@ -93,6 +97,17 @@ function New-FixtureAssessment {
   }
 }
 function Get-PlainToken { 'test-token' }
+if ($env:RUNNER_TEST_MODE -in 'mail', 'mail-unhealthy', 'mail-provider-failure') { $MailRecipient = 'fixture@example.invalid' }
+function Send-MtMail {
+  [CmdletBinding()]
+  param($MaesterResults, $Recipient, $UserId)
+  if ($Recipient -cne $MailRecipient -or $UserId -cne $MailRecipient -or
+      -not [object]::ReferenceEquals($MaesterResults, $script:sentinelAssessment)) {
+    throw 'Unexpected mail envelope.'
+  }
+  Add-Content -LiteralPath (Join-Path $tempRoot 'mail-attempted') -Value $Recipient
+  if ($env:RUNNER_TEST_MODE -ceq 'mail-provider-failure') { Write-Error 'synthetic mail provider failure' }
+}
 function Compress-GzipFile { param($InputPath, $OutputPath) }
 function Set-BlobContent {
   param($AccountName, $Container, $BlobName, $SourcePath, $StorageToken, $ContentType, $AccessTier, $ContentEncoding, [switch]$CreateOnly)
@@ -156,6 +171,25 @@ Write-Output 'RUNNER_SUCCESS'
     $LASTEXITCODE | Should -Be 0
     @($output) -join "`n" | Should -Match 'RUNNER_SUCCESS'
     Get-Content -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'latest-content') -Raw | Should -Match 'security finding'
+  }
+
+  It 'handles report and optional mail publication in mode <mode>' -ForEach @(
+    @{ mode = 'ordinary'; expectedExit = 0; sends = 0; errorText = '' }
+    @{ mode = 'mail'; expectedExit = 0; sends = 1; errorText = '' }
+    @{ mode = 'mail-unhealthy'; expectedExit = 1; sends = 0; errorText = 'assessment.unclassifiedFailure' }
+    @{ mode = 'mail-provider-failure'; expectedExit = 1; sends = 1; errorText = 'synthetic mail provider failure' }
+  ) {
+    $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive $mode
+    $env:RUNNER_TEST_MODE = $mode
+    $env:RUNNER_TEST_STORAGE = 'test-account'
+    $env:RUNNER_TEST_FAIL_UPLOAD = '0'
+    $null = New-Item -ItemType Directory -Path $env:RUNNER_TEST_TEMP_ROOT
+    $output = & pwsh -NoProfile -File $harnessPath 2>&1
+    $LASTEXITCODE | Should -Be $expectedExit
+    $mailLog = Join-Path $env:RUNNER_TEST_TEMP_ROOT 'mail-attempted'
+    @(Get-Content -LiteralPath $mailLog -ErrorAction Ignore).Count | Should -Be $sends
+    (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'latest-attempted')) | Should -Be ($expectedExit -eq 0)
+    if ($errorText) { $output -join "`n" | Should -Match ([regex]::Escape($errorText)) }
   }
 
   It 'exits nonzero when publishing the latest report fails' {

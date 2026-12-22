@@ -550,13 +550,17 @@ function Invoke-MaesterFunctionCustomAssessment {
     $parameters.PesterConfiguration.TestResult.OutputFormat = 'JUnitXml'
     $parameters.PesterConfiguration.TestResult.OutputPath = $junit
     Assert-MaesterCustomComposite $testsPath $inventory
-    $output = @(Invoke-Maester @parameters -ErrorAction Stop 2>&1)
+    $assessmentInvocationErrors = @()
+    $output = @(Invoke-Maester @parameters -ErrorAction Stop -ErrorVariable assessmentInvocationErrors 2>&1)
+    if ($UseLockedTestCompatibility) {
+      Import-Module (Join-Path $PSScriptRoot 'Maester.AssessmentHealth.psm1') -ErrorAction Stop
+      Assert-Maester22EntitlementReads -TestsPath $testsPath -InvocationErrors $assessmentInvocationErrors
+    }
     if ($output.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
       throw 'custom.assessmentExecutionFailed'
     }
     $report = Assert-FunctionCustomAssessment $output $junit $parameters.OutputFolder $testsPath
     if ($UseLockedTestCompatibility) {
-      Import-Module (Join-Path $PSScriptRoot 'Maester.AssessmentHealth.psm1') -ErrorAction Stop
       $expectedReport = Join-Path $parameters.OutputFolder 'assessment.html'
       $null = Get-MaesterAssessmentEvidence -Output $output -JunitPath $junit -TestsPath $testsPath -ReportPath $expectedReport
     }
