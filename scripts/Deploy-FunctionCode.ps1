@@ -393,19 +393,17 @@ function Write-FunctionDeploymentIntent {
 }
 
 function Get-StagedFunctionWorkerBinding {
-  try {
-    $result = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments (@(
-      'functionapp', 'config', 'appsettings', 'list'
-    ) + $siteArguments + @(
-      '--query', "[?name=='MAESTER_WORKER_IDENTITY'].value", '--output', 'json', '--only-show-errors'
-    )) -TimeoutSeconds $bindingTimeoutSeconds
-    if ($result.TimedOut -or $result.StreamsTimedOut -or $result.ExitCode -ne 0 -or
-        [string]::IsNullOrWhiteSpace($result.StandardOutput)) {
-      throw 'Settings readback could not be completed.'
-    }
-    $values = $result.StandardOutput | ConvertFrom-Json -NoEnumerate
+  $result = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments (@(
+    'functionapp', 'config', 'appsettings', 'list'
+  ) + $siteArguments + @(
+    '--query', "[?name=='MAESTER_WORKER_IDENTITY'].value", '--output', 'json', '--only-show-errors'
+  )) -TimeoutSeconds $bindingTimeoutSeconds
+  if ($result.TimedOut -or $result.StreamsTimedOut -or $result.ExitCode -ne 0 -or
+      [string]::IsNullOrWhiteSpace($result.StandardOutput)) {
+    throw 'Could not read the Function app identity binding before ZIP deployment.'
   }
-  catch { throw 'Could not read the Function app identity binding before ZIP deployment.' }
+  try { $values = $result.StandardOutput | ConvertFrom-Json -NoEnumerate }
+  catch { throw 'The Function app identity binding returned an unexpected response.' }
   if ($values -isnot [array] -or $values.Count -gt 1 -or ($values.Count -eq 1 -and $values[0] -isnot [string])) {
     throw 'The Function app identity binding returned an unexpected shape.'
   }
