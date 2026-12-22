@@ -506,6 +506,7 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
       ($result -join "`n") | Should -Match $ErrorText
       $trace = @(Get-Content -LiteralPath $calls -ErrorAction Ignore)
       if ($ReachesArm) {
+        ($result -join "`n") | Should -Match 'pauses the weekly timer for new and existing deployments'
         ($trace -join ', ') | Should -Be 'azd version, rest --method get'
       }
       else {

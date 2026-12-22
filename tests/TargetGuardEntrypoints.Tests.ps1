@@ -175,6 +175,7 @@ Describe 'Actual optional Exchange setup caller' {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'missing-graph-role'
     $result.ExitCode | Should -Be 1
     $result.Output | Should -Match 'Policy.Read.All'
+    $result.Output | Should -Match 'it remains paused'
     Assert-NoCloudMutation $result
   }
 
