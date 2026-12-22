@@ -78,12 +78,16 @@ function Get-PackageMembers([string]$Path) {
 
 $repo = Split-Path $PSScriptRoot -Parent
 $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
-$head = & $git -C $repo rev-parse --verify 'HEAD^{commit}'
+$head = & $git --no-replace-objects -C $repo rev-parse --verify 'HEAD^{commit}'
 if ($LASTEXITCODE -ne 0 -or $head -cne $SourceRevision) {
   throw 'The checkout does not match the expected source revision.'
 }
-& $git -C $repo diff --quiet HEAD -- scripts/Build-FunctionPackage.ps1
+& $git --no-replace-objects -C $repo diff --quiet HEAD -- scripts/Build-FunctionPackage.ps1
 if ($LASTEXITCODE -ne 0) { throw 'Commit the exact offline package tool before using it.' }
+$sourcePaths = 'src', 'scripts', 'runtime-packages.lock.json', 'azd-components.lock.json'
+$tracked = & $git --no-replace-objects -C $repo ls-tree -r $SourceRevision -- @sourcePaths
+if ($LASTEXITCODE -ne 0 -or -not $tracked) { throw 'Could not inspect the expected source tree.' }
+if ($tracked -match '^(120000|160000) ') { throw 'Function package source contains a Git link or submodule.' }
 $packages = (Resolve-Path -LiteralPath $PackageDirectory).ProviderPath
 if (-not (Test-Path -LiteralPath $packages -PathType Container)) { throw 'A local package directory is required.' }
 
@@ -106,7 +110,7 @@ $workPath = Join-Path $parent.FullName ('.function-package-' + [guid]::NewGuid()
 $work = New-PackageDirectory $workPath
 try {
   $snapshot = Join-Path $work.FullName 'source.zip'
-  & $git -C $repo archive --format=zip "--output=$snapshot" $SourceRevision -- src scripts runtime-packages.lock.json azd-components.lock.json
+  & $git --no-replace-objects -C $repo archive --format=zip "--output=$snapshot" $SourceRevision -- @sourcePaths
   if ($LASTEXITCODE -ne 0) { throw 'Could not export the expected source revision.' }
   $source = Join-Path $work.FullName 'source'
   [IO.Compression.ZipFile]::ExtractToDirectory($snapshot, $source)
