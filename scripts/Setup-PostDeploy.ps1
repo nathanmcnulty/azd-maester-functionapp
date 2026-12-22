@@ -190,7 +190,7 @@ if ($graphReview.RequestedRoles.Count -gt 0) {
     try { $confirmation = Read-Host "Type '$phrase' to grant the listed application roles" }
     catch { $confirmation = $null }
     if ($confirmation -cne $phrase) {
-      throw 'Graph consent is paused. Run Setup-PostDeploy.ps1 -GraphPermissionReviewOnly to review the exact request, or resume azd up interactively.'
+      throw 'Graph consent is paused. If provisioning staged the weekly timer disabled, it remains paused. Run Setup-PostDeploy.ps1 -GraphPermissionReviewOnly to review the exact request, or resume azd up interactively. For an existing deployment, see the explicit timer resume instructions in docs/function-graph-permissions.md.'
     }
   }
 

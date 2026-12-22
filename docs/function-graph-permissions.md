@@ -28,6 +28,14 @@ For MDI, verify the provider enrollment and same-worker token audience separatel
 
 Native qualification requires separately approved staging with schedules and post-provision validation disabled. The normal azd wizard can enable validation, and an assignment review is not authorization to dispatch.
 
+## Fresh and existing deployment sequence
+
+On a fresh environment, azd provisions the Function with its timer paused, displays the new system-assigned principal and operation-specific request, and waits for an authorized administrator to approve the exact roles. After verifying the approved assignments, azd deploys the package and can validate it through the on-demand endpoint. A declined or failed consent never uploads the candidate package.
+
+For an existing deployment, use the read-only review before running azd up when you need to keep its schedule active while reviewing permissions. A reprovision deliberately pauses the existing weekly timer and announces this before ARM provisioning. If consent is declined after ARM provisioning, the timer stays paused and the previous ZIP remains active. To resume the prior schedule, use the previously verified successful deployment only after fresh readback confirms that the exact active package, principal and effective access still match the previous evidence. If any changed, qualify the selected deployment before resuming.
+
+### Explicit schedule resume
+
 Provisioning, including reprovisioning, stages the timer disabled during the deployment window. Post-provision can run the on-demand validation with the timer disabled. Once you have verified the exact active deployment and managed identity, correlated a successful validation, and approved scheduled operation, enable the timer explicitly for the selected Function:
 
 ```sh
