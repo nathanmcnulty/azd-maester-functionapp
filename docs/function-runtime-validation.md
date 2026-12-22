@@ -34,9 +34,21 @@ privately; B1 execution and the broader MFUNC-002 lifecycle gates remain open.
 
 `Deploy-FunctionCode.ps1` submits a package once. A nonzero CLI result can leave
 an active server deployment, so it does not automatically re-upload the ZIP.
-The error identifies the preserved package. Inspect the existing deployment's
-actual result before submitting another package; a client timeout is not a
-terminal service result. Confirmed success retains normal temporary-file cleanup.
+The error identifies the preserved package. Before starting Azure CLI, the
+script creates a private `<package>.submission-intent.json` alongside the ZIP.
+It records UTC time, the verified tenant, Function resource and system-assigned
+principal IDs, the plan and the prepared ZIP SHA-256. Retain both files privately
+if the result is uncertain because the temporary directory can be cleared.
+
+Use the target and time to locate the existing deployment in Azure and compare the
+retained ZIP with its recorded digest. Establish the remote result before another
+submission. The local record describes intent only. It provides no Azure receipt,
+resource ownership, cleanup authorization or proof of absence. A confirmed CLI
+success removes the temporary artifacts through the usual cleanup path.
+
+The legacy `azd down` predown hook is best-effort. Keep its warnings and reconcile
+each affected resource and assignment against authoritative Azure or Entra reads.
+A normal return can accompany a skipped cleanup or a failed deletion.
 
 ## Fresh B1 isolation attempt
 

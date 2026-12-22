@@ -364,6 +364,42 @@ if ((Get-StagedFunctionWorkerBinding) -cne $binding) {
 }
 if ((Get-FunctionWorkerBinding) -cne $binding) { throw 'The Function app identity changed before ZIP deployment.' }
 if ((Get-StagedFunctionWorkerBinding) -cne $binding) { throw 'The Function app identity binding was not confirmed before ZIP deployment.' }
+# Preserve local intent before starting the CLI. It grants no authority and says
+# nothing about whether the request reached Azure.
+$intentPath = "$zipPath.submission-intent.json"
+$intent = [ordered]@{
+  schemaVersion = 1
+  operation = 'FunctionZipSubmissionIntent'
+  preparedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+  tenantId = $TenantId
+  resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName"
+  principalId = ($binding -split ':')[-1]
+  plan = $Plan
+  sha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+if ($IsWindows) {
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $acl = [Security.AccessControl.FileSecurity]::new()
+  $acl.SetOwner($sid)
+  $acl.SetAccessRuleProtection($true, $false)
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+  $intentStream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($intentPath), 'CreateNew', 'FullControl', 'None', 4096, 'None', $acl)
+}
+else {
+  $options = [IO.FileStreamOptions]::new()
+  $options.Mode = [IO.FileMode]::CreateNew
+  $options.Access = [IO.FileAccess]::Write
+  $options.UnixCreateMode = [IO.UnixFileMode]'UserRead,UserWrite'
+  $intentStream = [IO.File]::Open($intentPath, $options)
+}
+try {
+  $bytes = [Text.Encoding]::UTF8.GetBytes(($intent | ConvertTo-Json -Compress) + "`n")
+  $intentStream.Write($bytes, 0, $bytes.Length)
+  $intentStream.Flush($true)
+}
+finally { $intentStream.Dispose() }
+Write-Host "Local ZIP submission intent: $intentPath"
+
 $deployResult = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments @(
   'functionapp', 'deployment', 'source', 'config-zip',
   '--subscription', $SubscriptionId,
@@ -413,7 +449,8 @@ try {
     if (-not [IO.Path]::GetFullPath($zipPath).StartsWith($temporaryPrefix, $comparison)) {
       throw 'Temporary artifact cleanup target is outside the selected temporary directory.'
     }
-    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $zipPath -Force -ErrorAction Stop
+    Remove-Item -LiteralPath $intentPath -Force -ErrorAction Stop
   }
 }
 catch {
