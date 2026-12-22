@@ -16,6 +16,12 @@ Describe 'PowerShell 7.6 Function hosting contract' {
     }
   }
 
+  It 'stages the Function timer disabled while preserving on-demand validation' {
+    $site = $template.resources | Where-Object { $_.type -eq 'Microsoft.Web/sites' }
+    $site.properties.siteConfig | Should -Match "createObject\('name', 'AzureWebJobs\.MaesterTimerTrigger\.Disabled', 'value', 'true'\)"
+    $site.properties.siteConfig | Should -Not -Match 'AzureWebJobs\.MaesterValidationTrigger\.Disabled'
+  }
+
   It 'declares only Azure Functions input bindings and reserved worker metadata at each entry point' {
     # The PowerShell worker rejects unbound parameters when loading a function.
     $reserved = [string[]]@('TriggerMetadata', 'TraceContext', 'RetryContext')

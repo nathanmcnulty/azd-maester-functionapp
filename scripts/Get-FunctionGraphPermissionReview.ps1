@@ -123,6 +123,7 @@ $approvalBytes = [Text.Encoding]::UTF8.GetBytes(($approval | ConvertTo-Json -Com
 [pscustomobject]@{
   ApprovalSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($approvalBytes)).ToLowerInvariant()
   RequestedRoles = $requested
+  AssignedGraphAppRoleIds = @($assigned)
   TenantId = $TenantId
   FunctionAppResourceId = $FunctionAppResourceId
   PrincipalId = $PrincipalId

@@ -28,4 +28,10 @@ For MDI, verify the provider enrollment and same-worker token audience separatel
 
 Native qualification requires separately approved staging with schedules and post-provision validation disabled. The normal azd wizard can enable validation, and an assignment review is not authorization to dispatch.
 
-New provisioning stages the timer disabled. Post-provision enables it after a correlated successful validation for that exact Function. Declined approval, skipped validation, and failed validation leave the timer disabled.
+Provisioning, including reprovisioning, stages the timer disabled during the deployment window. Post-provision can run the on-demand validation with the timer disabled. Once you have verified the exact active deployment and managed identity, correlated a successful validation, and approved scheduled operation, enable the timer explicitly for the selected Function:
+
+```sh
+az functionapp config appsettings set --subscription <subscription> --resource-group <group> --name <function> --settings AzureWebJobs.MaesterTimerTrigger.Disabled=false --output none
+```
+
+Before enabling, recheck the exact Enabled subscription and verify that the active ZIP or deployment ID and principal still match the validation evidence. A deployment or identity change requires another verification. Keep scheduling paused for disposable qualification.

@@ -13,7 +13,7 @@ BeforeAll {
   Copy-Item -LiteralPath $fixture -Destination $setupFixture -Recurse
   @'
 param($TenantId, $PrincipalObjectId, $AppRoleValues)
-if ($env:TARGET_GUARD_SCENARIO -notin 'fresh-consent','digest-consent','failed-grant-readback') { throw 'Unexpected Graph grant' }
+if ($env:TARGET_GUARD_SCENARIO -notin 'fresh-consent','digest-consent','failed-grant-readback','wrong-client-readback','wrong-resource-readback','alternate-only-readback') { throw 'Unexpected Graph grant' }
 if (@($AppRoleValues).Count -ne 1 -or $AppRoleValues[0] -cne 'Policy.Read.All') { throw 'Unexpected role vector' }
 Write-TargetGuardEvent 'graph-permissions' $PSBoundParameters
 $global:GraphGrantApplied = $env:TARGET_GUARD_SCENARIO -ne 'failed-grant-readback'
@@ -21,12 +21,18 @@ $global:GraphGrantApplied = $env:TARGET_GUARD_SCENARIO -ne 'failed-grant-readbac
   @'
 param($TenantId, $PrincipalId, $FunctionAppResourceId, [switch]$IncludeMailSend)
 $granted = $global:GraphGrantApplied -or $env:TARGET_GUARD_SCENARIO -notin @(
-  'missing-graph-role','fresh-consent','digest-consent','wrong-consent-digest','failed-grant-readback'
+  'missing-graph-role','fresh-consent','digest-consent','wrong-consent-digest','failed-grant-readback','wrong-client-readback','wrong-resource-readback','alternate-only-readback'
 )
 $role = [pscustomobject]@{ ApplicationRole='Policy.Read.All'; AppRoleId='99999999-9999-4999-8999-999999999999'; Granted=$granted }
 [pscustomobject]@{
   TenantId=$TenantId; PrincipalId=$PrincipalId; FunctionAppResourceId=$FunctionAppResourceId
-  ClientId='88888888-8888-4888-8888-888888888888'
+  ClientId=if ($global:GraphGrantApplied -and $env:TARGET_GUARD_SCENARIO -eq 'wrong-client-readback') {
+    '11111111-1111-4111-8111-111111111111'
+  } else { '88888888-8888-4888-8888-888888888888' }
+  MicrosoftGraphResourcePrincipalId=if ($global:GraphGrantApplied -and $env:TARGET_GUARD_SCENARIO -eq 'wrong-resource-readback') {
+    '00000000-0000-4000-8000-000000000001'
+  } else { '00000000-0000-4000-8000-000000000002' }
+  AssignedGraphAppRoleIds=@(if ($granted -and $env:TARGET_GUARD_SCENARIO -ne 'alternate-only-readback') { $role.AppRoleId })
   ApprovalSha256='a'*64
   ReviewedOperations=@($role)
   RequestedRoles=@(if (-not $granted) { $role })
@@ -188,10 +194,15 @@ Describe 'Actual optional Exchange setup caller' {
     Assert-NoCloudMutation $result
   }
 
-  It 'stops before deployment when exact Graph grant readback fails' {
-    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'failed-grant-readback'
+  It 'stops before deployment on <Scenario>' -ForEach @(
+    @{ Scenario='failed-grant-readback'; Message='assignments could not be verified' }
+    @{ Scenario='alternate-only-readback'; Message='assignments could not be verified' }
+    @{ Scenario='wrong-client-readback'; Message='identity changed during consent' }
+    @{ Scenario='wrong-resource-readback'; Message='identity changed during consent' }
+  ) {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario $Scenario
     $result.ExitCode | Should -Be 1
-    $result.Output | Should -Match 'assignments could not be verified'
+    $result.Output | Should -Match $Message
     @($result.Events | Where-Object kind -eq 'graph-permissions').Count | Should -Be 1
     @($result.Events | Where-Object kind -eq 'setup-deploy').Count | Should -Be 0
   }

@@ -211,8 +211,18 @@ if ($graphReview.RequestedRoles.Count -gt 0) {
   }
   & (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1') @grant
   $afterGrant = & (Join-Path $PSScriptRoot 'Get-FunctionGraphPermissionReview.ps1') @graphReviewParameters
+  foreach ($field in 'TenantId','FunctionAppResourceId','PrincipalId','ClientId','MicrosoftGraphResourcePrincipalId') {
+    if ($graphReview.$field -ine $afterGrant.$field) {
+      throw 'The reviewed Function or Microsoft Graph identity changed during consent. Worker deployment remains paused.'
+    }
+  }
+  foreach ($role in $graphReview.RequestedRoles) {
+    if ($role.AppRoleId -notin $afterGrant.AssignedGraphAppRoleIds) {
+      throw 'The exact approved Graph assignments could not be verified. Worker deployment remains paused.'
+    }
+  }
   if ($afterGrant.RequestedRoles.Count -gt 0) {
-    throw 'The exact approved Graph assignments could not be verified. Worker deployment remains paused.'
+    throw 'The Graph operation floor is still incomplete. Worker deployment remains paused.'
   }
 }
 Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'STORAGE_ACCOUNT_NAME' -Value $storageAccount.name

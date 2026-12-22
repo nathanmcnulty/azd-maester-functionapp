@@ -19,7 +19,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -37,7 +37,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -55,7 +55,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -73,7 +73,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -91,7 +91,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -109,7 +109,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -127,7 +127,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -145,7 +145,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -163,7 +163,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "89d7d8a5d992b932df5e7fbe4300a34c559170c99cade467b6a445bd882de85d"
+          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
         }
       ]
     },
@@ -181,7 +181,7 @@
       "evidence": [
         {
           "path": "scripts/Setup-PostDeploy.ps1",
-          "sha256": "6c85a032bbcfe8e06708acc7b9cbb9140ad4943f97ae1f289831c33770afc3e2"
+          "sha256": "4e061e487a56fb159300a90e67b1226e2056578ce9836adaf94ef06b3521d6e6"
         },
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1",

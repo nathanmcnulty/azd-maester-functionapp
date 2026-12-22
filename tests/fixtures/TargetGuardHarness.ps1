@@ -15,7 +15,7 @@ $global:TargetGuardScenario = $Scenario
 $global:GraphGrantApplied = $false
 function global:Read-Host {
   param([string]$Prompt)
-  if ($global:TargetGuardScenario -in 'fresh-consent','failed-grant-readback') {
+  if ($global:TargetGuardScenario -in 'fresh-consent','failed-grant-readback','wrong-client-readback','wrong-resource-readback','alternate-only-readback') {
     return 'approve 88888888-8888-4888-8888-888888888888'
   }
   return 'decline'
