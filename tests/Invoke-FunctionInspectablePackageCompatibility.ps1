@@ -71,5 +71,23 @@ try {
     }
     "$plan rejected an altered member, an altered manifest, and wrong source provenance."
   }
+  $clone = Join-Path $work 'local-attributes'
+  & git clone --quiet --no-hardlinks --no-checkout -- $repo $clone
+  if ($LASTEXITCODE -ne 0) { throw 'Could not create an isolated Git fixture.' }
+  & git -C $clone checkout --quiet --detach $revision
+  if ($LASTEXITCODE -ne 0) { throw 'Could not check out the exact Git fixture revision.' }
+  $info = Join-Path $clone '.git/info'
+  $null = [IO.Directory]::CreateDirectory($info)
+  Set-Content (Join-Path $info 'attributes') 'src/host.json export-ignore'
+  $result = & (Join-Path $clone 'scripts/Build-FunctionPackage.ps1') -SourceRevision $revision `
+    -PackageDirectory $ModulePackageDirectory -Plan B1 -OutputDirectory (Join-Path $work 'local-attributes-package')
+  if (-not $result.ZipSha256) { throw 'Local export attributes affected the package source.' }
+  $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $result.OutputDirectory 'function.zip'))
+  try {
+    if (-not $zip.GetEntry('host.json')) { throw 'Local export attributes suppressed a committed member.' }
+  }
+  finally { $zip.Dispose() }
+  'Local export attributes could not suppress a committed package input.'
+
 }
 finally { Remove-Item -LiteralPath $work -Recurse -Force }

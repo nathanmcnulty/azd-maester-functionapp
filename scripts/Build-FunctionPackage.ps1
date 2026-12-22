@@ -22,6 +22,37 @@ function Get-FileSha256([string]$Path) {
   (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Export-PackageSource([string]$Destination, [string]$Inventory) {
+  # Read Git's raw tree and blobs, bypassing export attributes, filters, and the working tree.
+  & $git --no-replace-objects -C $repo ls-tree -r -z $SourceRevision -- @sourcePaths > $Inventory
+  if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the expected source tree.' }
+  $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $records = [IO.File]::ReadAllText($Inventory, [Text.UTF8Encoding]::new($false, $true)).Split(
+    [char]0, [StringSplitOptions]::RemoveEmptyEntries)
+  if ($records.Count -eq 0) { throw 'The package source tree is empty.' }
+
+  foreach ($record in $records) {
+    if ($record -cnotmatch '\A(100644|100755) blob ([0-9a-f]{40})	([A-Za-z0-9 ._/-]+)\z') {
+      throw 'Function package source contains a Git link, submodule, or unsupported path.'
+    }
+    $mode = $Matches[1]
+    $objectId = $Matches[2]
+    $relative = $Matches[3]
+    if ($relative -match '(?:\A|/)\.{0,2}(?:/|\z)|[ .](?:/|\z)' -or -not $paths.Add($relative)) {
+      throw 'Function package source contains an ambiguous path.'
+    }
+    $path = Join-Path $Destination $relative
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    if (Test-Path -LiteralPath $path) { throw 'Function package source paths overlap.' }
+    & $git --no-replace-objects -C $repo cat-file blob $objectId > $path
+    if ($LASTEXITCODE -ne 0) { throw 'Could not export a package source blob.' }
+    if (-not $IsWindows -and $mode -ceq '100755') {
+      $fileMode = [IO.File]::GetUnixFileMode($path)
+      [IO.File]::SetUnixFileMode($path, ($fileMode -bor [IO.UnixFileMode]'UserExecute,GroupExecute,OtherExecute'))
+    }
+  }
+}
+
 function Write-ReproducibleZip([string]$InputPath, [string]$OutputPath) {
   $inputZip = [IO.Compression.ZipFile]::OpenRead($InputPath)
   try {
@@ -85,9 +116,6 @@ if ($LASTEXITCODE -ne 0 -or $head -cne $SourceRevision) {
 & $git --no-replace-objects -C $repo diff --quiet HEAD -- scripts/Build-FunctionPackage.ps1
 if ($LASTEXITCODE -ne 0) { throw 'Commit the exact offline package tool before using it.' }
 $sourcePaths = 'src', 'scripts', 'runtime-packages.lock.json', 'azd-components.lock.json'
-$tracked = & $git --no-replace-objects -C $repo ls-tree -r $SourceRevision -- @sourcePaths
-if ($LASTEXITCODE -ne 0 -or -not $tracked) { throw 'Could not inspect the expected source tree.' }
-if ($tracked -match '^(120000|160000) ') { throw 'Function package source contains a Git link or submodule.' }
 $packages = (Resolve-Path -LiteralPath $PackageDirectory).ProviderPath
 if (-not (Test-Path -LiteralPath $packages -PathType Container)) { throw 'A local package directory is required.' }
 
@@ -109,11 +137,8 @@ elseif (Test-Path -LiteralPath $target) { throw 'The output directory already ex
 $workPath = Join-Path $parent.FullName ('.function-package-' + [guid]::NewGuid().ToString('N'))
 $work = New-PackageDirectory $workPath
 try {
-  $snapshot = Join-Path $work.FullName 'source.zip'
-  & $git --no-replace-objects -C $repo archive --format=zip "--output=$snapshot" $SourceRevision -- @sourcePaths
-  if ($LASTEXITCODE -ne 0) { throw 'Could not export the expected source revision.' }
   $source = Join-Path $work.FullName 'source'
-  [IO.Compression.ZipFile]::ExtractToDirectory($snapshot, $source)
+  Export-PackageSource $source (Join-Path $work.FullName 'tree.bin')
 
   $rawZip = Join-Path $work.FullName 'raw.zip'
   & (Join-Path $source 'scripts/New-FunctionPackage.ps1') -ZipPath $rawZip -Plan $Plan -PackageDirectory $packages `
