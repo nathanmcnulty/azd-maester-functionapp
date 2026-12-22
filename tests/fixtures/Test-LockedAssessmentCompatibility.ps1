@@ -69,7 +69,7 @@ function global:Invoke-MgGraphRequest {
   $case = $global:LockedAssessmentCase
   if ($case['Throw']) { throw $case['Throw'] }
   if ($case['ReturnNothing']) { return }
-  $status = if ($case['Status']) { $case['Status'] } else { 200 }
+  $status = if ($Uri.Query -and $case['NextStatus']) { $case['NextStatus'] } elseif ($case['Status']) { $case['Status'] } else { 200 }
   $json = if ($Uri.Query) { $case['NextBody'] } else { $case['Body'] }
   if ($case['Original']) {
     if ($OutputType -cne 'Hashtable' -or $SkipHttpErrorCheck) { throw 'Unexpected original Graph request options.' }
@@ -135,6 +135,10 @@ $cases = @(
   @{ Name = 'scalar-value'; Body = '{"value":{}}'; Reason = 'invalidCollection'; Calls = 1 }
   @{ Name = 'invalid-row'; Body = '{"value":[null]}'; Reason = 'invalidIssue'; Calls = 1 }
   @{ Name = 'invalid-status'; Body = '{"value":[{"displayName":"private fixture body","severity":"high","status":["open"]}]}'; Reason = 'invalidIssue'; Calls = 1 }
+  @{ Name = 'duplicate-value'; Body = '{"value":[{}],"value":[]}'; Reason = 'invalidJson'; Calls = 1 }
+  @{ Name = 'next-denied'; Body = (New-IssuePage @($closed) $nextLink); NextBody = $empty; NextStatus = 403; Reason = 'http403'; Calls = 2 }
+  @{ Name = 'null-next'; Body = '{"value":[],"@odata.nextLink":null}'; Reason = 'invalidNextLink'; Calls = 1 }
+  @{ Name = 'wrong-path-next'; Body = (New-IssuePage @() 'https://graph.microsoft.com/beta/security/identities/sensors'); Reason = 'invalidNextLink'; Calls = 1 }
   @{ Name = 'invalid-next-page'; Body = (New-IssuePage @($closed) $nextLink); NextBody = '{"value":null}'; Reason = 'invalidCollection'; Calls = 2 }
   @{ Name = 'cross-origin-next'; Body = (New-IssuePage @() 'https://example.invalid/beta/security/identities/healthIssues'); Reason = 'invalidNextLink'; Calls = 1 }
   @{ Name = 'repeated-next'; Body = (New-IssuePage @() $nextLink); NextBody = (New-IssuePage @() $nextLink); Reason = 'invalidNextLink'; Calls = 2 }
@@ -221,7 +225,7 @@ try {
       $expectedSourceError = switch ($relative) {
         $whatIf { 'assessment.whatIfSourceUnrecognized' }
         $recommendations { 'assessment.recommendationSourceUnrecognized' }
-        default { 'custom.compatibilitySourceUnrecognized' }
+        default { 'assessment.mdiSourceUnrecognized' }
       }
       if ($failure -cne $expectedSourceError) { throw "Changed source was not rejected before discovery: $failure" }
     } finally { Copy-Item (Join-Path $LockedTests $relative) $source -Force }

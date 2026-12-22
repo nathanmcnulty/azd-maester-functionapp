@@ -536,10 +536,12 @@ if (-not $testsPath) {
 
 if (-not $customPackage -and -not $driftRequest) {
   # Keep the locked module and its tests read-only for concurrent invocations.
+  . (Join-Path $PSScriptRoot 'Repair-Maester22MdiDiscovery.ps1')
   . (Join-Path $PSScriptRoot 'Repair-Maester22RecommendationDiscovery.ps1')
   . (Join-Path $PSScriptRoot 'Repair-Maester22WhatIfDiscovery.ps1')
   $privateTestsPath = Join-Path $tempRoot 'maester-tests'
   Copy-Item -LiteralPath $testsPath -Destination $privateTestsPath -Recurse -ErrorAction Stop
+  Repair-Maester22MdiDiscovery -TestsPath $privateTestsPath
   Repair-Maester22RecommendationDiscovery -TestsPath $privateTestsPath
   Repair-Maester22WhatIfDiscovery -TestsPath $privateTestsPath
   $testsPath = $privateTestsPath

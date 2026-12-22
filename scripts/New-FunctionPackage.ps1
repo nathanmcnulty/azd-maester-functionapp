@@ -16,6 +16,7 @@ $projectRoot = Split-Path $PSScriptRoot -Parent
 $srcPath = Join-Path $projectRoot 'src'
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'Maester.AssessmentHealth.psm1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1', 'MaesterTimerTrigger/Invoke-MaesterRun.ps1',
+    'MaesterTimerTrigger/Repair-Maester22MdiDiscovery.ps1',
     'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1',
     'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1',
     'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1') {

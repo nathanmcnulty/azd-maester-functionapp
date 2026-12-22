@@ -106,6 +106,7 @@ Describe 'Unconfirmed Function deployment' {
       '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
     }
     '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22MdiDiscovery.ps1')
     '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
     '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1')
     # This fixture starts after successful module verification, covered above.
