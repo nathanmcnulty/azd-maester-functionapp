@@ -5,7 +5,7 @@ param($BaselineApp, $CustomApp, $SyntheticTests, $Tenant, $Subscription)
 foreach ($app in $BaselineApp, $CustomApp) {
   $tests = Join-Path $app 'Modules/Maester/2.2.0/maester-tests'
   $lockedAdapters = @{}
-  foreach ($relative in 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1', 'Maester/Entra/Test-EntraRecommendations.Tests.ps1') {
+  foreach ($relative in 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1', 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1', 'Maester/Entra/Test-EntraRecommendations.Tests.ps1') {
     $lockedAdapters[$relative] = [IO.File]::ReadAllBytes((Join-Path $tests $relative))
   }
   $modules = @{

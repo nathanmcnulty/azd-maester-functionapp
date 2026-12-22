@@ -32,10 +32,18 @@ $staleEvidence = switch ($Scenario) {
 }
 $version = if ($Scenario -eq 'Rollback' -or $Scenario -like 'Legacy*') { '2.2.0' } else { '3.0.0' }
 $recommendationScenario = $Scenario -clike 'LegacyRecommendation*'
+$mdiScenario = $Scenario -clike 'LegacyMdi*'
+$mdiRelative = 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'
+$mdiSource = Join-Path "$App/Modules/Maester/2.2.0/maester-tests" $mdiRelative
 $recommendationSource = "$App/Modules/Maester/2.2.0/maester-tests/Maester/Entra/Test-EntraRecommendations.Tests.ps1"
-if ($version -eq '2.2.0') { $originalRecommendationHash = (Get-FileHash -LiteralPath $recommendationSource).Hash }
+if ($version -eq '2.2.0') {
+  $originalRecommendationHash = (Get-FileHash -LiteralPath $recommendationSource).Hash
+  $originalMdiHash = (Get-FileHash -LiteralPath $mdiSource).Hash
+}
 $global:FixtureRecommendationScenario = $Scenario
 $global:FixtureRecommendationPages = [Collections.Generic.List[string]]::new()
+$global:FixtureMdiMode = $Scenario
+$global:FixtureMdiPages = [Collections.Generic.List[string]]::new()
 $validationId = [guid]::NewGuid().ToString('D')
 $invocationId = [guid]::NewGuid().ToString('D')
 
@@ -97,9 +105,9 @@ function global:Get-FixtureGraphContext {
   [pscustomobject]@{ Environment = 'Global'; TenantId = '00000000-0000-4000-8000-000000000001'; AuthType = 'AppOnly' }
 }
 function global:Get-FixtureGraphEnvironment { param($Name) @{ GraphEndpoint = 'https://graph.microsoft.com' } }
-function global:Invoke-FixtureRecommendationGraph {
+function global:Invoke-FixtureDiscoveryGraph {
   [CmdletBinding()]
-  param([uri]$Uri, $Method, $Headers, $OutputType)
+  param([uri]$Uri, $Method, $Headers, $OutputType, [switch]$SkipHttpErrorCheck, $StatusCodeVariable)
   if ($Method -cne 'GET' -or $Uri.Host -cne 'graph.microsoft.com') { throw 'Unexpected Graph fixture destination.' }
   switch -Exact ($Uri.AbsolutePath) {
     '/beta/directory/recommendations' {
@@ -134,6 +142,39 @@ function global:Invoke-FixtureRecommendationGraph {
         '@odata.nextLink' = $next
       }
     }
+    '/beta/security/identities/healthIssues' {
+      if ($OutputType -cne 'HttpResponseMessage' -or -not $SkipHttpErrorCheck -or
+          -not $StatusCodeVariable -or $Headers.ConsistencyLevel -cne 'eventual' -or
+          $Uri.Query -cnotin @('', '?$skiptoken=fixture')) {
+        throw 'Unexpected MDI response shape requested.'
+      }
+      $global:FixtureMdiPages.Add($Uri.Query)
+      $code = 200
+      $page = @{ value = @() }
+      switch ($global:FixtureMdiMode) {
+        'LegacyMdiFinding' {
+          $page.value = @(@{ displayName = 'Synthetic MDI finding'; status = 'open'; severity = 'high'
+              domainNames = @('example.invalid'); sensorDNSNames = @('sensor.example.invalid')
+              createdDateTime = '2026-01-01T00:00:00Z'; recommendations = @() })
+        }
+        'LegacyMdiLateDenied' {
+          if ($Uri.Query) { $code = 403 }
+          else { $page['@odata.nextLink'] = 'https://graph.microsoft.com/beta/security/identities/healthIssues?$skiptoken=fixture' }
+        }
+        'LegacyMdiMalformed' { $page.value = $null }
+        'LegacyMdiFutureOnly' {
+          $page.value = @(@{ displayName = 'Synthetic future status'; status = 'unknownFutureValue'; severity = 'high'
+              createdDateTime = '2026-01-01T00:00:00Z'; recommendations = @() })
+        }
+        'LegacyMdiTransport' { throw [Net.Http.HttpRequestException]::new('private provider details') }
+      }
+      $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$code)
+      $body = if ($global:FixtureMdiMode -eq 'LegacyMdiDuplicateStatus') {
+        '{"value":[{"displayName":"Synthetic contradictory status","severity":"high","status":"open","status":"closed"}]}'
+      } else { $page | ConvertTo-Json -Depth 6 -Compress }
+      $response.Content = [Net.Http.StringContent]::new($body)
+      return $response
+    }
     '/v1.0/organization' { return [pscustomobject]@{ value = @([pscustomobject]@{ DisplayName = 'Fixture' }) } }
     '/v1.0/subscribedSkus' {
       if ($global:FixtureRecommendationScenario -ceq 'LegacyRecommendationLicenseDenied') {
@@ -147,10 +188,10 @@ function global:Invoke-FixtureRecommendationGraph {
     default { throw "Unexpected Graph fixture request '$Uri'." }
   }
 }
-if ($recommendationScenario) {
+if ($recommendationScenario -or $mdiScenario) {
   Set-Alias -Scope Global Get-MgContext Get-FixtureGraphContext
   Set-Alias -Scope Global Get-MgEnvironment Get-FixtureGraphEnvironment
-  Set-Alias Invoke-MgGraphRequest Invoke-FixtureRecommendationGraph
+  Set-Alias Invoke-MgGraphRequest Invoke-FixtureDiscoveryGraph
 }
 
 function Invoke-FixtureLegacyTenantCheck {
@@ -203,6 +244,7 @@ Describe 'Offline controls' {
   if ($version -eq '2.2.0') {
     if ($Path -cne (Join-Path $OutputFolder 'maester-tests') -or
         (Get-FileHash -LiteralPath (Join-Path $Path 'Maester/Entra/Test-EntraRecommendations.Tests.ps1')).Hash -ceq $originalRecommendationHash -or
+        (Get-FileHash -LiteralPath (Join-Path $Path $mdiRelative)).Hash -ceq $originalMdiHash -or
         -not ($PassThru -and $DisableTelemetry -and $SkipVersionCheck -and $NonInteractive) -or
         $OutputFolderFileName -cne 'assessment') {
       throw 'The default runner did not request locked-suite evidence.'
@@ -210,10 +252,11 @@ Describe 'Offline controls' {
     Set-Alias -Scope Global -Name Test-MtTenantCreationRestricted -Value Invoke-FixtureLegacyTenantCheck
     Set-Alias -Scope Global -Name Test-MtSecurityGroupCreationRestricted -Value Invoke-FixtureLegacyGroupCheck
     $keep = @('Test-MtTenantCreationRestricted.Tests.ps1', 'Test-MtSecurityGroupCreationRestricted.Tests.ps1')
-    if ($recommendationScenario) {
-      $keep += 'Test-EntraRecommendations.Tests.ps1'
+    if ($recommendationScenario) { $keep += 'Test-EntraRecommendations.Tests.ps1' }
+    if ($mdiScenario) { $keep += 'Test-MtMdiHealthIssues.Tests.ps1' }
+    if ($recommendationScenario -or $mdiScenario) {
       & (Get-Module Maester) {
-        Set-Alias -Scope Script Invoke-MgGraphRequest Invoke-FixtureRecommendationGraph
+        Set-Alias -Scope Script Invoke-MgGraphRequest Invoke-FixtureDiscoveryGraph
       }
     }
     if ($Scenario -eq 'LegacyIncomplete') { $keep = @($keep[0]) }
@@ -239,6 +282,30 @@ Describe 'Offline controls' {
       } else {
         if ($rows.Count -ne 0) { throw 'Empty or incomplete discovery produced recommendation rows.' }
         $expectedTotal--
+      }
+    }
+    if ($mdiScenario) {
+      $rows = @($legacy.Tests | Where-Object Id -like 'MT.1059*')
+      switch ($Scenario) {
+        'LegacyMdiEmpty' {
+          if ($rows.Count -ne 1 -or $rows[0].Id -cne 'MT.1059' -or $rows[0].Result -cne 'Skipped') {
+            throw 'Authorized empty MDI did not produce a named skip.'
+          }
+        }
+        'LegacyMdiFutureOnly' {
+          if ($rows.Count -ne 1 -or $rows[0].Id -cnotmatch '^MT\.1059\.[0-9a-f]{32}$' -or $rows[0].Result -cne 'Skipped') {
+            throw 'An unrecognized MDI status did not produce a named skip.'
+          }
+        }
+        'LegacyMdiFinding' {
+          if ($rows.Count -ne 1 -or $rows[0].Id -cnotmatch '^MT\.1059\.[0-9a-f]{32}$' -or $rows[0].Result -cne 'Failed') {
+            throw 'The genuine MDI policy finding changed.'
+          }
+        }
+        default {
+          if ($rows.Count -ne 0) { throw 'Incomplete MDI discovery produced assessment rows.' }
+          $expectedTotal--
+        }
       }
     }
     if ($legacy.TotalCount -ne $expectedTotal) { throw 'The expected packaged controls did not produce results.' }
@@ -505,6 +572,7 @@ else {
     'LegacyStructuredError' { 'assessment.maesterErrors' }
     'LegacyIncomplete' { 'assessment.coreNotExecuted' }
     'LegacyRecommendationLicenseDenied' { 'assessment.maesterErrors' }
+    { $_ -in 'LegacyMdiLateDenied', 'LegacyMdiMalformed', 'LegacyMdiTransport', 'LegacyMdiDuplicateStatus' } { 'assessment.junitErrors' }
     { $_ -in 'LegacyRecommendationFirstDenied', 'LegacyRecommendationLateDenied', 'LegacyRecommendationMalformed',
         'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage' } { 'assessment.junitErrors' }
     'CandidateAuthorizationLabelledFailed' { 'assessment.unclassifiedFailure' }
@@ -551,7 +619,8 @@ if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cn
   throw 'The assessment did not restore the inherited process drift value.'
 }
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
-if ($version -eq '2.2.0' -and (Get-FileHash -LiteralPath $recommendationSource).Hash -cne $originalRecommendationHash) {
+if ($version -eq '2.2.0' -and ((Get-FileHash -LiteralPath $recommendationSource).Hash -cne $originalRecommendationHash -or
+    (Get-FileHash -LiteralPath $mdiSource).Hash -cne $originalMdiHash)) {
   throw 'The installed Maester test was modified.'
 }
 if ($recommendationScenario) {
@@ -577,6 +646,25 @@ if ($recommendationScenario) {
   }
   if (Test-Path -LiteralPath (Join-Path $fixtureOutputFolders[0] 'maester-tests')) {
     throw 'The invocation did not remove its private test suite.'
+  }
+}
+
+if ($mdiScenario) {
+  $expectedQueries = @('')
+  if ($Scenario -eq 'LegacyMdiLateDenied') { $expectedQueries += '?$skiptoken=fixture' }
+  if (-not [Linq.Enumerable]::SequenceEqual[string]([string[]]$expectedQueries, $global:FixtureMdiPages)) {
+    throw 'Unexpected MDI page requests.'
+  }
+  $junit = [IO.File]::ReadAllText((Join-Path $fixtureOutputFolders[0] 'pester-junit.xml'))
+  $diagnostic = switch ($Scenario) {
+    'LegacyMdiLateDenied' { 'custom.mdi.http403' }
+    'LegacyMdiMalformed' { 'custom.mdi.invalidCollection' }
+    'LegacyMdiDuplicateStatus' { 'custom.mdi.invalidJson' }
+    'LegacyMdiTransport' { 'custom.mdi.transport' }
+  }
+  if (($diagnostic -and -not $junit.Contains($diagnostic, [StringComparison]::Ordinal)) -or
+      $junit.Contains('private provider details', [StringComparison]::Ordinal)) {
+    throw 'Unexpected MDI diagnostics in Pester result.'
   }
 }
 
