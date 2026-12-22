@@ -6,7 +6,7 @@ function Repair-Maester22MdiDiscovery {
   # Patch only the reviewed Maester 2.2.0 test in the invocation-owned copy.
   $mdi = 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'
   $original = '178842316bd94c8ef400a0a7f3a64ad8f04664c84085bdd46ae49ec8d8983395'
-  $effective = '59dd4aa09cf7a7a82ef614c63f7e4096999fce4c0952d5b33e3869aeffa6e8da'
+  $effective = '37e09853f26bd0403b16eab85f915a1536e2b9cdf95da4688853faadc14485a2'
   $mdiPath = Join-Path $TestsPath $mdi
   $file = Get-Item -LiteralPath $mdiPath
   if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -gt 1MB) { throw 'assessment.mdiSourceInvalid' }
@@ -110,8 +110,17 @@ BeforeDiscovery {
         } finally {
             if ($response -is [System.Net.Http.HttpResponseMessage]) { $response.Dispose() }
         }
-        if ($page -isnot [System.Collections.IDictionary] -or $page.Contains('error') -or $page['value'] -isnot [array]) {
+        if ($page -isnot [System.Collections.IDictionary] -or $page['value'] -isnot [array]) {
             Stop-MdiDiscovery 'invalidCollection'
+        }
+        # Dictionary entries avoid PowerShell member shadowing by a wire key such as Keys.
+        foreach ($property in $page.GetEnumerator()) {
+            $key = $property.Key
+            if ([string]::Equals($key, 'error', [StringComparison]::OrdinalIgnoreCase) -or
+                ([string]::Equals($key, '@odata.nextLink', [StringComparison]::OrdinalIgnoreCase) -and
+                 -not [string]::Equals($key, '@odata.nextLink', [StringComparison]::Ordinal))) {
+                Stop-MdiDiscovery 'invalidCollection'
+            }
         }
         foreach ($issue in $page['value']) {
             if ($issue -isnot [System.Collections.IDictionary] -or
