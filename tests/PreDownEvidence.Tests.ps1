@@ -12,18 +12,36 @@ $other = $prefix + '33333333-3333-4333-8333-333333333333'
 $command = $args -join ' '
 if ($Tool -eq 'azd' -and $command -ceq 'env get-values --output json') {
   if ($env:TEST_PREDOWN_MODE -eq 'skip') { exit 8 }
-  @{
+  $values = @{
     AZURE_SUBSCRIPTION_ID = $sub
     AZURE_RESOURCE_GROUP = 'rg-test'
-    AZURE_ROLE_ASSIGNMENT_IDS = ConvertTo-Json -InputObject @($failed, $other) -Compress
-  } | ConvertTo-Json -Compress
+  }
+  if ($env:TEST_PREDOWN_MODE -eq 'graph') {
+    $values.TEAMS_READER_ROLE_ASSIGNMENT_IDS = '["directory-test"]'
+    $values.EXO_APPROLE_ASSIGNMENT_IDS = '["exchange-test"]'
+    $values.FUNCTION_APP_MI_PRINCIPAL_ID = '44444444-4444-4444-8444-444444444444'
+  }
+  else {
+    $values.AZURE_ROLE_ASSIGNMENT_IDS = ConvertTo-Json -InputObject @($failed, $other) -Compress
+  }
+  $values | ConvertTo-Json -Compress
   exit 0
 }
 Add-Content -LiteralPath $env:TEST_PREDOWN_TRACE -Value "$Tool $command"
-if ($Tool -eq 'az' -and $env:TEST_PREDOWN_MODE -eq 'partial') {
-  if ($command -ceq "role assignment delete --ids $failed --subscription $sub") { exit 1 }
+if ($Tool -eq 'az' -and $env:TEST_PREDOWN_MODE -in 'partial', 'success', 'application-list', 'graph') {
+  if ($command -ceq "role assignment delete --ids $failed --subscription $sub") {
+    if ($env:TEST_PREDOWN_MODE -eq 'partial') { exit 1 }
+    exit 0
+  }
   if ($command -ceq "role assignment delete --ids $other --subscription $sub") { exit 0 }
-  if ($command -ceq "resource list --resource-group rg-test --resource-type Microsoft.Web/sites --query [].name -o tsv --subscription $sub") { exit 0 }
+  if ($command -ceq "resource list --resource-group rg-test --resource-type Microsoft.Web/sites --query [].name -o tsv --subscription $sub") {
+    if ($env:TEST_PREDOWN_MODE -eq 'application-list') { exit 1 }
+    exit 0
+  }
+  if ($command -ceq "account get-access-token --subscription $sub --resource https://graph.microsoft.com/ --query accessToken -o tsv") {
+    'offline-graph-token'
+    exit 0
+  }
   if ($command -ceq "account get-access-token --subscription $sub --resource https://management.azure.com/ --query accessToken -o tsv") {
     'offline-token'
     exit 0
@@ -36,11 +54,25 @@ param([string]$Hook)
 function global:Invoke-RestMethod {
   param($Method, $Uri, $Headers)
   Add-Content -LiteralPath $env:TEST_PREDOWN_TRACE -Value "$Method $Uri"
+  if ($Method -ceq 'DELETE' -and $Headers.Authorization -ceq 'Bearer offline-graph-token') {
+    if ($Uri -ceq 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments/directory-test') {
+      throw [Net.Http.HttpRequestException]::new('Offline denial', $null, [Net.HttpStatusCode]::Forbidden)
+    }
+    if ($Uri -ceq 'https://graph.microsoft.com/v1.0/servicePrincipals/44444444-4444-4444-8444-444444444444/appRoleAssignments/exchange-test') {
+      throw [Net.Http.HttpRequestException]::new('Offline missing response', $null, [Net.HttpStatusCode]::NotFound)
+    }
+  }
   if ($Method -cne 'GET' -or $Headers.Authorization -cne 'Bearer offline-token') { throw 'Unexpected mock REST request.' }
   @{ value = @() }
 }
-& $Hook 3>&1 | ForEach-Object {
-  if ($_ -is [Management.Automation.WarningRecord]) { "WARNING: $($_.Message)" }
+try {
+  & $Hook 3>&1 | ForEach-Object {
+    if ($_ -is [Management.Automation.WarningRecord]) { "WARNING: $($_.Message)" }
+  }
+}
+catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
 }
 exit 0
 '@
@@ -64,9 +96,12 @@ exit /b %ERRORLEVEL%
 }
 
 Describe 'Legacy predown evidence from the registered wrapper' {
-  It 'retains the emitted warning on <Mode> without implying terminal absence' -ForEach @(
-    @{ Mode = 'skip'; Warning = 'Could not load azd environment values during predown cleanup. Skipping.' }
-    @{ Mode = 'partial'; Warning = 'Failed to remove Azure RBAC role assignment id' }
+  It 'returns the expected caller result for <Mode> with the same provider calls' -ForEach @(
+    @{ Mode = 'skip'; ExitCode = 0; Warning = 'Could not load azd environment values during predown cleanup. Skipping.' }
+    @{ Mode = 'partial'; ExitCode = 1; Warning = 'Failed to remove Azure RBAC role assignment id' }
+    @{ Mode = 'success'; ExitCode = 0; Warning = $null }
+    @{ Mode = 'application-list'; ExitCode = 0; Warning = 'Unable to list Web Apps' }
+    @{ Mode = 'graph'; ExitCode = 1; Warning = 'Failed to remove Teams Reader role assignment id' }
   ) {
     $oldPath = $env:PATH
     $env:PATH = "$bin$([IO.Path]::PathSeparator)$oldPath"
@@ -79,26 +114,52 @@ Describe 'Legacy predown evidence from the registered wrapper' {
       $env:TEST_PREDOWN_MODE = $null
       $env:TEST_PREDOWN_TRACE = $null
     }
-    $LASTEXITCODE | Should -Be 0
+    $exit = $LASTEXITCODE
     $warnings = @($output | Where-Object { $_ -like 'WARNING:*' })
-    $warnings.Count | Should -Be 1
-    $warnings[0] | Should -Match ([regex]::Escape($Warning))
-    if ($Mode -eq 'skip') {
-      Test-Path -LiteralPath $trace | Should -BeFalse
+    if ($Warning) {
+      $warnings.Count | Should -Be $(if ($Mode -eq 'graph') { 2 } else { 1 })
+      $warnings[0] | Should -Match ([regex]::Escape($Warning))
+    }
+    else { $warnings.Count | Should -Be 0 }
+    $exit | Should -Be $ExitCode
+    if ($ExitCode -ne 0) {
+      ($output -join "`n") | Should -Match 'role assignment deletion was unconfirmed'
+      ($output -join "`n") | Should -Match 'Verify the listed assignment IDs'
     }
     else {
-      $sub = '11111111-1111-4111-8111-111111111111'
+      ($output -join "`n") | Should -Not -Match 'role assignment deletion was unconfirmed'
+    }
+    if ($Mode -eq 'skip') {
+      Test-Path -LiteralPath $trace | Should -BeFalse
+      return
+    }
+    $sub = '11111111-1111-4111-8111-111111111111'
+    if ($Mode -eq 'graph') {
+      $warnings[1] | Should -BeExactly "WARNING: Failed to remove Exchange appRoleAssignment id 'exchange-test'."
+      $expectedDeletes = @(
+        "az account get-access-token --subscription $sub --resource https://graph.microsoft.com/ --query accessToken -o tsv"
+        'DELETE https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments/directory-test'
+        "az account get-access-token --subscription $sub --resource https://graph.microsoft.com/ --query accessToken -o tsv"
+        'DELETE https://graph.microsoft.com/v1.0/servicePrincipals/44444444-4444-4444-8444-444444444444/appRoleAssignments/exchange-test'
+      )
+    }
+    else {
       $prefix = "/subscriptions/$sub/providers/Microsoft.Authorization/roleAssignments/"
       $failed = $prefix + '22222222-2222-4222-8222-222222222222'
       $other = $prefix + '33333333-3333-4333-8333-333333333333'
-      $warnings[0] | Should -BeExactly "WARNING: Failed to remove Azure RBAC role assignment id '$failed'."
-      (Get-Content -LiteralPath $trace) -join "`n" | Should -BeExactly (@(
+      if ($Mode -eq 'partial') {
+        $warnings[0] | Should -BeExactly "WARNING: Failed to remove Azure RBAC role assignment id '$failed'."
+      }
+      $expectedDeletes = @(
         "az role assignment delete --ids $failed --subscription $sub"
         "az role assignment delete --ids $other --subscription $sub"
-        "az resource list --resource-group rg-test --resource-type Microsoft.Web/sites --query [].name -o tsv --subscription $sub"
-        "az account get-access-token --subscription $sub --resource https://management.azure.com/ --query accessToken -o tsv"
-        "GET https://management.azure.com/subscriptions/$sub/resourceGroups/rg-test/providers/Microsoft.Authorization/locks?api-version=2016-09-01"
-      ) -join "`n")
+      )
     }
+    $expectedCalls = $expectedDeletes + @(
+      "az resource list --resource-group rg-test --resource-type Microsoft.Web/sites --query [].name -o tsv --subscription $sub"
+      "az account get-access-token --subscription $sub --resource https://management.azure.com/ --query accessToken -o tsv"
+      "GET https://management.azure.com/subscriptions/$sub/resourceGroups/rg-test/providers/Microsoft.Authorization/locks?api-version=2016-09-01"
+    )
+    (Get-Content -LiteralPath $trace) -join "`n" | Should -BeExactly ($expectedCalls -join "`n")
   }
 }

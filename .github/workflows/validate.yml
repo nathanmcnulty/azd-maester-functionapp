@@ -54,6 +54,22 @@ jobs:
               $result.InconclusiveCount -gt 0 -or $result.NotRunCount -gt 0) {
             throw 'Function App validation requires passing tests and no failed, inconclusive, or unexecuted tests.'
           }
+      - name: Verify predown caller behavior without provider connectivity
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Create a private network namespace, then run the offline fixtures as the runner user.
+          pwsh_path="$(command -v pwsh)"
+          pester_path="$("$pwsh_path" -NoProfile -Command '(Get-Module -ListAvailable Pester | Where-Object Version -eq "6.2.0" | Select-Object -First 1).Path')"
+          test -f "$pester_path"
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            "$pwsh_path" -NoProfile -CommandWithArgs '
+              Import-Module -Name $args[0] -ErrorAction Stop
+              $result = Invoke-Pester -Path tests/PreDownEvidence.Tests.ps1 -PassThru
+              if ($result.Result -ne "Passed" -or $result.PassedCount -le 0 -or $result.PassedCount -ne $result.TotalCount) {
+                throw "Every offline predown case must run and pass."
+              }
+            ' "$pester_path"
       - name: Verify locked Function assessment compatibility
         run: |
           $packageDirectory = [IO.Directory]::CreateTempSubdirectory('function-locked-modules-').FullName
