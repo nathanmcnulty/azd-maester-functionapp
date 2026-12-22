@@ -261,6 +261,10 @@ var functionAppBaseAppSettings = union(functionAppFlexOnlySettings, [
     value: storageAccount.name
   }
   {
+    name: 'AzureWebJobs.MaesterTimerTrigger.Disabled'
+    value: 'true'
+  }
+  {
     name: 'MAESTER_ENVIRONMENT_NAME'
     value: environmentName
   }

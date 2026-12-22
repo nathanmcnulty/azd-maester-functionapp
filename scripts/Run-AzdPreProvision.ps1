@@ -23,6 +23,8 @@ if ($null -ne $swaSelection -and $swaSelection -ne 'false') {
   throw 'INCLUDE_STATIC_WEB_APP must be true or false.'
 }
 
+Write-Warning 'Function provisioning pauses the weekly timer for new and existing deployments. If you only need a consent review and want to keep the current schedule, stop before provisioning and run Setup-PostDeploy.ps1 -GraphPermissionReviewOnly. Resume scheduling explicitly after verifying the active deployment. See docs/function-graph-permissions.md.'
+
 Import-Module (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Maester-PreProvision.psm1') -Force
 
 Invoke-MaesterPreProvision `

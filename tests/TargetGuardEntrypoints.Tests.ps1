@@ -9,14 +9,35 @@ BeforeAll {
     Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/$name") -Destination $scripts
   }
   Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/vendor') -Destination $scripts -Recurse
-  # Setup invokes this separate grant script and ZIP script. Capture the real
-  # caller splat at that boundary; direct ZIP tests use the unchanged ZIP script.
   $setupFixture = Join-Path $TestDrive 'setup-guard-fixture'
   Copy-Item -LiteralPath $fixture -Destination $setupFixture -Recurse
   @'
-param($TenantId, $PrincipalObjectId, $PermissionProfile, $IncludeMailSend)
+param($TenantId, $PrincipalObjectId, $AppRoleValues)
+if ($env:TARGET_GUARD_SCENARIO -notin 'fresh-consent','digest-consent','failed-grant-readback','wrong-client-readback','wrong-resource-readback','alternate-only-readback') { throw 'Unexpected Graph grant' }
+if (@($AppRoleValues).Count -ne 1 -or $AppRoleValues[0] -cne 'Policy.Read.All') { throw 'Unexpected role vector' }
 Write-TargetGuardEvent 'graph-permissions' $PSBoundParameters
+$global:GraphGrantApplied = $env:TARGET_GUARD_SCENARIO -ne 'failed-grant-readback'
 '@ | Set-Content (Join-Path $setupFixture 'scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1')
+  @'
+param($TenantId, $PrincipalId, $FunctionAppResourceId, [switch]$IncludeMailSend)
+$granted = $global:GraphGrantApplied -or $env:TARGET_GUARD_SCENARIO -notin @(
+  'missing-graph-role','fresh-consent','digest-consent','wrong-consent-digest','failed-grant-readback','wrong-client-readback','wrong-resource-readback','alternate-only-readback'
+)
+$role = [pscustomobject]@{ ApplicationRole='Policy.Read.All'; AppRoleId='99999999-9999-4999-8999-999999999999'; Granted=$granted }
+[pscustomobject]@{
+  TenantId=$TenantId; PrincipalId=$PrincipalId; FunctionAppResourceId=$FunctionAppResourceId
+  ClientId=if ($global:GraphGrantApplied -and $env:TARGET_GUARD_SCENARIO -eq 'wrong-client-readback') {
+    '11111111-1111-4111-8111-111111111111'
+  } else { '88888888-8888-4888-8888-888888888888' }
+  MicrosoftGraphResourcePrincipalId=if ($global:GraphGrantApplied -and $env:TARGET_GUARD_SCENARIO -eq 'wrong-resource-readback') {
+    '00000000-0000-4000-8000-000000000001'
+  } else { '00000000-0000-4000-8000-000000000002' }
+  AssignedGraphAppRoleIds=@(if ($granted -and $env:TARGET_GUARD_SCENARIO -ne 'alternate-only-readback') { $role.AppRoleId })
+  ApprovalSha256='a'*64
+  ReviewedOperations=@($role)
+  RequestedRoles=@(if (-not $granted) { $role })
+}
+'@ | Set-Content (Join-Path $setupFixture 'scripts/Get-FunctionGraphPermissionReview.ps1')
   @'
 param($SubscriptionId, $TenantId, $ResourceGroupName, $FunctionAppName, $Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
 Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
@@ -143,6 +164,50 @@ Describe 'Actual optional Exchange setup caller' {
       [Array]::IndexOf($result.Events.kind, 'exchange-connect') | Should -BeLessThan ([Array]::IndexOf($result.Events.kind, $kind))
     }
   }
+  It 'returns a read-only review before optional setup and deployment' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'review-only'
+    $result.ExitCode | Should -Be 0 -Because $result.Output
+    $result.Output | Should -Match 'ReviewedOperations'
+    Assert-NoCloudMutation $result
+  }
+
+  It 'stops missing Graph assignments before environment or provider writes' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'missing-graph-role'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'Policy.Read.All'
+    $result.Output | Should -Match 'it remains paused'
+    Assert-NoCloudMutation $result
+  }
+
+  It 'grants only the reviewed missing role and resumes for <Scenario>' -ForEach @(
+    @{ Scenario='fresh-consent' }, @{ Scenario='digest-consent' }
+  ) {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario $Scenario
+    $result.ExitCode | Should -Be 0 -Because $result.Output
+    @($result.Events | Where-Object kind -eq 'graph-permissions').Count | Should -Be 1
+    @($result.Events | Where-Object kind -eq 'setup-deploy').Count | Should -Be 1
+  }
+
+  It 'leaves provider state untouched when the review digest is wrong' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'wrong-consent-digest'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'approval digest does not match'
+    Assert-NoCloudMutation $result
+  }
+
+  It 'stops before deployment on <Scenario>' -ForEach @(
+    @{ Scenario='failed-grant-readback'; Message='assignments could not be verified' }
+    @{ Scenario='alternate-only-readback'; Message='assignments could not be verified' }
+    @{ Scenario='wrong-client-readback'; Message='identity changed during consent' }
+    @{ Scenario='wrong-resource-readback'; Message='identity changed during consent' }
+  ) {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario $Scenario
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match $Message
+    @($result.Events | Where-Object kind -eq 'graph-permissions').Count | Should -Be 1
+    @($result.Events | Where-Object kind -eq 'setup-deploy').Count | Should -Be 0
+  }
+
   It 'stops failed <Scenario> target validation before any role or deployment change' -ForEach @(
     @{ Scenario = 'wrong-tenant' }, @{ Scenario = 'wrong-subscription' }, @{ Scenario = 'stale-enabled' },
     @{ Scenario = 'missing-state' }, @{ Scenario = 'query-failure' }, @{ Scenario = 'missing-tenant' }

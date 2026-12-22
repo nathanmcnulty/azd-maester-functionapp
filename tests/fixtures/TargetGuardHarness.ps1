@@ -12,6 +12,14 @@ $env:TEMP = $WorkRoot
 $env:TARGET_GUARD_WORK_ROOT = $WorkRoot
 $env:TARGET_GUARD_SCENARIO = $Scenario
 $global:TargetGuardScenario = $Scenario
+$global:GraphGrantApplied = $false
+function global:Read-Host {
+  param([string]$Prompt)
+  if ($global:TargetGuardScenario -in 'fresh-consent','failed-grant-readback','wrong-client-readback','wrong-resource-readback','alternate-only-readback') {
+    return 'approve 88888888-8888-4888-8888-888888888888'
+  }
+  return 'decline'
+}
 $global:TargetGuardMetadataReads = 0
 $global:TargetGuardEntryPoint = $EntryPoint
 $global:TargetGuardSubscription = '11111111-1111-4111-8111-111111111111'
@@ -192,6 +200,9 @@ try {
       & (Join-Path $FixtureRoot 'scripts/Deploy-FunctionCode.ps1') @invoke -FunctionAppName 'func-test' -Plan B1 -DeploymentTimeoutSeconds 10
     }
     'Setup' {
+      if ($Scenario -eq 'review-only') { $invoke.GraphPermissionReviewOnly = $true }
+      if ($Scenario -eq 'digest-consent') { $invoke.GraphPermissionApprovalSha256 = 'a'*64 }
+      if ($Scenario -eq 'wrong-consent-digest') { $invoke.GraphPermissionApprovalSha256 = 'b'*64 }
       & (Join-Path $FixtureRoot 'scripts/Setup-PostDeploy.ps1') @invoke -EnvironmentName 'guard-test' -IncludeExchange -Plan B1
     }
     'PreUp' {

@@ -160,7 +160,7 @@ The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked
   - `archive/maester-report-<timestamp>.html.gz`
   - `latest/latest.html`
 - In WebApp mode, latest report is published to Web App `index.html`
-- Entra auth via app registration is configured automatically. Existing Microsoft Graph consent and app-role assignments are reused; if they are not already present, the first run may require a **Global Administrator or Privileged Role Administrator**.
+- The Function uses its system-assigned managed identity for Microsoft Graph. [Review the operation-specific Graph application roles](docs/function-graph-permissions.md) with an authorized tenant administrator before deploying the worker.
 - Signed-in deployment user is granted `Storage Blob Data Reader` on the solution storage account
 - Blob soft delete is enabled for 1 day, with blob versioning disabled
 - Archive uploads are gzip compressed and written directly to Cool tier
