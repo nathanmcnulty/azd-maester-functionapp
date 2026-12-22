@@ -49,6 +49,58 @@ Describe 'Function validation result correlation' {
     @($output) -join "`n" | Should -Not -Match 'Unexpected replay'
   }
 
+  It 'accepts a correlated terminal receipt after one acknowledged dispatch' {
+    $env:VALIDATION_TEST_MODE = 'single-success'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 0
+    @($output | Where-Object { $_ -ceq 'trigger-post-attempted' }).Count | Should -Be 1
+    $result = @($output | Where-Object { $_.ToString().StartsWith('{') }) | ConvertFrom-Json
+    $result.ValidationPassed | Should -BeTrue
+    @($output) -join "`n" | Should -Match ("Submitting Function validation request '{0}' once" -f $result.ValidationId)
+  }
+
+  It 'does not resend or report success for <Outcome>' -ForEach @(
+    @{ Mode = 'single-response-lost'; Outcome = 'no confirmed HTTP response' }
+    @{ Mode = 'single-unexpected-status'; Outcome = 'HTTP 200' }
+    @{ Mode = 'single-http-307'; Outcome = 'HTTP 307' }
+    @{ Mode = 'single-http-404'; Outcome = 'HTTP 404' }
+    @{ Mode = 'single-http-503'; Outcome = 'HTTP 503' }
+  ) {
+    $env:VALIDATION_TEST_MODE = $Mode
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output | Where-Object { $_ -ceq 'trigger-post-attempted' }).Count | Should -Be 1
+    $message = @($output) -join "`n"
+    $message | Should -Match "POST for request '[a-f0-9-]{36}' returned $Outcome"
+    $message | Should -Match 'Reconcile the private claim and receipt'
+    $message | Should -Not -Match 'receipt-read-attempted|private body|ValidationPassed'
+  }
+
+  It 'fails closed on a disabled subscription before a single-attempt dispatch' {
+    $env:VALIDATION_TEST_MODE = 'single-disabled'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    $message = @($output) -join "`n"
+    $message | Should -Match 'must match the approved tenant and be Enabled'
+    $message | Should -Not -Match 'trigger-post-attempted'
+  }
+
+  It 'polls only the receipt after one accepted POST without completion' {
+    $env:VALIDATION_TEST_MODE = 'single-missing'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 1
+    @($output | Where-Object { $_ -ceq 'trigger-post-attempted' }).Count | Should -Be 1
+    @($output | Where-Object { $_ -ceq 'receipt-read-attempted' }).Count | Should -BeGreaterThan 1
+    @($output) -join "`n" | Should -Match 'has no completed receipt'
+  }
+
+  It 'preserves the existing ordinary retry after a startup 404' {
+    $env:VALIDATION_TEST_MODE = 'legacy-retry'
+    $output = & pwsh -NoProfile -File $harness 2>&1
+    $LASTEXITCODE | Should -Be 0
+    @($output | Where-Object { $_ -ceq 'trigger-post-attempted' }).Count | Should -Be 2
+  }
+
   It 'refuses an approved request when ARM returns <Mode>' -ForEach @(
     @{ Mode = 'approved-disabled' }
     @{ Mode = 'approved-foreign-tenant' }
