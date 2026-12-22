@@ -37,6 +37,8 @@ if ($resource.appId -isnot [string] -or $resource.appId -ine $graphAppId -or
 # This is a floor for documented operations in the locked suite. Other
 # selected tests and provider entitlement still require separate review.
 $operationRoles = [ordered]@{
+  'GET /v1.0/organization (report metadata)' = @('Organization.Read.All','Directory.Read.All')
+  'GET /v1.0/subscribedSkus (license discovery)' = @('LicenseAssignment.Read.All','Organization.Read.All','Directory.Read.All')
   'GET /beta/policies/authorizationPolicy (MT.1068, MT.1069)' = 'Policy.Read.All'
   'GET /beta/directory/recommendations (MT.1024)' = 'DirectoryRecommendations.Read.All'
   'GET /beta/policies/deviceRegistrationPolicy (MT.1070, MT.1090, MT.1091)' = 'Policy.Read.DeviceConfiguration'
@@ -75,16 +77,29 @@ do {
 } while ($uri)
 
 $roles = foreach ($entry in $operationRoles.GetEnumerator()) {
-  $matches = @($resource.appRoles | Where-Object {
-    $_.value -ceq $entry.Value -and $_.isEnabled -is [bool] -and $_.isEnabled -and
-    $_.allowedMemberTypes -is [array] -and 'Application' -cin $_.allowedMemberTypes
-  })
-  $roleId = [guid]::Empty
-  if ($matches.Count -ne 1 -or $matches[0].id -isnot [string] -or
-      -not [guid]::TryParse($matches[0].id, [ref]$roleId) -or $roleId -eq [guid]::Empty) {
-    throw "Microsoft Graph does not define one enabled application role '$($entry.Value)'."
+  $choices = foreach ($name in @($entry.Value)) {
+    $matches = @($resource.appRoles | Where-Object {
+      $_.value -ceq $name -and $_.isEnabled -is [bool] -and $_.isEnabled -and
+      $_.allowedMemberTypes -is [array] -and 'Application' -cin $_.allowedMemberTypes
+    })
+    $roleId = [guid]::Empty
+    if ($matches.Count -ne 1 -or $matches[0].id -isnot [string] -or
+        -not [guid]::TryParse($matches[0].id, [ref]$roleId) -or $roleId -eq [guid]::Empty) {
+      throw "Microsoft Graph does not define one enabled application role '$name'."
+    }
+    [pscustomobject]@{ ApplicationRole = $name; AppRoleId = $roleId; Granted = $assigned.Contains($roleId) }
   }
-  [pscustomobject]@{ Operation = $entry.Key; ApplicationRole = $entry.Value; AppRoleId = $roleId; Granted = $assigned.Contains($roleId) }
+  # Prefer existing access, so a narrower alternative never requests an
+  # unnecessary additional grant. Otherwise show the narrowest listed role.
+  $selected = $choices | Where-Object Granted | Select-Object -First 1
+  if ($null -eq $selected) { $selected = @($choices)[0] }
+  [pscustomobject]@{
+    Operation = $entry.Key
+    ApplicationRole = $selected.ApplicationRole
+    AppRoleId = $selected.AppRoleId
+    Granted = $selected.Granted
+    Alternatives = @($choices)
+  }
 }
 
 [pscustomobject]@{

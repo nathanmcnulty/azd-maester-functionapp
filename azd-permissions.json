@@ -19,7 +19,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "83ca5dac65fad2a9eff433a42e1368c5318b3fa870b4d14a8ecb2f3830c0830b"
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
         }
       ]
     },
@@ -37,7 +37,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "83ca5dac65fad2a9eff433a42e1368c5318b3fa870b4d14a8ecb2f3830c0830b"
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
         }
       ]
     },
@@ -55,7 +55,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "83ca5dac65fad2a9eff433a42e1368c5318b3fa870b4d14a8ecb2f3830c0830b"
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
         }
       ]
     },
@@ -73,7 +73,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "83ca5dac65fad2a9eff433a42e1368c5318b3fa870b4d14a8ecb2f3830c0830b"
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
         }
       ]
     },
@@ -91,7 +91,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "83ca5dac65fad2a9eff433a42e1368c5318b3fa870b4d14a8ecb2f3830c0830b"
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
         }
       ]
     },
@@ -109,7 +109,61 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "83ca5dac65fad2a9eff433a42e1368c5318b3fa870b4d14a8ecb2f3830c0830b"
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
+        }
+      ]
+    },
+    {
+      "resource": "https://graph.microsoft.com",
+      "kind": "application",
+      "permission": "Organization.Read.All",
+      "principal": "workload",
+      "phase": "runtime",
+      "feature": "core",
+      "defaultEnabled": true,
+      "scope": "tenant",
+      "rationale": "One of the documented read role alternatives for license discovery or report organization metadata.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
+        }
+      ]
+    },
+    {
+      "resource": "https://graph.microsoft.com",
+      "kind": "application",
+      "permission": "LicenseAssignment.Read.All",
+      "principal": "workload",
+      "phase": "runtime",
+      "feature": "core",
+      "defaultEnabled": true,
+      "scope": "tenant",
+      "rationale": "One of the documented read role alternatives for license discovery or report organization metadata.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
+        }
+      ]
+    },
+    {
+      "resource": "https://graph.microsoft.com",
+      "kind": "application",
+      "permission": "Directory.Read.All",
+      "principal": "workload",
+      "phase": "runtime",
+      "feature": "core",
+      "defaultEnabled": true,
+      "scope": "tenant",
+      "rationale": "One of the documented read role alternatives for license discovery or report organization metadata.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
+          "sha256": "c1838a3e4a0c4d716ba7d773af1327b226c83edf61d6915ff3f0cb9705c791aa"
         }
       ]
     }

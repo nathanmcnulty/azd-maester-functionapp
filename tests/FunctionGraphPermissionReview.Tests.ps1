@@ -5,7 +5,7 @@ Describe 'Admin-guided Function Graph review' {
     $principal = '11111111-1111-4111-8111-111111111111'
     $tenant = '22222222-2222-4222-8222-222222222222'
     $fixtureGraphResourceId = '33333333-3333-4333-8333-333333333333'
-    $roleNames = 'Policy.Read.All','Policy.Read.DeviceConfiguration','DirectoryRecommendations.Read.All','SecurityIdentitiesHealth.Read.All','Mail.Send'
+    $roleNames = 'Policy.Read.All','Policy.Read.DeviceConfiguration','DirectoryRecommendations.Read.All','SecurityIdentitiesHealth.Read.All','Mail.Send','Organization.Read.All','Directory.Read.All','LicenseAssignment.Read.All'
     $catalog = @(
       foreach ($name in $roleNames) {
         [pscustomobject]@{ value=$name; id=[guid]::NewGuid().ToString('D'); isEnabled=$true; allowedMemberTypes=@('Application') }
@@ -19,7 +19,7 @@ Describe 'Admin-guided Function Graph review' {
     Mock Invoke-RestMethod {
       if ($Method -cne 'GET' -or $MaximumRedirection -ne 0 -or $Uri.Authority -cne 'graph.microsoft.com') { throw 'Unsafe Graph call' }
       if ($Uri.AbsolutePath -like '*appRoleAssignments') {
-        $roles = if ($Uri.Query) { @($catalog[3]) } else { @($catalog[0], $catalog[1]) }
+        $roles = if ($Uri.Query) { @($catalog[3]) } else { @($catalog[0], $catalog[1], $catalog[6]) }
         $rows = @(foreach ($role in $roles) {
           [pscustomobject]@{ principalId=$principal; resourceId=$fixtureGraphResourceId; appRoleId=$role.id }
         })
@@ -39,8 +39,12 @@ Describe 'Admin-guided Function Graph review' {
 
   It 'checks both pages and reports the precise missing role without requesting mail' {
     $result = & $review @binding
-    $result.ReviewedOperations.Count | Should -Be 4
+    $result.ReviewedOperations.Count | Should -Be 6
     @($result.ReviewedOperations | Where-Object { -not $_.Granted }).ApplicationRole | Should -Be 'DirectoryRecommendations.Read.All'
+    $sharedRead = @($result.ReviewedOperations | Where-Object ApplicationRole -CEQ 'Directory.Read.All')
+    $sharedRead.Count | Should -Be 2
+    $sharedRead[0].Alternatives[0].ApplicationRole | Should -Be 'Organization.Read.All'
+    $sharedRead[1].Alternatives[0].ApplicationRole | Should -Be 'LicenseAssignment.Read.All'
     Should -Invoke Invoke-RestMethod -Exactly 4
   }
 

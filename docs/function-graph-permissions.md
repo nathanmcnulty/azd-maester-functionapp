@@ -14,12 +14,16 @@ Use the verified resource path, tenant, principal ID, client ID, Microsoft Graph
 
 | Locked operations | Microsoft Graph application role |
 | --- | --- |
+| Report organization metadata | Organization.Read.All or existing Directory.Read.All |
+| License discovery including MT.1033/1034 | LicenseAssignment.Read.All, Organization.Read.All or existing Directory.Read.All |
 | MT.1068 and MT.1069 authorization policy | Policy.Read.All |
 | MT.1024 directory recommendations | DirectoryRecommendations.Read.All |
 | MT.1070, MT.1090 and MT.1091 device-registration policy | Policy.Read.DeviceConfiguration |
 | MT.1059 Defender for Identity health issues | SecurityIdentitiesHealth.Read.All |
 | Optional explicitly configured mail | Mail.Send |
 
-The report establishes directory assignments for this floor. Additional locked operations depend on the tenant, service and test selection. For example, licensed entitlement-management checks MT.1106–MT.1110 use EntitlementManagement.Read.All. An unreviewed profile diff should not become a consent list. Confirm the actual selected operations, tenant license and service state before consenting to any additional role.
+The report establishes directory assignments for this floor. Additional locked operations depend on the tenant, service and test selection. For example, licensed entitlement-management checks MT.1106–MT.1110 use EntitlementManagement.Read.All. When both organization and license reads are needed, Organization.Read.All covers both. An existing Directory.Read.All assignment also covers both. An unreviewed profile diff should not become a consent list. Confirm the actual selected operations, tenant license and service state before consenting to any additional role.
 
 For MDI, verify the provider enrollment and same-worker token audience separately from Graph role assignments and SKU provisioning. The maintained check calls Microsoft Graph beta healthIssues. A Defender API token is a different audience. A controlled disposable worker probe can compare the v1.0 and beta Graph routes with the same Graph app-only identity and record only status, request ID, and audience/tenant/principal/role match. Keep tokens, tenant data, and report contents private. A successful empty collection is distinct from 401, denial, and partial results.
+
+Native qualification requires separately approved staging with schedules and post-provision validation disabled. The normal azd wizard can enable validation, and an assignment review is not authorization to dispatch.
