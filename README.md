@@ -192,3 +192,26 @@ This solution is reasonably secure, but there are additional controls you may ch
 Configuration drift remains disabled: the runner isolates inherited drift input
 from the ordinary assessment. See [drift isolation and remaining gates](docs/drift-isolation.md)
 (MFUNC-009 and MFUNC-010).
+
+
+### Build and verify an offline Function package
+
+Use a checkout at the approved commit, a private output parent, and local
+PowerShell Gallery archives matching `runtime-packages.lock.json`. Choose the
+same plan and optional module switches when building and verifying.
+
+```powershell
+$revision = git rev-parse HEAD
+./scripts/Build-FunctionPackage.ps1 -Plan FC1 -SourceRevision $revision `
+  -PackageDirectory ./locked-archives -OutputDirectory ./review-package
+
+./scripts/Build-FunctionPackage.ps1 -Verify -Plan FC1 -SourceRevision $revision `
+  -PackageDirectory ./locked-archives -OutputDirectory ./review-package
+```
+
+The output directory contains `function.zip` and `manifest.json`. The manifest
+records the source commit, lock digests, build options, runtime versions, and
+each ZIP member's SHA-256 and attributes. Verification rebuilds from the
+approved Git commit and checksum-pinned archives, then compares both files.
+Use the same platform, PowerShell and .NET versions, and file creation modes
+for byte-for-byte comparison. The offline command has no deployment step.
