@@ -78,22 +78,52 @@ function Invoke-Maester300Assessment {
 
   Set-StrictMode -Version Latest
   $ErrorActionPreference = 'Stop'
+  $outputRoot = Get-Item -LiteralPath $OutputDirectory -Force
+  if ($outputRoot -isnot [IO.DirectoryInfo] -or ($outputRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'assessment.outputDirectoryInvalid'
+  }
+  if (Get-ChildItem -LiteralPath $outputRoot.FullName -Force | Select-Object -First 1) {
+    throw 'assessment.outputDirectoryNotEmpty'
+  }
+  $OutputDirectory = $outputRoot.FullName
   $emptyTests = Join-Path $OutputDirectory 'no-custom-tests'
   $null = New-Item -ItemType Directory -Path $emptyTests
+  # Maester 3.0 substitutes a merged file for JUnit. NUnit3 is passed through
+  # to Pester and exposes container discovery and setup failures.
+  $enginePath = Join-Path $OutputDirectory 'pester-engine.xml'
   $parameters = @{
     Path                 = $emptyTests
     Config               = @{}
     OutputFolder         = $OutputDirectory
     OutputFolderFileName = 'assessment'
+    ExcludeTestId        = @('MT.1060')
     SkipPack             = $true
     SkipGraphConnect     = $true
     SkipVersionCheck     = $true
     DisableTelemetry     = $true
     NonInteractive       = $true
     PassThru             = $true
+    PesterConfiguration  = @{ TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = $enginePath; OutputEncoding = 'UTF8' } }
   }
 
-  $output = @(Invoke-Maester @parameters 2>&1)
+  # Ambient drift state is shared by all worker runspaces.
+  $assessmentLock = [AppDomain]::CurrentDomain
+  $assessmentLockHeld = $false
+  try {
+    [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+    $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+    try {
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [Management.Automation.Language.NullString]::Value, 'Process')
+      $output = @(Invoke-Maester @parameters 2>&1)
+    }
+    finally {
+      $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
+      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoreDriftRoot, 'Process')
+    }
+  }
+  finally {
+    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+  }
   if ($output.Count -ne 1 -or $output[0] -is [Management.Automation.ErrorRecord]) {
     throw 'Maester 3.0 returned unexpected output or a PowerShell error.'
   }
@@ -118,7 +148,24 @@ function Invoke-Maester300Assessment {
     }
   }
 
-  $report = Get-Item -LiteralPath (Join-Path $OutputDirectory 'assessment.html') -ErrorAction Stop
+  # Classify contradictory projections before interpreting their operational
+  # records. Both matching projections must still independently pass health.
+  foreach ($evidence in $result, $json) {
+    foreach ($row in $evidence.Rows.Values) {
+      Assert-MaesterAssessmentRowHealth -Row $row -Format $row.Format
+    }
+  }
+
+  Assert-MaesterPesterEngineEvidence -Path $enginePath -Rows @($result.Rows.Values)
+
+  $reportPath = Join-Path $OutputDirectory 'assessment.html'
+  foreach ($evidence in $output[0], $jsonEvidence) {
+    if ($evidence.OutputFiles.OutputHtmlFile -isnot [string] -or
+        [IO.Path]::GetFullPath($evidence.OutputFiles.OutputHtmlFile) -cne [IO.Path]::GetFullPath($reportPath)) {
+      throw 'assessment.reportMismatch'
+    }
+  }
+  $report = Get-Item -LiteralPath $reportPath -ErrorAction Stop
   if ($report.PSIsContainer -or $report.Length -le 0) { throw 'Maester 3.0 generated no nonempty HTML report.' }
   return $report.FullName
 }

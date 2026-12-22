@@ -49,6 +49,27 @@ Describe 'Main Function App preflight' {
     { & $resolver @{ functionAppName = 'func-maester-123'; functionAppPrincipalId = $principalId } } | Should -Throw '*exact output*'
   }
 
+  It 'refuses matching singleton ARM resource and identity values' -ForEach @(
+    @{ Field = 'id' }
+    @{ Field = 'kind' }
+    @{ Field = 'principalId' }
+    @{ Field = 'workload' }
+  ) {
+    $resources = New-Resources
+    $function = $resources[$functionId]
+    switch ($Field) {
+      'principalId' { $function.identity.principalId = @($principalId) }
+      'workload' { $function.tags.workload = @('maester') }
+      default { $function.$Field = @($function.$Field) }
+    }
+    {
+      Resolve-MaesterMainDeploymentTarget -EnvironmentValues @{ functionAppName = 'func-maester-123'; functionAppPrincipalId = $principalId } `
+        -NameOutput 'functionAppName' -PrincipalOutput 'functionAppPrincipalId' -ProviderType 'Microsoft.Web/sites' -ApiVersion '2023-12-01' `
+        -SubscriptionId $subscriptionId -ResourceGroupName $resourceGroupName -EnvironmentName $environmentName -SolutionName $solutionName `
+        -Kind FunctionApp -GetResource { param($path) $resources[($path -split '\?')[0]] }
+    } | Should -Throw
+  }
+
   It 'preflights the function before storage role and environment receipt writes' {
     $setup = Get-Content (Join-Path $PSScriptRoot '../scripts/Setup-PostDeploy.ps1') -Raw
     $setup.IndexOf('Resolve-MaesterMainDeploymentTarget') | Should -BeLessThan $setup.IndexOf('Storage Blob Data Reader for signed-in user')
@@ -183,4 +204,44 @@ Describe 'Named azd environment access' {
     }
     finally { $env:AZURE_ENV_NAME = $original }
   }
+
+  It 'rejects <Shape> <Field> in the <Read> azd response before a receipt write' -ForEach @(
+    foreach ($read in 'default','selected') {
+      foreach ($field in 'AZURE_ENV_NAME','AZURE_SUBSCRIPTION_ID','AZURE_RESOURCE_GROUP') {
+        foreach ($shape in 'empty array','matching singleton','mixed array','null','boolean') {
+          @{ Read = $read; Field = $field; Shape = $shape }
+        }
+      }
+    }
+  ) {
+    $raw = @{ AZURE_ENV_NAME = $environmentName; AZURE_SUBSCRIPTION_ID = $subscriptionId; AZURE_RESOURCE_GROUP = $resourceGroupName }
+    $malformed = $raw.Clone()
+    $expected = $raw[$Field]
+    switch ($Shape) {
+      'empty array' { $malformed[$Field] = @() }
+      'matching singleton' { $malformed[$Field] = @($expected) }
+      'mixed array' { $malformed[$Field] = @($expected, 'foreign') }
+      'null' { $malformed[$Field] = $null }
+      'boolean' { $malformed[$Field] = $false }
+    }
+    $defaultReply = if ($Read -eq 'default') { $malformed } else { $raw }
+    $selectedReply = if ($Read -eq 'selected') { $malformed } else { $raw }
+    $calls = [Collections.Generic.List[string]]::new()
+    function azd {
+      $calls.Add(($args -join ' '))
+      $global:LASTEXITCODE = 0
+      if ($args -contains '-e') { return ($selectedReply | ConvertTo-Json -Compress) }
+      return ($defaultReply | ConvertTo-Json -Compress)
+    }
+    try {
+      {
+        $null = Get-MaesterDeploymentValues -EnvironmentName $environmentName -SubscriptionId $subscriptionId -ResourceGroupName $resourceGroupName
+        Set-MaesterAzdEnvValue -EnvironmentName $environmentName -Name 'RECEIPT' -Value 'must not be written'
+      } | Should -Throw
+      $calls.Count | Should -Be $(if ($Read -eq 'default') { 1 } else { 2 })
+      @($calls | Where-Object { $_ -like 'env set *' }).Count | Should -Be 0
+    }
+    finally { Remove-Item Function:\azd -ErrorAction SilentlyContinue }
+  }
+
 }

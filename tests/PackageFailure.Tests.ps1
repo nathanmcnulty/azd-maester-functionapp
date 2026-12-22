@@ -43,7 +43,17 @@ function az {
       @($output) -join "`n" | Should -Match 'failed SHA-256 verification'
       (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'download-attempted')) | Should -BeTrue
       (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'az-called')) | Should -BeFalse
-      @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 0
+      @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 0
+  }
+
+  It 'rejects a partial approved drift build before downloading or deploying' {
+    function Invoke-WebRequest { throw 'Unexpected module download.' }
+    function az { throw 'Unexpected Azure CLI call.' }
+    {
+      & $deployPath -SubscriptionId '11111111-1111-4111-8111-111111111111' `
+        -ResourceGroupName 'rg-test' -FunctionAppName 'func-test' -ApprovedDriftOutputPath (Join-Path $TestDrive 'approved.zip')
+    } | Should -Throw '*requires all approval, input and offline output arguments*'
+    Test-Path -LiteralPath (Join-Path $TestDrive 'approved.zip') | Should -BeFalse
   }
 
   It 'rejects a hash-valid package without the locked module manifest' {
@@ -79,10 +89,16 @@ Describe 'Unconfirmed Function deployment' {
     $null = New-Item -ItemType Directory -Path $scripts, (Join-Path $src 'MaesterTimerTrigger'), $bin
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-MaesterFunctionPackage.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/New-FunctionPackage.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/vendor') -Destination $scripts -Recurse
     '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $src 'host.json')
     '@{}' | Set-Content (Join-Path $src 'requirements.psd1')
     '# Test-only packaging fixture' | Set-Content (Join-Path $src 'profile.ps1')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../src/Maester.AssessmentHealth.psm1') -Destination $src
     foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
       $triggerDir = Join-Path $src $trigger
       New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null
@@ -90,13 +106,31 @@ Describe 'Unconfirmed Function deployment' {
       '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
     }
     '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22MdiDiscovery.ps1')
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
+    '# Offline packaging fixture' | Set-Content (Join-Path $src 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1')
     # This fixture starts after successful module verification, covered above.
-    'param($LockPath, $DestinationRoot, $PackageNames)' | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
+    @'
+param($LockPath, $DestinationRoot, $PackageNames)
+if (Get-Command Save-TestStagingBeforeZip -CommandType Function -ErrorAction SilentlyContinue) {
+  Save-TestStagingBeforeZip (Split-Path -Parent $DestinationRoot)
+}
+'@ | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
     $stubScriptPath = Join-Path $bin 'az-stub.ps1'
     $stubScript = @(
       'param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)',
       'if ($Arguments[0] -eq ''rest'' -and $Arguments -contains ''--subscription'') {',
       '  [Console]::WriteLine(''{"id":"/subscriptions/11111111-1111-4111-8111-111111111111","subscriptionId":"11111111-1111-4111-8111-111111111111","tenantId":"22222222-2222-4222-8222-222222222222","displayName":"Offline test","state":"Enabled"}'')',
+      '  exit 0',
+      '}',
+      'if ($Arguments[0] -eq ''functionapp'' -and $Arguments[1] -eq ''show'') {',
+      '  $resourceGroup = $Arguments[[Array]::IndexOf($Arguments, ''--resource-group'') + 1]',
+      '  $name = $Arguments[[Array]::IndexOf($Arguments, ''--name'') + 1]',
+      '  @{ id = "/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/$resourceGroup/providers/Microsoft.Web/sites/$name"; kind = ''functionapp''; identity = @{ type = ''SystemAssigned''; tenantId = ''22222222-2222-4222-8222-222222222222''; principalId = ''33333333-3333-4333-8333-333333333333'' } } | ConvertTo-Json -Compress',
+      '  exit 0',
+      '}',
+      'if (($Arguments[0..3] -join '' '') -eq ''functionapp config appsettings list'') {',
+      '  ''["func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333"]''',
       '  exit 0',
       '}',
       '$srcIndex = [Array]::IndexOf($Arguments, ''--src'')',
@@ -166,6 +200,94 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
       [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
   }
+  It 'builds a <Plan> ZIP with preserved staging data and platform mount permissions' -ForEach @(
+    @{ Plan = 'FC1'; ReadableMode = 0x1a4; ExecutableMode = 0x1ed }
+    @{ Plan = 'B1'; ReadableMode = 0x180; ExecutableMode = 0x1c0 }
+  ) {
+    $unixModes = $IsLinux -or $IsMacOS
+    $hostPath = Join-Path $src 'host.json'
+    $profilePath = Join-Path $src 'profile.ps1'
+    $empty = (New-Item -ItemType Directory -Path (Join-Path $src 'private-empty')).FullName
+    $zip = Join-Path $TestDrive "mount-$Plan.zip"
+    $stagingBeforeZip = @{}
+    $stagingAfterZip = @{}
+
+    function Save-TestStagingSnapshot {
+      param([string]$Directory, [hashtable]$Snapshot)
+      foreach ($name in 'host.json', 'profile.ps1') {
+        $stagedFile = Join-Path $Directory $name
+        $Snapshot[$name] = @{
+          Hash = (Get-FileHash -LiteralPath $stagedFile).Hash
+          Mode = if ($unixModes) { [IO.File]::GetUnixFileMode($stagedFile) }
+        }
+      }
+      if ($unixModes) {
+        $Snapshot['private-empty'] = [IO.File]::GetUnixFileMode((Join-Path $Directory 'private-empty'))
+      }
+    }
+
+    function Save-TestStagingBeforeZip {
+      param([string]$Directory)
+      Save-TestStagingSnapshot $Directory $stagingBeforeZip
+    }
+
+    function Remove-Item {
+      [CmdletBinding()]
+      param([string]$LiteralPath, [switch]$Recurse, [switch]$Force)
+      if ((Split-Path -Leaf $LiteralPath) -like 'func-staging-*' -and [IO.Directory]::Exists($LiteralPath)) {
+        Save-TestStagingSnapshot $LiteralPath $stagingAfterZip
+      }
+      Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
+    }
+
+    if ($unixModes) {
+      $originalHostMode = [IO.File]::GetUnixFileMode($hostPath)
+      $originalProfileMode = [IO.File]::GetUnixFileMode($profilePath)
+      $hostMode = [IO.UnixFileMode]'UserRead,UserWrite'
+      $profileMode = $hostMode -bor [IO.UnixFileMode]::UserExecute
+    }
+    try {
+      if ($unixModes) {
+        [IO.File]::SetUnixFileMode($hostPath, $hostMode)
+        [IO.File]::SetUnixFileMode($profilePath, $profileMode)
+        [IO.File]::SetUnixFileMode($empty, $profileMode)
+      }
+      & (Join-Path $scripts 'New-FunctionPackage.ps1') -ZipPath $zip -Plan $Plan
+      $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+      try {
+        foreach ($name in 'host.json', 'profile.ps1') {
+          $stagingAfterZip[$name].Hash | Should -BeExactly $stagingBeforeZip[$name].Hash
+          $stream = $archive.GetEntry($name).Open()
+          try {
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) |
+              Should -BeExactly $stagingBeforeZip[$name].Hash
+          }
+          finally { $stream.Dispose() }
+        }
+        if ($unixModes) {
+          (($archive.GetEntry('host.json').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be $ReadableMode
+          (($archive.GetEntry('profile.ps1').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be $ExecutableMode
+          (($archive.GetEntry('private-empty/').ExternalAttributes -shr 16) -band 0x1ff) | Should -Be 0x1ed
+        }
+      }
+      finally { $archive.Dispose() }
+      if ($unixModes) {
+        $stagingAfterZip['host.json'].Mode | Should -Be $stagingBeforeZip['host.json'].Mode
+        $stagingAfterZip['profile.ps1'].Mode | Should -Be $stagingBeforeZip['profile.ps1'].Mode
+        $stagingAfterZip['private-empty'] | Should -Be $stagingBeforeZip['private-empty']
+        [IO.File]::GetUnixFileMode($hostPath) | Should -Be $hostMode
+        [IO.File]::GetUnixFileMode($profilePath) | Should -Be $profileMode
+      }
+    }
+    finally {
+      if ($unixModes) {
+        [IO.File]::SetUnixFileMode($hostPath, $originalHostMode)
+        [IO.File]::SetUnixFileMode($profilePath, $originalProfileMode)
+      }
+      Remove-Item -LiteralPath $empty
+    }
+  }
+
   It 'preserves the exact submitted ZIP and does not resubmit after <case>' -ForEach @(
     @{case='an active server timeout'; message='ERROR: Timeout reached by the command, however, the deployment operation is still on-going.'},
     @{case='an unspecified CLI failure'; message='ERROR: Unable to retrieve deployment status.'}
@@ -181,7 +303,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $LASTEXITCODE | Should -Be 1
     ($output -join "`n") | Should -Match 'did not confirm completion'
     @(Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')).Count | Should -Be 1
-    $preserved = @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip')
+    $preserved = @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip')
     $preserved.Count | Should -Be 1
     (Get-FileHash $preserved[0].FullName -Algorithm SHA256).Hash |
       Should -BeExactly (Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submitted.sha256'))
@@ -201,7 +323,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     try { $null = & pwsh -NoProfile -File $dispatchHarnessPath 2>&1 } finally { $env:PATH = $oldPath }
     $LASTEXITCODE | Should -Be 0
     @(Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')).Count | Should -Be 1
-    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 0
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 0
   }
   It 'drains large subprocess output and preserves literal deployment arguments' {
     $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -216,7 +338,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $LASTEXITCODE | Should -Be 0
     (Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'arguments.json') -Raw | ConvertFrom-Json) | Should -Contain "rg'quoted"
     $output.Count | Should -BeGreaterThan 1000
-    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 0
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 0
   }
   It 'kills a hanging subprocess tree at the local deadline and preserves the package' {
     $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -234,7 +356,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $elapsed.Elapsed.TotalSeconds | Should -BeLessThan 30
     ($output -join "`n") | Should -Match 'local deadline'
     @(Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')).Count | Should -Be 1
-    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 1
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 1
     $processIds = @(
       [int](Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'stub.pid'))
       [int](Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'child.pid'))
@@ -264,6 +386,6 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $LASTEXITCODE | Should -Be 1
     ($output -join "`n") | Should -Match 'unsupported shell-expansion'
     (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submissions.txt')) | Should -BeFalse
-    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Filter '*.zip').Count | Should -Be 1
+    @(Get-ChildItem -LiteralPath $env:RUNNER_TEST_TEMP_ROOT -Recurse -File -Filter '*.zip').Count | Should -Be 1
   }
 }

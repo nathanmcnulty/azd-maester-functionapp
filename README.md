@@ -153,12 +153,14 @@ The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked
 - All plans bundle exact modules from `runtime-packages.lock.json`; `scripts/Deploy-FunctionCode.ps1` verifies package SHA-256 before zip deployment. Managed dependencies are disabled. Update the lock only after reviewing and testing the exact new packages.
 - The Azure Functions extension bundle is constrained to the available 4.32.0 release; the Functions host obtains this platform bundle from Microsoft's CDN.
 - Runner script: `src/MaesterTimerTrigger/Invoke-MaesterRun.ps1`
+- Custom tests are off by default. See [Custom test packages](docs/custom-test-packages.md) for offline package approval, build and validation.
 - On-demand validation invokes `src/MaesterValidationTrigger` with a new request ID and waits for its private `validation/<request ID>.json` completion receipt. A timeout, failed invocation, or missing receipt fails validation; a scheduled run or a fresh `latest.html` cannot satisfy it.
+- [Approved drift validation](docs/approved-drift-validation.md) uses an independently approved offline ZIP and a dedicated validation request.
 - Outputs:
   - `archive/maester-report-<timestamp>.html.gz`
   - `latest/latest.html`
 - In WebApp mode, latest report is published to Web App `index.html`
-- Entra auth via app registration is configured automatically. Existing Microsoft Graph consent and app-role assignments are reused; if they are not already present, the first run may require a **Global Administrator or Privileged Role Administrator**.
+- The Function uses its system-assigned managed identity for Microsoft Graph. [Review the operation-specific Graph application roles](docs/function-graph-permissions.md) with an authorized tenant administrator before deploying the worker.
 - Signed-in deployment user is granted `Storage Blob Data Reader` on the solution storage account
 - Blob soft delete is enabled for 1 day, with blob versioning disabled
 - Archive uploads are gzip compressed and written directly to Cool tier

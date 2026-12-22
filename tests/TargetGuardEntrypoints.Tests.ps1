@@ -5,25 +5,47 @@ BeforeAll {
   $scripts = Join-Path $fixture 'scripts'
   $bin = Join-Path $fixture 'bin'
   $null = New-Item -ItemType Directory -Path $scripts, $bin, (Join-Path $fixture 'src/MaesterTimerTrigger')
-  foreach ($name in @('Deploy-FunctionCode.ps1', 'New-FunctionPackage.ps1', 'Setup-PostDeploy.ps1', 'Run-AzdPreUp.ps1', 'Assert-FunctionViewerSelection.ps1', 'Invoke-FunctionValidation.ps1', 'Resolve-DeploymentTargets.ps1', 'FunctionValidation.Core.psm1')) {
+  foreach ($name in @('Deploy-FunctionCode.ps1', 'New-FunctionPackage.ps1', 'New-MaesterFunctionPackage.ps1', 'Write-FunctionPackageZip.ps1', 'Set-FunctionFlexArchivePermissions.ps1', 'Setup-PostDeploy.ps1', 'Run-AzdPreUp.ps1', 'Assert-FunctionViewerSelection.ps1', 'Invoke-FunctionValidation.ps1', 'Resolve-DeploymentTargets.ps1', 'FunctionValidation.Core.psm1')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/$name") -Destination $scripts
   }
   Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/vendor') -Destination $scripts -Recurse
-  # Setup invokes this separate grant script and ZIP script. Capture the real
-  # caller splat at that boundary; direct ZIP tests use the unchanged ZIP script.
   $setupFixture = Join-Path $TestDrive 'setup-guard-fixture'
   Copy-Item -LiteralPath $fixture -Destination $setupFixture -Recurse
   @'
-param($TenantId, $PrincipalObjectId, $PermissionProfile, $IncludeMailSend)
+param($TenantId, $PrincipalObjectId, $AppRoleValues)
+if ($env:TARGET_GUARD_SCENARIO -notin 'fresh-consent','digest-consent','failed-grant-readback','wrong-client-readback','wrong-resource-readback','alternate-only-readback') { throw 'Unexpected Graph grant' }
+if (@($AppRoleValues).Count -ne 1 -or $AppRoleValues[0] -cne 'Policy.Read.All') { throw 'Unexpected role vector' }
 Write-TargetGuardEvent 'graph-permissions' $PSBoundParameters
+$global:GraphGrantApplied = $env:TARGET_GUARD_SCENARIO -ne 'failed-grant-readback'
 '@ | Set-Content (Join-Path $setupFixture 'scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1')
   @'
-param($SubscriptionId, $TenantId, $ResourceGroupName, $FunctionAppName, $Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
+param($TenantId, $PrincipalId, $FunctionAppResourceId, [switch]$IncludeMailSend)
+$granted = $global:GraphGrantApplied -or $env:TARGET_GUARD_SCENARIO -notin @(
+  'missing-graph-role','fresh-consent','digest-consent','wrong-consent-digest','failed-grant-readback','wrong-client-readback','wrong-resource-readback','alternate-only-readback'
+)
+$role = [pscustomobject]@{ ApplicationRole='Policy.Read.All'; AppRoleId='99999999-9999-4999-8999-999999999999'; Granted=$granted }
+[pscustomobject]@{
+  TenantId=$TenantId; PrincipalId=$PrincipalId; FunctionAppResourceId=$FunctionAppResourceId
+  ClientId=if ($global:GraphGrantApplied -and $env:TARGET_GUARD_SCENARIO -eq 'wrong-client-readback') {
+    '11111111-1111-4111-8111-111111111111'
+  } else { '88888888-8888-4888-8888-888888888888' }
+  MicrosoftGraphResourcePrincipalId=if ($global:GraphGrantApplied -and $env:TARGET_GUARD_SCENARIO -eq 'wrong-resource-readback') {
+    '00000000-0000-4000-8000-000000000001'
+  } else { '00000000-0000-4000-8000-000000000002' }
+  AssignedGraphAppRoleIds=@(if ($granted -and $env:TARGET_GUARD_SCENARIO -ne 'alternate-only-readback') { $role.AppRoleId })
+  ApprovalSha256='a'*64
+  ReviewedOperations=@($role)
+  RequestedRoles=@(if (-not $granted) { $role })
+}
+'@ | Set-Content (Join-Path $setupFixture 'scripts/Get-FunctionGraphPermissionReview.ps1')
+  @'
+param($SubscriptionId, $TenantId, $ResourceGroupName, $FunctionAppName, $ExpectedPrincipalId, $Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
 Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
 '@ | Set-Content (Join-Path $setupFixture 'scripts/Deploy-FunctionCode.ps1')
   '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $fixture 'src/host.json')
   '@{}' | Set-Content (Join-Path $fixture 'src/requirements.psd1')
   '# Offline packaging fixture' | Set-Content (Join-Path $fixture 'src/profile.ps1')
+  Copy-Item -LiteralPath (Join-Path $repoRoot 'src/Maester.AssessmentHealth.psm1') -Destination (Join-Path $fixture 'src')
   foreach ($trigger in 'MaesterTimerTrigger', 'MaesterValidationTrigger') {
     $triggerDir = Join-Path (Join-Path $fixture 'src') $trigger
     New-Item -ItemType Directory -Path $triggerDir -Force | Out-Null
@@ -31,6 +53,9 @@ Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
     '# Offline packaging fixture' | Set-Content (Join-Path $triggerDir 'run.ps1')
   }
   '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Invoke-MaesterRun.ps1')
+  '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Repair-Maester22MdiDiscovery.ps1')
+  '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
+  '# Offline packaging fixture' | Set-Content (Join-Path (Join-Path $fixture 'src') 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1')
   @'
 param($LockPath, $DestinationRoot, $PackageNames)
 Write-TargetGuardEvent 'package' $PackageNames
@@ -39,10 +64,46 @@ Set-Content (Join-Path $env:TARGET_GUARD_WORK_ROOT 'packaged') 'yes'
   $azStub = Join-Path $bin 'az-stub.ps1'
   @'
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
-# This is the only executable az available to the bounded deployment child.
-@{ kind = 'deployment'; data = $Arguments } | ConvertTo-Json -Compress |
-  Add-Content -LiteralPath (Join-Path $env:TARGET_GUARD_WORK_ROOT 'events.jsonl')
-if (($Arguments[0..3] -join ' ') -ne 'functionapp deployment source config-zip') { exit 91 }
+$work = $env:TARGET_GUARD_WORK_ROOT
+function Write-StubEvent($Kind) {
+  @{ kind = $Kind; data = $Arguments } | ConvertTo-Json -Compress |
+    Add-Content -LiteralPath (Join-Path $work 'events.jsonl')
+}
+$command = $Arguments[0..([Math]::Min(3, $Arguments.Length - 1))] -join ' '
+$bindingPath = Join-Path $work 'binding.txt'
+if ($command.StartsWith('functionapp show ')) {
+  Write-StubEvent 'worker-site'
+  $tenant = '22222222-2222-4222-8222-222222222222'
+  if ($env:TARGET_GUARD_FIXTURE_CASE -eq 'wrong-worker-tenant') { $tenant = [guid]::NewGuid().ToString('D') }
+  @{
+    id = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-test/providers/Microsoft.Web/sites/func-test'
+    kind = 'functionapp,linux'
+    identity = @{ type = 'SystemAssigned, UserAssigned'; tenantId = $tenant; principalId = '33333333-3333-4333-8333-333333333333' }
+  } | ConvertTo-Json -Compress
+  exit 0
+}
+if ($command -eq 'functionapp config appsettings list') {
+  Write-StubEvent 'worker-binding-read'
+  if ($env:TARGET_GUARD_FIXTURE_CASE -in 'already-staged-worker', 'changed-staged-worker') {
+    $binding = 'func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333'
+    if ($env:TARGET_GUARD_FIXTURE_CASE -eq 'changed-staged-worker' -and (Test-Path $bindingPath)) { $binding += '-changed' }
+    $binding | Set-Content $bindingPath
+    ConvertTo-Json -InputObject @($binding) -Compress
+  } elseif ($env:TARGET_GUARD_FIXTURE_CASE -ne 'unconfirmed-worker-binding' -and (Test-Path $bindingPath)) {
+    ConvertTo-Json -InputObject @((Get-Content $bindingPath -Raw).Trim()) -Compress
+  } else { '[]' }
+  exit 0
+}
+if ($command -eq 'functionapp config appsettings set') {
+  Write-StubEvent 'worker-binding-stage'
+  $setting = $Arguments[[Array]::IndexOf($Arguments, '--settings') + 1]
+  if ($setting -cne 'MAESTER_WORKER_IDENTITY=func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333' -or
+      $Arguments[[Array]::IndexOf($Arguments, '--output') + 1] -cne 'none') { exit 92 }
+  $setting.Substring('MAESTER_WORKER_IDENTITY='.Length) | Set-Content $bindingPath
+  exit 0
+}
+Write-StubEvent 'deployment'
+if ($command -ne 'functionapp deployment source config-zip') { exit 91 }
 [Console]::WriteLine('Offline deployment stub completed.')
 exit 0
 '@ | Set-Content $azStub
@@ -63,20 +124,22 @@ exit 0
     $null = New-Item -ItemType Directory -Path $work
     $selectedFixture = if ($EntryPoint -eq 'Setup') { $setupFixture } else { $fixture }
     $oldPath = $env:PATH
+    $oldFixtureCase = $env:TARGET_GUARD_FIXTURE_CASE
     try {
+      $env:TARGET_GUARD_FIXTURE_CASE = $Scenario
       $env:PATH = "$bin$([IO.Path]::PathSeparator)$oldPath"
       $output = & (Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })) -NoLogo -NoProfile -NonInteractive -File $harnessPath `
         -FixtureRoot $selectedFixture -WorkRoot $work -EntryPoint $EntryPoint -Scenario $Scenario 2>&1
       $code = $LASTEXITCODE
     }
-    finally { $env:PATH = $oldPath }
+    finally { $env:PATH = $oldPath; $env:TARGET_GUARD_FIXTURE_CASE = $oldFixtureCase }
     $eventsPath = Join-Path $work 'events.jsonl'
     $events = if (Test-Path $eventsPath) { @(Get-Content $eventsPath | ConvertFrom-Json) } else { @() }
     [pscustomobject]@{ ExitCode = $code; Output = $output -join "`n"; Events = @($events); WorkRoot = $work }
   }
   function Assert-NoCloudMutation {
     param($Result)
-    @($Result.Events | Where-Object kind -in @('deployment', 'setup-deploy', 'group-create', 'exchange-app-role', 'exchange-service-principal', 'exchange-rbac', 'graph-permissions', 'environment-write')).Count | Should -Be 0
+    @($Result.Events | Where-Object kind -in @('deployment', 'worker-binding-stage', 'setup-deploy', 'group-create', 'exchange-app-role', 'exchange-service-principal', 'exchange-rbac', 'graph-permissions', 'environment-write')).Count | Should -Be 0
     @($Result.Events | Where-Object kind -in @('module-download', 'download-or-http-write', 'unexpected-az')).Count | Should -Be 0
   }
 }
@@ -103,9 +166,36 @@ Describe 'Actual direct ZIP entrypoint target guards' {
   ) {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario $Scenario
     $result.ExitCode | Should -Be 0 -Because $result.Output
-    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,deployment'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-site,worker-binding-read,deployment'
     $deployment = @($result.Events | Where-Object kind -eq 'deployment')[0].data
     $deployment[[Array]::IndexOf($deployment, '--subscription') + 1] | Should -Be '11111111-1111-4111-8111-111111111111'
+  }
+  It 'rejects <Scenario> before staging or sending a ZIP' -ForEach @(
+    @{ Scenario = 'wrong-worker-tenant' }, @{ Scenario = 'replaced-worker' }
+  ) {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario $Scenario
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'system-assigned identity does not match'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site'
+    Assert-NoCloudMutation $result
+  }
+  It 'refuses ZIP deployment when the setting write does not read back' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'unconfirmed-worker-binding'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'identity binding was not confirmed'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-site,worker-binding-read'
+  }
+  It 'does not update an already matching worker binding' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'already-staged-worker'
+    $result.ExitCode | Should -Be 0 -Because $result.Output
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-site,worker-binding-read,deployment'
+  }
+  It 'does not send a ZIP after a previously matching setting changes' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'changed-staged-worker'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'identity binding was not confirmed'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-site,worker-binding-read'
+    Assert-NoCloudMutation $result
   }
   It 'rechecks current state after packaging and stops before config-zip when the target becomes Disabled' {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'change-during-packaging'
@@ -130,6 +220,7 @@ Describe 'Actual optional Exchange setup caller' {
     $connect[0].data.AccessToken | Should -Be 'offline-exchange-token'
     $connect[0].data.Organization | Should -Be 'guard-test.onmicrosoft.com'
     $deploy = @($result.Events | Where-Object kind -eq 'setup-deploy')
+    $deploy[0].data.ExpectedPrincipalId | Should -Be '44444444-4444-4444-8444-444444444444'
     $deploy.Count | Should -Be 1
     $deploy[0].data.TenantId | Should -Be '22222222-2222-4222-8222-222222222222'
     $deploy[0].data.SubscriptionId | Should -Be '11111111-1111-4111-8111-111111111111'
@@ -139,6 +230,50 @@ Describe 'Actual optional Exchange setup caller' {
       [Array]::IndexOf($result.Events.kind, 'exchange-connect') | Should -BeLessThan ([Array]::IndexOf($result.Events.kind, $kind))
     }
   }
+  It 'returns a read-only review before optional setup and deployment' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'review-only'
+    $result.ExitCode | Should -Be 0 -Because $result.Output
+    $result.Output | Should -Match 'ReviewedOperations'
+    Assert-NoCloudMutation $result
+  }
+
+  It 'stops missing Graph assignments before environment or provider writes' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'missing-graph-role'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'Policy.Read.All'
+    $result.Output | Should -Match 'it remains paused'
+    Assert-NoCloudMutation $result
+  }
+
+  It 'grants only the reviewed missing role and resumes for <Scenario>' -ForEach @(
+    @{ Scenario='fresh-consent' }, @{ Scenario='digest-consent' }
+  ) {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario $Scenario
+    $result.ExitCode | Should -Be 0 -Because $result.Output
+    @($result.Events | Where-Object kind -eq 'graph-permissions').Count | Should -Be 1
+    @($result.Events | Where-Object kind -eq 'setup-deploy').Count | Should -Be 1
+  }
+
+  It 'leaves provider state untouched when the review digest is wrong' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario 'wrong-consent-digest'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'approval digest does not match'
+    Assert-NoCloudMutation $result
+  }
+
+  It 'stops before deployment on <Scenario>' -ForEach @(
+    @{ Scenario='failed-grant-readback'; Message='assignments could not be verified' }
+    @{ Scenario='alternate-only-readback'; Message='assignments could not be verified' }
+    @{ Scenario='wrong-client-readback'; Message='identity changed during consent' }
+    @{ Scenario='wrong-resource-readback'; Message='identity changed during consent' }
+  ) {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Setup -Scenario $Scenario
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match $Message
+    @($result.Events | Where-Object kind -eq 'graph-permissions').Count | Should -Be 1
+    @($result.Events | Where-Object kind -eq 'setup-deploy').Count | Should -Be 0
+  }
+
   It 'stops failed <Scenario> target validation before any role or deployment change' -ForEach @(
     @{ Scenario = 'wrong-tenant' }, @{ Scenario = 'wrong-subscription' }, @{ Scenario = 'stale-enabled' },
     @{ Scenario = 'missing-state' }, @{ Scenario = 'query-failure' }, @{ Scenario = 'missing-tenant' }

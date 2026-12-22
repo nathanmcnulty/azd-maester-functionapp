@@ -54,6 +54,23 @@ jobs:
               $result.InconclusiveCount -gt 0 -or $result.NotRunCount -gt 0) {
             throw 'Function App validation requires passing tests and no failed, inconclusive, or unexecuted tests.'
           }
+      - name: Verify locked Function assessment compatibility
+        run: |
+          $packageDirectory = [IO.Directory]::CreateTempSubdirectory('function-locked-modules-').FullName
+          try {
+            $core = 'Az.Accounts', 'Microsoft.Graph.Authentication', 'Maester', 'Pester', 'DnsClient-PS'
+            $lock = Get-Content -LiteralPath ./runtime-packages.lock.json -Raw | ConvertFrom-Json
+            foreach ($package in $lock.packages | Where-Object name -CIn $core) {
+              if ($package.version -cnotmatch '^\d+(\.\d+){1,3}$') { throw 'Invalid locked module version.' }
+              $name = $package.name
+              $version = $package.version
+              $destination = Join-Path $packageDirectory "$name.$version.nupkg"
+              Invoke-WebRequest -Uri "https://www.powershellgallery.com/api/v2/package/$name/$version" -OutFile $destination
+            }
+            # The harness verifies archive hashes before loading the locked modules and uses synthetic transport.
+            ./tests/Invoke-FunctionCustomPackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
+          }
+          finally { Remove-Item -LiteralPath $packageDirectory -Recurse -Force }
       - name: Parse PowerShell
         run: |
           $errors = @()

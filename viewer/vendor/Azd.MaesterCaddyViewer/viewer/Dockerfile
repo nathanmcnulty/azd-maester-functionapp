@@ -36,9 +36,13 @@ RUN set -eu; \
         template_sha=274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f ;; \
       *) echo 'Unsupported Maester viewer template version.' >&2; exit 1 ;; \
     esac; \
-    test "${MAESTER_SHA256-"${package_sha}"}" = "${package_sha}" \
-    && test "${MAESTER_TEMPLATE_SHA256-"${template_sha}"}" = "${template_sha}" \
-    && mkdir -p /out/powershell /out/caddy \
+    if [ "${MAESTER_SHA256-"${package_sha}"}" != "${package_sha}" ]; then \
+      echo 'Maester package hash does not match the selected version.' >&2; exit 1; \
+    fi; \
+    if [ "${MAESTER_TEMPLATE_SHA256-"${template_sha}"}" != "${template_sha}" ]; then \
+      echo 'Maester template hash does not match the selected version.' >&2; exit 1; \
+    fi; \
+    mkdir -p /out/powershell /out/caddy \
     && curl --fail --location --output /tmp/powershell.tar.gz "https://github.com/PowerShell/PowerShell/releases/download/v${POWERSHELL_VERSION}/powershell-${POWERSHELL_VERSION}-linux-x64.tar.gz" \
     && echo "${POWERSHELL_SHA256}  /tmp/powershell.tar.gz" | sha256sum --check \
     && tar -xzf /tmp/powershell.tar.gz -C /out/powershell \

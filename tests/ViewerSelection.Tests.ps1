@@ -26,3 +26,34 @@ Describe 'Opt-in Function report destinations' {
     { & $selector -AzdValues @{ INCLUDE_CONTAINER_WEB_APP = 'yes' } } | Should -Throw '*Invalid boolean*'
   }
 }
+
+Describe 'Caddy source guards' {
+  It 'keeps the trusted SWA publisher separate from provisioning' {
+    { & $selector -RejectStaticWebApp -AzdValues @{ INCLUDE_STATIC_WEB_APP = 'true' } } |
+      Should -Throw '*separate trusted publisher*'
+  }
+
+  It 'rejects <shape> as a persisted Caddy selection' -ForEach @(
+    @{ shape = 'a singleton array'; Value = @('true') }
+    @{ shape = 'an empty array'; Value = @() }
+    @{ shape = 'a boolean'; Value = $true }
+  ) {
+    { & $selector -AzdValues @{ INCLUDE_CONTAINER_WEB_APP = $Value } } |
+      Should -Throw '*Invalid boolean*'
+  }
+
+  It 'rejects an unrelated worker tenant before loading the publisher modules' {
+    $publisher = Join-Path $PSScriptRoot '../src/MaesterViewer/Publish-FunctionCaddyProjection.ps1'
+    $arguments = @{
+      ReportPath = 'unread.html'
+      TemplatePath = 'unread-template.html'
+      ProjectionAccount = 'projectionfixture'
+      TenantId = '11111111-1111-4111-8111-111111111111'
+      EnvironmentName = 'fixture'
+      AzProfile = @{ Context = @{ Account = @{ Type = 'ManagedService' }; Tenant = @{ Id = '22222222-2222-4222-8222-222222222222' } } }
+      RunId = [guid]::NewGuid()
+      RunStartedAtUtc = [datetimeoffset]::UtcNow
+    }
+    { & $publisher @arguments } | Should -Throw '*did not match the running Function identity*'
+  }
+}

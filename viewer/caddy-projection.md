@@ -1,6 +1,6 @@
 # Caddy Function report projection
 
-The component lock pins [Reference pilot 0.2.1](https://github.com/nathanmcnulty/azd-reference/commit/53057073ea25f8a0fa736eb49e03d764e8cc518a) at `53057073ea25f8a0fa736eb49e03d764e8cc518a`. The Function runtime lock selects Maester 2.2.0. The preparer uses the report template from the exact local archive in that lock and qualifies the converted bytes with the vendored content policy.
+The component lock pins [Reference pilot 0.2.2](https://github.com/nathanmcnulty/azd-reference/commit/8d6fb9dc08b19f4184eea77cf4b53cc840d83328) at `8d6fb9dc08b19f4184eea77cf4b53cc840d83328`. The Function runtime lock selects Maester 2.2.0. The preparer uses the report template from the exact local archive in that lock and qualifies the converted bytes with the vendored content policy.
 
 ```powershell
 ./scripts/New-CaddyReportProjection.ps1 -ReportPath report.html -ReportSha256 REPORT_SHA256 `
@@ -11,17 +11,22 @@ Run in a private working directory with a reviewed report digest. The command cr
 
 ## Opt in to scheduled projection publication
 
-Set `INCLUDE_CONTAINER_WEB_APP=true` in the selected azd environment while
-leaving `INCLUDE_WEB_APP` and `INCLUDE_STATIC_WEB_APP` disabled. The two
-provisioning hooks reject conflicting choices. The template provisions a private,
-key-disabled projection account and grants the Function identity contributor
-access only to its `viewer-projection` container. The scheduled timer qualifies
-report bytes against the locked 2.2.0 template and publishes through the canonical
-conditional pointer protocol. Validation invocations skip this route.
+The source supports `INCLUDE_CONTAINER_WEB_APP=true` with
+`INCLUDE_WEB_APP` and `INCLUDE_STATIC_WEB_APP` disabled. Keep the
+opt-in off pending the approved signed image pair and an authorized
+deployment. The provisioning hooks reject conflicts and preserve the separate
+trusted SWA publisher.
 
-The opt-in provisions the writer and destination. Reader application deployment
-still requires the approved immutable image pair, viewer identity and staged
-ingress and audience tests.
+On an explicitly enabled deployment, the Function identity receives
+contributor access scoped to the dedicated, key-disabled
+`viewer-projection` container. A normal scheduled invocation checks
+the target against its verified worker tenant and environment, qualifies
+the report against the locked 2.2.0 template, and uses the canonical conditional
+pointer protocol with the verified Azure profile. On-demand validation and
+approved custom and drift packages skip this publication route.
+
+The viewer still requires its own read-only identity, immutable image pair,
+approved audience and ingress, and native rollback and cleanup evidence.
 
 The worker build check reads the producer package lock. It keeps the Dockerfile's
 2.2.0 default for this Function App and sets `MAESTER_VERSION=2.3.0` only when the

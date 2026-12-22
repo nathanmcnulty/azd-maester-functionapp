@@ -307,6 +307,14 @@ var functionAppBaseAppSettings = union(functionAppFlexOnlySettings, [
     value: storageAccount.name
   }
   {
+    name: 'AzureWebJobs.MaesterTimerTrigger.Disabled'
+    value: 'true'
+  }
+  {
+    name: 'MAESTER_ENVIRONMENT_NAME'
+    value: environmentName
+  }
+  {
     name: 'CADDY_PROJECTION_ACCOUNT'
     value: validViewerSelection ? (includeContainerWebApp ? projectionStorageName : '') : fail('Select at most one report viewer.')
   }

@@ -1,5 +1,7 @@
 #Requires -Version 7.6
 BeforeAll {
+    $script:assessmentHealthModule = Join-Path $PSScriptRoot '../src/Maester.AssessmentHealth.psm1'
+    Import-Module $script:assessmentHealthModule
     $script:runner = Get-Content (Join-Path $PSScriptRoot '../src/MaesterTimerTrigger/Invoke-MaesterRun.ps1') -Raw
     $start = $script:runner.IndexOf('Write-Step "Running Invoke-Maester')
     $end = $script:runner.IndexOf("Write-Step 'Invoke-Maester execution completed'", $start)
@@ -34,56 +36,87 @@ Describe 'Default-disabled drift isolation' {
         $script:observedDriftRoot | Should -BeNullOrEmpty
         [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') | Should -BeNullOrEmpty
     }
-    It 'serializes process drift isolation across concurrent assessments' {
+    It 'holds process context through SDK sign-in, assessment, and mail across two runspaces' {
+        $lockStart = $script:runner.IndexOf('$assessmentLock = [string]::Intern(''azd-maester-functionapp.worker-assessment'')')
+        $enter = '[Threading.Monitor]::Enter($assessmentLock)'
+        $lockEnd = $script:runner.IndexOf($enter, $lockStart)
+        $exit = '[Threading.Monitor]::Exit($assessmentLock)'
+        $connect = 'Connect-MgGraph -Identity -Environment Global -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null'
+        $send = '$null = Send-MtMail -MaesterResults $maesterResult -Recipient $MailRecipient -UserId $MailRecipient -ErrorAction Stop'
+        if ($script:runner.IndexOf($connect, $lockEnd) -lt 0 -or $script:runner.IndexOf($send, $lockEnd) -lt 0 -or
+            $script:runner.IndexOf($exit, $script:runner.IndexOf($send, $lockEnd)) -lt 0) {
+            throw 'Production SDK, mail, or monitor boundary was not found.'
+        }
+        $block = @(
+            $script:runner.Substring($lockStart, $lockEnd + $enter.Length - $lockStart)
+            'try {'
+            $connect
+            $script:invokeBlock.ToString()
+            $send
+            '} finally {'
+            $exit
+            '}'
+        ) -join "`n"
         $harness = {
-            param($Ready, $Entered, $Release, $Block)
+            param($Ready, $Connected, $AtMail, $Release, $Block, $AssessmentHealthModule)
             $ErrorActionPreference = 'Stop'
+            Import-Module $AssessmentHealthModule
             $maesterInvokeParameters = @{}
             $testsPath = 'fixture-tests'
             function Write-Step { param([string]$Message) }
+            function Connect-MgGraph { $Connected.Set() }
             function Invoke-Maester {
-                $Entered.Set()
+                if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')) {
+                    throw 'The assessment inherited a drift root.'
+                }
+            }
+            function Send-MtMail {
+                $AtMail.Set()
                 if (-not $Release.Wait(10000)) { throw 'Timed out awaiting fixture release.' }
-                [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
             }
             $Ready.Set()
             & ([scriptblock]::Create($Block))
         }.ToString()
 
         $firstReady = [Threading.ManualResetEventSlim]::new()
-        $firstEntered = [Threading.ManualResetEventSlim]::new()
+        $firstConnected = [Threading.ManualResetEventSlim]::new()
+        $firstAtMail = [Threading.ManualResetEventSlim]::new()
         $firstRelease = [Threading.ManualResetEventSlim]::new()
         $secondReady = [Threading.ManualResetEventSlim]::new()
-        $secondEntered = [Threading.ManualResetEventSlim]::new()
+        $secondConnected = [Threading.ManualResetEventSlim]::new()
+        $secondAtMail = [Threading.ManualResetEventSlim]::new()
         $secondRelease = [Threading.ManualResetEventSlim]::new($true)
         $first = [powershell]::Create()
         $second = [powershell]::Create()
         try {
             [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'inherited-root', 'Process')
-            $null = $first.AddScript($harness).AddArgument($firstReady).AddArgument($firstEntered).
-                AddArgument($firstRelease).AddArgument($script:invokeBlock.ToString())
+            $null = $first.AddScript($harness).AddArgument($firstReady).AddArgument($firstConnected).
+                AddArgument($firstAtMail).AddArgument($firstRelease).AddArgument($block).AddArgument($script:assessmentHealthModule)
             $firstCall = $first.BeginInvoke()
-            $firstEntered.Wait(5000) | Should -BeTrue
+            $firstAtMail.Wait(5000) | Should -BeTrue
+            $firstConnected.IsSet | Should -BeTrue
 
-            $null = $second.AddScript($harness).AddArgument($secondReady).AddArgument($secondEntered).
-                AddArgument($secondRelease).AddArgument($script:invokeBlock.ToString())
+            $null = $second.AddScript($harness).AddArgument($secondReady).AddArgument($secondConnected).
+                AddArgument($secondAtMail).AddArgument($secondRelease).AddArgument($block).AddArgument($script:assessmentHealthModule)
             $secondCall = $second.BeginInvoke()
             $secondReady.Wait(5000) | Should -BeTrue
-            $enteredDuringFirst = $secondEntered.Wait(500)
+            $secondConnected.Wait(500) | Should -BeFalse
+            $secondAtMail.IsSet | Should -BeFalse
 
             $firstRelease.Set()
             $firstCall.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
             $secondCall.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
             $first.EndInvoke($firstCall) | Should -BeNullOrEmpty
             $second.EndInvoke($secondCall) | Should -BeNullOrEmpty
-            $enteredDuringFirst | Should -BeFalse
+            $secondConnected.IsSet | Should -BeTrue
+            $secondAtMail.IsSet | Should -BeTrue
             [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') | Should -BeExactly 'inherited-root'
         }
         finally {
             $firstRelease.Set()
             $first.Dispose()
             $second.Dispose()
-            foreach ($signal in $firstReady, $firstEntered, $firstRelease, $secondReady, $secondEntered, $secondRelease) {
+            foreach ($signal in $firstReady, $firstConnected, $firstAtMail, $firstRelease, $secondReady, $secondConnected, $secondAtMail, $secondRelease) {
                 $signal.Dispose()
             }
         }
@@ -109,6 +142,7 @@ Describe 'Drift' { It 'must not run' { $false | Should -BeTrue } }
 param([string]$TestsPath)
 $ErrorActionPreference = 'Stop'
 Import-Module Pester -RequiredVersion 6.2.0 -Force
+$junitPath = Join-Path $TestsPath 'pester-junit.xml'
 '@ + "`n" + $configuration + @'
 
 $pesterConfig.Run.Path = $TestsPath

@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/nathanmcnulty/azd-reference",
+  "revision": "d64d4d66143e1b71866fd312bdd916f6786e4958",
+  "files": {
+    "api/GetRoles/function.json": "f50911220e3eff1310942c578a63d828fea452942ce4798d01e86c0b8612dcfd",
+    "api/GetRoles/index.cjs": "22b96cacbfe75a11836c943d8a8400408b94d26f54662a34fca3e214b5458b1f",
+    "api/host.json": "0d7723a615e4a35ef35e6005d0b183d8a0956097b9a5caf6546109802cdea84f",
+    "api/package.json": "e8f1121b01fe24c5d26a2c845a12418dfd2de8bc1e7250e03e88bd3497b9995a",
+    "api/roles.cjs": "5a1a91be854232e1f6a54455111408bd77df18376a3fa5c90bf3a4899e5294e6",
+    "prepare.cjs": "e1df3b26b74a9ee04d79965c401b4746b364ae1097846997e366d6cf8fa362af"
+  }
+}

@@ -51,9 +51,9 @@
     },
     {
       "id": "maester-caddy-viewer",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "53057073ea25f8a0fa736eb49e03d764e8cc518a",
+      "sourceRevision": "8d6fb9dc08b19f4184eea77cf4b53cc840d83328",
       "files": [
         {
           "source": "components/viewer/maester-caddy-viewer/prototype-sources.json",
@@ -63,7 +63,7 @@
         {
           "source": "components/viewer/maester-caddy-viewer/content-policy-sources.json",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/content-policy-sources.json",
-          "sha256": "f4ffe61e6b41ca93dd595b76e23de33e3988c2539deb84f6abb99abd8d83270a"
+          "sha256": "ff654e9e48125c90a5b6874f14ddb93152f05f7a4de53de3eead272a02e2af67"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/infra/modules/maester-viewer-auth.bicep",
@@ -108,7 +108,7 @@
         {
           "source": "components/viewer/maester-caddy-viewer/viewer/Dockerfile",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/Dockerfile",
-          "sha256": "e82cbc3fba3b0bf261d9cc0fc747280a51f3612a0109d5f5de3cee80e3f53fbe"
+          "sha256": "3f6fd228eb5fce9eb6758204597520a4d421053dbe5b50ab71fdb817b836d1a2"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/viewer/debian-inrelease.sha256",

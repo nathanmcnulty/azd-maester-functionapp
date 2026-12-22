@@ -32,8 +32,11 @@ try {
     }
 
     $scenarios = if ($candidate) {
+      'CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit', 'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure'
+      'CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml', 'CandidateEngineNotRun'
       'Finding', 'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
       'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
+      'CandidateMatchingInvalidSkip', 'CandidateJsonAuthorizationLabelledFailed', 'CandidateUnknownResult',
       'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'
       foreach ($source in 'Json', 'Typed') {
         foreach ($mutation in 'ArrayRoot', 'ScalarRoot', 'NullRoot', 'ArraySelection', 'ScalarSelection',
@@ -50,7 +53,15 @@ try {
         }
       }
     }
-    else { 'Rollback' }
+    else {
+      'Rollback', 'LegacyEmittedError', 'LegacyAuthorization', 'LegacyStructuredError', 'LegacyIncomplete'
+      'LegacyIdentityMissingBinding', 'LegacyIdentityForeignArmPrincipal', 'LegacyIdentityForeignGraphClient', 'LegacyIdentityTenantOnly'
+      'LegacyIdentityForeignArmAudience', 'LegacyIdentityForeignSubscription', 'LegacyIdentityForeignGraphTenant', 'LegacyIdentityDelegatedGraph'
+      'LegacyRecommendationEmpty', 'LegacyRecommendationComplete', 'LegacyRecommendationFirstDenied',
+      'LegacyRecommendationLateDenied', 'LegacyRecommendationLicenseDenied', 'LegacyRecommendationMalformed',
+      'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage'
+      'LegacyMdiEmpty', 'LegacyMdiFinding', 'LegacyMdiLateDenied', 'LegacyMdiMalformed', 'LegacyMdiTransport', 'LegacyMdiDuplicateStatus', 'LegacyMdiFutureOnly'
+    }
     foreach ($scenario in $scenarios) {
       $workspace = Join-Path $work $scenario
       $null = New-Item -ItemType Directory -Path $workspace
