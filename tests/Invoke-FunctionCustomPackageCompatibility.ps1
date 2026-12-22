@@ -260,9 +260,9 @@ Describe 'Private block marker' {
     LifecycleFailure = $lifecycleFailure
     LifecycleDiagnostics = $lifecycleMessages
     LockedTestCompatibility = $lockedCompatibility
-    ReportIsolation = $reportIsolation[0..4]
-    ReplayControls = @($reportIsolation[3..7])
-    DiagnosticReceipt = $reportIsolation[8]
+    ReportIsolation = $expectedPublication
+    ReplayControls = @('CustomValidation', 'CustomTenantOnlyValidation', 'ArchiveFailure') + $expectedReplay
+    DiagnosticReceipt = $expectedDiagnostic[0]
     TransportAttempts = $global:FunctionCustomTransportAttempts
     CleanedPrivateStaging = $true
   } | ConvertTo-Json -Depth 7
