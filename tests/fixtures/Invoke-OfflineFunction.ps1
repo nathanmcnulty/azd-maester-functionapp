@@ -513,6 +513,22 @@ function Test-Fixture1002 {
             $json.FailedCount = 0
             $json.SkippedCount = 1
           }
+          'CandidateMatchingInvalidSkip' {
+            foreach ($evidence in $assessment, $json) {
+              ($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1001').Result = 'Skipped'
+              $evidence.FailedCount = 0
+              $evidence.SkippedCount = 1
+            }
+          }
+          'CandidateJsonAuthorizationLabelledFailed' {
+            $row = $json.Tests | Where-Object Id -CEQ 'FIXTURE.1001'
+            $row.ErrorRecord = @($row.ErrorRecord) + [pscustomobject]@{ FullyQualifiedErrorId = 'Authorization_RequestDenied' }
+          }
+          'CandidateUnknownResult' {
+            foreach ($evidence in $assessment, $json) {
+              ($evidence.Tests | Where-Object Id -CEQ 'FIXTURE.1001').Result = 'UnknownFutureValue'
+            }
+          }
           'MismatchedFormat' { ($json.Tests | Where-Object Id -CEQ 'FIXTURE.1002').Format = 'Pester' }
           'MismatchedId' { $json.Tests[0].Id = 'FIXTURE.9999' }
           'IdCase' { $json.Tests[0].Id = $json.Tests[0].Id.ToLowerInvariant() }
@@ -575,7 +591,10 @@ else {
     { $_ -in 'LegacyMdiLateDenied', 'LegacyMdiMalformed', 'LegacyMdiTransport', 'LegacyMdiDuplicateStatus' } { 'assessment.junitErrors' }
     { $_ -in 'LegacyRecommendationFirstDenied', 'LegacyRecommendationLateDenied', 'LegacyRecommendationMalformed',
         'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage' } { 'assessment.junitErrors' }
-    'CandidateAuthorizationLabelledFailed' { 'assessment.unclassifiedFailure' }
+    { $_ -in 'CandidateAuthorizationLabelledFailed', 'CandidateJsonAuthorizationLabelledFailed', 'CandidateMatchingInvalidSkip' } {
+      'assessment.unclassifiedFailure'
+    }
+    'CandidateUnknownResult' { 'Maester 3.0 pass-through returned an invalid, duplicate, or failed result row.' }
     'CandidateEmittedError' { 'Maester 3.0 returned unexpected output or a PowerShell error.' }
     'CandidateIncompleteJUnit' { 'assessment.pesterEngineCountMismatch' }
     'CandidateNativeDiagnostic' { 'assessment.invalidNativeDiagnostics' }
