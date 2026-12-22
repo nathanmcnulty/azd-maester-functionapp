@@ -68,6 +68,7 @@ jobs:
               Invoke-WebRequest -Uri "https://www.powershellgallery.com/api/v2/package/$name/$version" -OutFile $destination
             }
             # The harness verifies archive hashes before loading the locked modules and uses synthetic transport.
+            ./tests/Invoke-FunctionInspectablePackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
             ./tests/Invoke-FunctionCustomPackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
           }
           finally { Remove-Item -LiteralPath $packageDirectory -Recurse -Force }
