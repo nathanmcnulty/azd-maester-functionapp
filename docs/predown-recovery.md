@@ -22,14 +22,18 @@ DELETE can return 404 for an ID still tracked in the local environment.
    use `[]`.
 4. Update and read back the selected local list. For example, after reviewing
    the Teams Reader array, use these PowerShell commands with the actual
-   environment and reviewed JSON. Check each CLI command succeeds before
-   proceeding. Preserve the original array privately and confirm the readback
-   differs only by the reviewed IDs.
+   environment and reviewed JSON. Start from a shell outside azd hooks. Check
+   each CLI command succeeds and compare the environment, subscription, and
+   Function principal with the private deployment record before editing the
+   list. Preserve the original array privately and confirm the readback differs
+   only by the reviewed IDs.
 
    ```powershell
    $environment = '<exact-environment>'
    $key = 'TEAMS_READER_ROLE_ASSIGNMENT_IDS'
    azd env get-value AZURE_ENV_NAME -e $environment
+   azd env get-value AZURE_SUBSCRIPTION_ID -e $environment
+   azd env get-value FUNCTION_APP_MI_PRINCIPAL_ID -e $environment
    azd env get-value $key -e $environment
    $reviewedJson = '["<remaining-tracked-id>"]'
    azd env set $key $reviewedJson -e $environment
