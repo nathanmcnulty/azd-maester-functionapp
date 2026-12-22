@@ -65,7 +65,10 @@ jobs:
           sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
             "$pwsh_path" -NoProfile -CommandWithArgs '
               Import-Module -Name $args[0] -ErrorAction Stop
-              Invoke-Pester -Path tests/PreDownEvidence.Tests.ps1 -CI
+              $result = Invoke-Pester -Path tests/PreDownEvidence.Tests.ps1 -PassThru
+              if ($result.Result -ne "Passed" -or $result.PassedCount -le 0 -or $result.PassedCount -ne $result.TotalCount) {
+                throw "Every offline predown case must run and pass."
+              }
             ' "$pester_path"
       - name: Verify locked Function assessment compatibility
         run: |
