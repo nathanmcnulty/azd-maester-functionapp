@@ -84,6 +84,13 @@ if ($command.StartsWith('functionapp show ')) {
 }
 if ($command -eq 'functionapp config appsettings list') {
   Write-StubEvent 'worker-binding-read'
+  if ((Test-Path $bindingPath) -and $env:TARGET_GUARD_FIXTURE_CASE -eq 'lost-worker-unreadable') {
+    [Console]::WriteLine('synthetic-private-settings-payload')
+    exit 0
+  }
+  if ((Test-Path $bindingPath) -and $env:TARGET_GUARD_FIXTURE_CASE -eq 'timed-out-worker-readback') {
+    Start-Sleep -Seconds 300
+  }
   if ($env:TARGET_GUARD_FIXTURE_CASE -in 'already-staged-worker', 'changed-staged-worker') {
     $binding = 'func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333'
     if ($env:TARGET_GUARD_FIXTURE_CASE -eq 'changed-staged-worker' -and (Test-Path $bindingPath)) { $binding += '-changed' }
@@ -99,7 +106,18 @@ if ($command -eq 'functionapp config appsettings set') {
   $setting = $Arguments[[Array]::IndexOf($Arguments, '--settings') + 1]
   if ($setting -cne 'MAESTER_WORKER_IDENTITY=func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333' -or
       $Arguments[[Array]::IndexOf($Arguments, '--output') + 1] -cne 'none') { exit 92 }
-  $setting.Substring('MAESTER_WORKER_IDENTITY='.Length) | Set-Content $bindingPath
+  if ($env:TARGET_GUARD_FIXTURE_CASE -like '*worker-*' -and $env:TARGET_GUARD_FIXTURE_CASE -notin 'unconfirmed-worker-binding') {
+    $intent = Get-ChildItem -LiteralPath $work -Filter '*.worker-identity-intent.json' -File
+    if ($intent) { Copy-Item -LiteralPath $intent.FullName -Destination (Join-Path $work 'observed-worker-intent.json') }
+  }
+  if ($env:TARGET_GUARD_FIXTURE_CASE -ne 'lost-worker-no-effect') {
+    $setting.Substring('MAESTER_WORKER_IDENTITY='.Length) | Set-Content $bindingPath
+  }
+  if ($env:TARGET_GUARD_FIXTURE_CASE -eq 'timed-out-worker-ack') { Start-Sleep -Seconds 300 }
+  if ($env:TARGET_GUARD_FIXTURE_CASE -like 'lost-worker-*') {
+    [Console]::Error.WriteLine('synthetic-private-settings-payload')
+    exit 19
+  }
   exit 0
 }
 Write-StubEvent 'deployment'
@@ -184,6 +202,33 @@ Describe 'Actual direct ZIP entrypoint target guards' {
     $result.ExitCode | Should -Be 1
     $result.Output | Should -Match 'identity binding was not confirmed'
     ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-site,worker-binding-read'
+  }
+  It 'reconciles a single worker settings attempt in <Scenario>' -ForEach @(
+    @{ Scenario = 'lost-worker-ack'; Upload = $true }
+    @{ Scenario = 'lost-worker-no-effect'; Upload = $false }
+    @{ Scenario = 'lost-worker-unreadable'; Upload = $false }
+    @{ Scenario = 'timed-out-worker-ack'; Upload = $true }
+    @{ Scenario = 'timed-out-worker-readback'; Upload = $false }
+  ) {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario $Scenario
+    $result.ExitCode | Should -Be $(if ($Upload) { 0 } else { 1 }) -Because $result.Output
+    @($result.Events | Where-Object kind -eq 'worker-binding-stage').Count | Should -Be 1
+    @($result.Events | Where-Object kind -eq 'worker-binding-read').Count | Should -Be 2
+    @($result.Events | Where-Object kind -eq 'deployment').Count | Should -Be ([int]$Upload)
+    $result.Output | Should -Not -Match 'synthetic-private-settings-payload'
+    $raw = Get-Content -LiteralPath (Join-Path $result.WorkRoot 'observed-worker-intent.json') -Raw
+    $intent = $raw | ConvertFrom-Json -AsHashtable
+    $intent.operation | Should -BeExactly 'FunctionWorkerIdentitySettingIntent'
+    $expected = 'func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333'
+    $intent.valueSha256 | Should -BeExactly ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($expected))).ToLowerInvariant())
+    $raw | Should -Not -Match ([regex]::Escape($expected))
+    $raw | Should -Not -Match 'synthetic-private-settings-payload'
+    $settingsIntents = @(Get-ChildItem -LiteralPath $result.WorkRoot -Filter '*.worker-identity-intent.json' -File)
+    $settingsIntents.Count | Should -Be ([int](-not $Upload))
+    if (-not $Upload) {
+      $result.Output | Should -Match 'identity binding was not confirmed'
+      @(Get-ChildItem -LiteralPath $result.WorkRoot -Filter '*.submission-intent.json' -File).Count | Should -Be 0
+    }
   }
   It 'does not update an already matching worker binding' {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'already-staged-worker'

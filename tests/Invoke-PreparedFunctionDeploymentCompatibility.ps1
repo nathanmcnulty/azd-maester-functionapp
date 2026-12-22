@@ -60,8 +60,13 @@ switch ($args[0..1] -join ' ') {
   }
 }
 if (($args[0..3] -join ' ') -ceq 'functionapp config appsettings list') {
-  '["func-test:' + $sub + ':' + $tenant + ':' + $principal + '"]'
+  if ($env:FIXTURE_MODE -eq 'UnconfirmedSetting') { '[]' }
+  else { '["func-test:' + $sub + ':' + $tenant + ':' + $principal + '"]' }
   exit 0
+}
+if (($args[0..3] -join ' ') -ceq 'functionapp config appsettings set' -and $env:FIXTURE_MODE -eq 'UnconfirmedSetting') {
+  Add-Content -LiteralPath (Join-Path $env:FIXTURE_CASE 'settings-write') -Value 'write'
+  exit 19
 }
 if (($args[0..3] -join ' ') -cne 'functionapp deployment source config-zip') {
   Add-Content -LiteralPath (Join-Path $env:FIXTURE_CASE 'unexpected') -Value ($args -join ' ')
@@ -89,7 +94,7 @@ exit 0
     PreparedSourceRevision = $revision; PreparedModulePackageDirectory = $ModulePackageDirectory
     DeploymentTimeoutSeconds = 5
   }
-  foreach ($mode in 'Success','FlexSuccess','Cancel','Stale','StaleSnapshot','WrongDigest','WrongManifest','WrongRevision','WrongPlan','TargetPlan','WindowsSite','WindowsPlan') {
+  foreach ($mode in 'Success','FlexSuccess','Cancel','Stale','StaleSnapshot','WrongDigest','WrongManifest','WrongRevision','WrongPlan','TargetPlan','WindowsSite','WindowsPlan','UnconfirmedSetting') {
     $casePath = Join-Path $work $mode
     $env:FIXTURE_CASE = $casePath
     $env:FIXTURE_MODE = $mode
@@ -125,6 +130,7 @@ exit 0
       'TargetPlan' { 'differs from the approved package plan' }
       'WindowsSite' { 'requires a Linux Function app' }
       'WindowsPlan' { 'requires a Linux hosting plan' }
+      'UnconfirmedSetting' { 'identity binding was not confirmed' }
     }
     try {
       $manifestBefore = (Get-FileHash -LiteralPath $callerManifest).Hash
@@ -156,8 +162,17 @@ exit 0
         }
       }
       elseif (Test-Path -LiteralPath $dispatch) { throw "Unexpected ZIP submission for $mode." }
+      if ($mode -eq 'UnconfirmedSetting') {
+        $settings = @(Get-ChildItem -LiteralPath $env:TMPDIR -File -Recurse -Filter '*.worker-identity-intent.json')
+        if ($settings.Count -ne 1 -or
+            @(Get-Content -LiteralPath (Join-Path $casePath 'settings-write')).Count -ne 1 -or
+            @(Get-ChildItem -LiteralPath $env:TMPDIR -File -Recurse -Filter '*.submission-intent.json').Count -ne 0 -or
+            (Get-FileHash -LiteralPath (Join-Path $settings[0].DirectoryName 'function.zip')).Hash -ine $reviewed.ZipSha256) {
+          throw 'An uncertain settings write did not retain exactly its own intent and prepared snapshot.'
+        }
+      }
       if (@(Get-ChildItem -LiteralPath $env:TEMP, $env:TMP -Force).Count -ne 0 -or
-          ($mode -ne 'Cancel' -and @(Get-ChildItem -LiteralPath $env:TMPDIR -Force).Count)) {
+          ($mode -notin 'Cancel','UnconfirmedSetting' -and @(Get-ChildItem -LiteralPath $env:TMPDIR -Force).Count)) {
         throw "Temporary staging was not removed from the correct root for $mode."
       }
       "Prepared deployment $mode passed."
