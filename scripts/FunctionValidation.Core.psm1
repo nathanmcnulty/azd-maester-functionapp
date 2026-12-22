@@ -15,7 +15,9 @@ function Assert-MaesterValidationReceipt {
       -not [guid]::TryParse([string]$Receipt.invocationId, [ref]$invocation) -or $invocation -eq [guid]::Empty) {
     throw "Validation receipt for '$expected' has missing or mismatched invocation identity."
   }
-  if ($Receipt.status -eq 'Failed') { throw "Validation invocation '$expected' failed." }
+  if ($Receipt.status -eq 'Failed') {
+    throw "Validation invocation for request '$expected' failed. Inspect Function worker logs for invocation '$($invocation.ToString('D'))'."
+  }
   if ($Receipt.status -ne 'Succeeded') { throw "Validation receipt for '$expected' has unknown status '$($Receipt.status)'." }
   if ($RequireApprovedDrift -and (
     -not $Receipt.PSObject.Properties['assessmentMode'] -or $Receipt.assessmentMode -cne 'ApprovedDrift'

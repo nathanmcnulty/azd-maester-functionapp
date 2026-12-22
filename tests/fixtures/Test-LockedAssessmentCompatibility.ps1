@@ -80,6 +80,11 @@ function global:Invoke-MgGraphRequest {
   }
   $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$status)
   $response.Content = [Net.Http.StringContent]::new($json)
+  if ($case['RequestIdHeaders']) {
+    if (-not $response.Headers.TryAddWithoutValidation('request-id', [string[]]$case['RequestIdHeaders'])) {
+      throw 'Could not add synthetic request-id headers.'
+    }
+  }
   $response
 }
 
@@ -105,6 +110,7 @@ $future = $closed.Clone()
 $future.status = 'unknownFutureValue'
 $future.sensorDNSNames = @('future.example.invalid')
 $baselineError = 'custom.assessmentInvalid.junitErrors'
+$providerRequestId = '4b4b4b4b-1111-4111-8111-111111111111'
 $cases = @(
   @{ Name = 'original-empty'; Original = $true; Body = $empty; Failure = $baselineError; Calls = 1 }
   @{ Name = 'original-unavailable'; Original = $true; Throw = [IO.IOException]::new('private fixture exception'); Failure = $baselineError; Calls = 1 }
@@ -122,8 +128,14 @@ $cases = @(
   @{ Name = 'future-only'; Body = (New-IssuePage @($future)); Mdi = 'Skipped'; Calls = 1 }
   @{ Name = 'future-status'; Body = (New-IssuePage @($open, $future)); Mdi = 'Failed'; Calls = 1 }
   @{ Name = 'empty-paged'; Body = (New-IssuePage @() $nextLink); NextBody = $empty; Mdi = 'Skipped'; Reason = 'confirmedEmpty'; Calls = 2 }
-  @{ Name = 'http401'; Status = 401; Body = $empty; Reason = 'http401'; Calls = 1 }
-  @{ Name = 'http403'; Status = 403; Body = $empty; Reason = 'http403'; Calls = 1 }
+  @{ Name = 'http401'; Status = 401; Body = '{"error":{"message":"private fixture body"}}'; Reason = 'http401'; Calls = 1
+     RequestIdHeaders = $providerRequestId; ExpectedRequestId = $providerRequestId }
+  @{ Name = 'http401-missing-request-id'; Status = 401; Body = $empty; Reason = 'http401'; Calls = 1; ExpectedRequestId = 'unavailable' }
+  @{ Name = 'http401-malformed-request-id'; Status = 401; Body = $empty; Reason = 'http401'; Calls = 1
+     RequestIdHeaders = 'private fixture header'; ExpectedRequestId = 'unavailable' }
+  @{ Name = 'http401-repeated-request-id'; Status = 401; Body = $empty; Reason = 'http401'; Calls = 1
+     RequestIdHeaders = $providerRequestId, '5b5b5b5b-1111-4111-8111-111111111111'; ExpectedRequestId = 'unavailable' }
+  @{ Name = 'http403'; Status = 403; Body = $empty; Reason = 'http403'; Calls = 1; RequestIdHeaders = $providerRequestId }
   @{ Name = 'http404'; Status = 404; Body = $empty; Reason = 'http404'; Calls = 1 }
   @{ Name = 'http429'; Status = 429; Body = $empty; Reason = 'http429'; Calls = 1 }
   @{ Name = 'http503'; Status = 503; Body = $empty; Reason = 'http5xx'; Calls = 1 }
@@ -192,6 +204,17 @@ try {
     $markers = @($messages -clike 'custom.mdiDiagnostic *')
     $expectedMarker = if ($case.Reason) { "custom.mdiDiagnostic reason=$($case.Reason)" } else { '' }
     if (($markers -join "`n") -cne $expectedMarker) { throw "Unexpected MDI diagnostic for $($case.Name)." }
+    $authorization = @($messages -clike 'custom.mdiAuthorization *')
+    if ($case.ExpectedRequestId) {
+      $expectedAuthorization = '^custom\.mdiAuthorization requestId=' + [regex]::Escape($case.ExpectedRequestId) +
+        ' observedAtUtc=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}\+00:00\. MT\.1059 received HTTP 401'
+      if ($authorization.Count -ne 1 -or $authorization[0] -cnotmatch $expectedAuthorization -or
+          $authorization[0] -cnotmatch 'SecurityIdentitiesHealth\.Read\.All.*Defender for Identity workspace and API entitlement') {
+        throw "Missing bounded MDI authorization guidance for $($case.Name)."
+      }
+    } elseif ($authorization.Count) {
+      throw "MDI authorization guidance was emitted for $($case.Name)."
+    }
     $junit = @($messages -match '^custom.junitDiagnostic .*defenderMdi=1')
     if ($expectedFailure) {
       if ($junit.Count -ne 1) { throw "Missing MDI JUnit failure for $($case.Name)." }
