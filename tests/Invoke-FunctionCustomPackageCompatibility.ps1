@@ -234,7 +234,7 @@ Describe 'Private block marker' {
   }
   $reportIsolation = & (Join-Path $PSScriptRoot 'fixtures/Test-CustomValidationPublication.ps1') `
     -BaselineApp $baselineRoot -CustomApp $customRoot -SyntheticTests $synthetic -Tenant $tenant -Subscription $subscription
-  $expectedPublication = @('OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'ArchiveFailure')
+  $expectedPublication = @('OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'CustomTenantOnlyValidation', 'ArchiveFailure')
   $expectedReplay = @('ReceiptUploadFailure', 'ReceiptResponseLost', 'ClaimResponseLost')
   $expectedDiagnostic = @('AssessmentInvalid')
   if (($reportIsolation -join ',') -cne (($expectedPublication + $expectedReplay + $expectedDiagnostic) -join ',')) {

@@ -197,6 +197,7 @@ elseif ($Scenario -eq 'blank-tenant') { $invoke.TenantId = ' ' }
 try {
   switch ($EntryPoint) {
     'Deploy' {
+      if ($Scenario -eq 'replaced-worker') { $invoke.ExpectedPrincipalId = $global:TargetGuardPrincipal }
       & (Join-Path $FixtureRoot 'scripts/Deploy-FunctionCode.ps1') @invoke -FunctionAppName 'func-test' -Plan B1 -DeploymentTimeoutSeconds 10
     }
     'Setup' {

@@ -29,6 +29,7 @@ foreach ($app in $BaselineApp, $CustomApp) {
 
 @'
 function Invoke-MaesterFunctionCustomAssessment($Package, $BuiltInTestsPath, $InvokeParameters, [switch]$UseLockedTestCompatibility) {
+  if (-not [Threading.Monitor]::IsEntered([AppDomain]::CurrentDomain)) { throw 'Custom assessment lost its identity lock.' }
   if (-not $UseLockedTestCompatibility) {
     throw 'Approved custom assessment did not enable locked test compatibility.'
   }
@@ -45,19 +46,26 @@ function Invoke-MaesterFunctionCustomAssessment($Package, $BuiltInTestsPath, $In
 }
 '@ | Add-Content -LiteralPath "$CustomApp/Maester.CustomTests.psm1"
 
-function Get-FixtureAzContext { @{ Tenant = @{ Id = $Tenant }; Subscription = @{ Id = $Subscription } } }
-function Get-FixtureMgContext { @{ TenantId = $Tenant } }
+. (Join-Path $PSScriptRoot 'WorkerIdentityFixture.ps1')
+$fixtureIdentity = New-FixtureWorkerIdentity -FunctionAppName 'fixture' -TenantId $Tenant -SubscriptionId $Subscription
+function Connect-FixtureAzAccount { $fixtureProfile }
+function Get-FixtureMgContext { New-FixtureWorkerGraphContext $fixtureIdentity }
 function Connect-FixtureGraph {}
 function Disable-FixtureAzAutosave {}
 function Get-FixtureToken {
-  param($ResourceUrl, [switch]$AsSecureString)
+  param($ResourceUrl, $DefaultProfile, [switch]$AsSecureString, $ErrorAction)
+  if (-not [object]::ReferenceEquals($DefaultProfile, $fixtureProfile) -or -not $AsSecureString -or $ErrorAction -ne 'Stop') {
+    throw 'Fixture token lookup did not use the bound worker profile.'
+  }
   $requests.Tokens.Add($ResourceUrl)
+  if ($ResourceUrl -ceq 'https://management.azure.com/') { return New-FixtureWorkerArmToken $fixtureIdentity }
   @{ Token = ConvertTo-SecureString 'fixture-token' -AsPlainText -Force }
 }
 function Invoke-FixtureMaester {
   [CmdletBinding()]
   param($Path, $OutputFolder, $PesterConfiguration, $OutputFolderFileName, [switch]$NonInteractive, [switch]$PassThru,
     [switch]$DisableTelemetry, [switch]$SkipVersionCheck, [switch]$UseLockedTestCompatibility)
+  if (-not [Threading.Monitor]::IsEntered([AppDomain]::CurrentDomain)) { throw 'Ordinary assessment lost its identity lock.' }
   if ($PSBoundParameters.ContainsKey('UseLockedTestCompatibility')) {
     throw 'Ordinary assessment received the custom compatibility switch.'
   }
@@ -79,8 +87,11 @@ function Invoke-FixturePut {
   [CmdletBinding()]
   param($Method, $Uri, $Headers, $InFile, $ContentType)
   $target = [uri]$Uri
-  if ($Method -cne 'Put' -or $Headers.Authorization -cne 'Bearer fixture-token' -or
-      $target.Host -cnotin 'fixture.blob.core.windows.net', 'fixture.scm.azurewebsites.net') {
+  $expectedToken = switch -CaseSensitive ($target.Host) {
+    'fixture.blob.core.windows.net' { 'fixture-token' }
+    'fixture.scm.azurewebsites.net' { (New-FixtureWorkerArmToken $fixtureIdentity).Token | ConvertFrom-SecureString -AsPlainText }
+  }
+  if ($Method -cne 'Put' -or -not $expectedToken -or $Headers.Authorization -cne "Bearer $expectedToken") {
     throw "Unexpected synthetic request to '$Uri'."
   }
   $path = $target.AbsolutePath
@@ -101,6 +112,9 @@ function Invoke-FixturePut {
 function Invoke-FixtureValidation {
   param($Invocation)
   $metadata = @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = $Invocation }
+  if ($case -ceq 'AssessmentInvalid') {
+    $metadata.sys = @{ MethodName = 'MaesterValidationTrigger'; RandGuid = [guid]::NewGuid().ToString('D') }
+  }
   try { & "$app/MaesterValidationTrigger/run.ps1" -ValidationRequest $request -TriggerMetadata $metadata }
   catch { $requests.Failure = $_.Exception.Message }
 }
@@ -116,7 +130,7 @@ function Assert-FixtureRecord {
   }
 }
 
-Set-Alias Get-AzContext Get-FixtureAzContext
+Set-Alias Connect-AzAccount Connect-FixtureAzAccount
 Set-Alias Get-MgContext Get-FixtureMgContext
 Set-Alias Connect-MgGraph Connect-FixtureGraph
 Set-Alias Disable-AzContextAutosave Disable-FixtureAzAutosave
@@ -128,6 +142,7 @@ $settings = @{
   STORAGE_ACCOUNT_NAME = 'fixture'; WEB_APP_NAME = 'fixture'; WEB_APP_RESOURCE_GROUP_NAME = 'fixture'
   INCLUDE_EXCHANGE = 'false'; INCLUDE_TEAMS = 'false'; INCLUDE_AZURE = 'false'
   MAIL_RECIPIENT = ''; MAESTER_FOLDER_DRIFT = ''; FUNCTION_CUSTOM_FIXTURE_INVALID = ''
+  WEBSITE_SITE_NAME = 'fixture'; MAESTER_WORKER_IDENTITY = (ConvertTo-FixtureWorkerBinding $fixtureIdentity)
 }
 $saved = @{}
 foreach ($name in $settings.Keys) {
@@ -141,11 +156,12 @@ $requests = @{
   Stored = @{}
 }
 try {
-  foreach ($case in 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'ArchiveFailure',
+  foreach ($case in 'OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'CustomTenantOnlyValidation', 'ArchiveFailure',
       'ReceiptUploadFailure', 'ReceiptResponseLost', 'ClaimResponseLost', 'AssessmentInvalid') {
     $requests.Puts.Clear()
     $requests.Tokens.Clear()
     $requests.Stored.Clear()
+    $fixtureProfile = New-FixtureWorkerArmProfile $fixtureIdentity -TenantOnly:($case -ceq 'CustomTenantOnlyValidation')
     $ordinary = $case.StartsWith('Ordinary')
     $app = if ($ordinary) { $BaselineApp } else { $CustomApp }
     $request = [guid]::NewGuid().ToString('D')
@@ -172,11 +188,12 @@ try {
     else {
       $output = @(Invoke-FixtureValidation $invocation)
     }
+    if ([Threading.Monitor]::IsEntered([AppDomain]::CurrentDomain)) { throw 'The worker retained its identity lock after returning.' }
     if ($requests.Failure -cne $expectedFailure -or ($expectedFailure -and $output -match 'Function trigger completed successfully')) {
       throw "$case had unexpected completion: $($requests.Failure)"
     }
     if (($requests.OutputFolders.Count - $ordinaryRunsBefore) -ne [int]$ordinary -or
-        ($case -cin 'CustomTimer', 'CustomValidation' -and -not ($output -match 'Custom test execution evidence:'))) {
+        ($case -cin 'CustomTimer', 'CustomValidation', 'CustomTenantOnlyValidation' -and -not ($output -match 'Custom test execution evidence:'))) {
       throw "$case did not use the expected assessment path."
     }
     if ($case -ceq 'ClaimResponseLost' -and $output -match 'Running Invoke-Maester') {
@@ -213,8 +230,9 @@ try {
     }
     if ($isolated) {
       Assert-FixtureRecord $requests.Puts[0] 'Claimed' -CreateOnly
-      if ($requests.Tokens | Where-Object { $_ -cne 'https://storage.azure.com/' }) {
-        throw "$case requested a token outside private storage."
+      if ($requests.Tokens[0] -cne 'https://management.azure.com/' -or
+          ($requests.Tokens | Select-Object -Skip 1 | Where-Object { $_ -cne 'https://storage.azure.com/' })) {
+        throw "$case requested a token outside the ARM identity check and private storage."
       }
       $expectedObjects = @($claimPath)
       if ($hasArchive -and -not $failArchive) { $expectedObjects += $archivePath }

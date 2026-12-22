@@ -39,7 +39,7 @@ $role = [pscustomobject]@{ ApplicationRole='Policy.Read.All'; AppRoleId='9999999
 }
 '@ | Set-Content (Join-Path $setupFixture 'scripts/Get-FunctionGraphPermissionReview.ps1')
   @'
-param($SubscriptionId, $TenantId, $ResourceGroupName, $FunctionAppName, $Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
+param($SubscriptionId, $TenantId, $ResourceGroupName, $FunctionAppName, $ExpectedPrincipalId, $Plan, [switch]$IncludeExchange, [switch]$IncludeTeams)
 Write-TargetGuardEvent 'setup-deploy' $PSBoundParameters
 '@ | Set-Content (Join-Path $setupFixture 'scripts/Deploy-FunctionCode.ps1')
   '{"version":"2.0","functionTimeout":"00:30:00","managedDependency":{"enabled":false}}' | Set-Content (Join-Path $fixture 'src/host.json')
@@ -64,10 +64,41 @@ Set-Content (Join-Path $env:TARGET_GUARD_WORK_ROOT 'packaged') 'yes'
   $azStub = Join-Path $bin 'az-stub.ps1'
   @'
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
-# This is the only executable az available to the bounded deployment child.
-@{ kind = 'deployment'; data = $Arguments } | ConvertTo-Json -Compress |
-  Add-Content -LiteralPath (Join-Path $env:TARGET_GUARD_WORK_ROOT 'events.jsonl')
-if (($Arguments[0..3] -join ' ') -ne 'functionapp deployment source config-zip') { exit 91 }
+$work = $env:TARGET_GUARD_WORK_ROOT
+function Write-StubEvent($Kind) {
+  @{ kind = $Kind; data = $Arguments } | ConvertTo-Json -Compress |
+    Add-Content -LiteralPath (Join-Path $work 'events.jsonl')
+}
+$command = $Arguments[0..([Math]::Min(3, $Arguments.Length - 1))] -join ' '
+$bindingPath = Join-Path $work 'binding.txt'
+if ($command.StartsWith('functionapp show ')) {
+  Write-StubEvent 'worker-site'
+  $tenant = '22222222-2222-4222-8222-222222222222'
+  if ($env:TARGET_GUARD_FIXTURE_CASE -eq 'wrong-worker-tenant') { $tenant = [guid]::NewGuid().ToString('D') }
+  @{
+    id = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-test/providers/Microsoft.Web/sites/func-test'
+    kind = 'functionapp,linux'
+    identity = @{ type = 'SystemAssigned, UserAssigned'; tenantId = $tenant; principalId = '33333333-3333-4333-8333-333333333333' }
+  } | ConvertTo-Json -Compress
+  exit 0
+}
+if ($command -eq 'functionapp config appsettings list') {
+  Write-StubEvent 'worker-binding-read'
+  if ($env:TARGET_GUARD_FIXTURE_CASE -ne 'unconfirmed-worker-binding' -and (Test-Path $bindingPath)) {
+    ConvertTo-Json -InputObject @((Get-Content $bindingPath -Raw).Trim()) -Compress
+  } else { '[]' }
+  exit 0
+}
+if ($command -eq 'functionapp config appsettings set') {
+  Write-StubEvent 'worker-binding-stage'
+  $setting = $Arguments[[Array]::IndexOf($Arguments, '--settings') + 1]
+  if ($setting -cne 'MAESTER_WORKER_IDENTITY=func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333' -or
+      $Arguments[[Array]::IndexOf($Arguments, '--output') + 1] -cne 'none') { exit 92 }
+  $setting.Substring('MAESTER_WORKER_IDENTITY='.Length) | Set-Content $bindingPath
+  exit 0
+}
+Write-StubEvent 'deployment'
+if ($command -ne 'functionapp deployment source config-zip') { exit 91 }
 [Console]::WriteLine('Offline deployment stub completed.')
 exit 0
 '@ | Set-Content $azStub
@@ -88,13 +119,15 @@ exit 0
     $null = New-Item -ItemType Directory -Path $work
     $selectedFixture = if ($EntryPoint -eq 'Setup') { $setupFixture } else { $fixture }
     $oldPath = $env:PATH
+    $oldFixtureCase = $env:TARGET_GUARD_FIXTURE_CASE
     try {
+      $env:TARGET_GUARD_FIXTURE_CASE = $Scenario
       $env:PATH = "$bin$([IO.Path]::PathSeparator)$oldPath"
       $output = & (Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })) -NoLogo -NoProfile -NonInteractive -File $harnessPath `
         -FixtureRoot $selectedFixture -WorkRoot $work -EntryPoint $EntryPoint -Scenario $Scenario 2>&1
       $code = $LASTEXITCODE
     }
-    finally { $env:PATH = $oldPath }
+    finally { $env:PATH = $oldPath; $env:TARGET_GUARD_FIXTURE_CASE = $oldFixtureCase }
     $eventsPath = Join-Path $work 'events.jsonl'
     $events = if (Test-Path $eventsPath) { @(Get-Content $eventsPath | ConvertFrom-Json) } else { @() }
     [pscustomobject]@{ ExitCode = $code; Output = $output -join "`n"; Events = @($events); WorkRoot = $work }
@@ -128,9 +161,25 @@ Describe 'Actual direct ZIP entrypoint target guards' {
   ) {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario $Scenario
     $result.ExitCode | Should -Be 0 -Because $result.Output
-    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,deployment'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-binding-read,worker-site,deployment'
     $deployment = @($result.Events | Where-Object kind -eq 'deployment')[0].data
     $deployment[[Array]::IndexOf($deployment, '--subscription') + 1] | Should -Be '11111111-1111-4111-8111-111111111111'
+  }
+  It 'rejects <Scenario> before staging or sending a ZIP' -ForEach @(
+    @{ Scenario = 'wrong-worker-tenant' }, @{ Scenario = 'replaced-worker' }
+  ) {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario $Scenario
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'system-assigned identity does not match'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site'
+    Assert-NoCloudMutation $result
+  }
+  It 'refuses ZIP deployment when the setting write does not read back' {
+    $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'unconfirmed-worker-binding'
+    $result.ExitCode | Should -Be 1
+    $result.Output | Should -Match 'identity binding was not confirmed'
+    ($result.Events.kind -join ',') | Should -Be 'metadata,package,metadata,worker-site,worker-binding-read,worker-binding-stage,worker-binding-read'
+    Assert-NoCloudMutation $result
   }
   It 'rechecks current state after packaging and stops before config-zip when the target becomes Disabled' {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario 'change-during-packaging'
@@ -155,6 +204,7 @@ Describe 'Actual optional Exchange setup caller' {
     $connect[0].data.AccessToken | Should -Be 'offline-exchange-token'
     $connect[0].data.Organization | Should -Be 'guard-test.onmicrosoft.com'
     $deploy = @($result.Events | Where-Object kind -eq 'setup-deploy')
+    $deploy[0].data.ExpectedPrincipalId | Should -Be '44444444-4444-4444-8444-444444444444'
     $deploy.Count | Should -Be 1
     $deploy[0].data.TenantId | Should -Be '22222222-2222-4222-8222-222222222222'
     $deploy[0].data.SubscriptionId | Should -Be '11111111-1111-4111-8111-111111111111'

@@ -488,6 +488,7 @@ $deployArgs = @{
   TenantId          = $TenantId
   ResourceGroupName = $resolvedResourceGroupName
   FunctionAppName   = $functionAppName
+  ExpectedPrincipalId = $principalId
   Plan              = $Plan
 }
 if ($IncludeExchange) {

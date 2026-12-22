@@ -131,7 +131,7 @@ Describe 'Validation receipt with worker-supplied invocation identity' {
     $entrypoint = Join-Path $fixture 'MaesterValidationTrigger/run.ps1'
   }
 
-  It 'uses the actual worker invocation ID in a Failed receipt for <Transport>' -ForEach @(
+  It 'accepts worker metadata but blocks a bootstrap receipt before identity verification for <Transport>' -ForEach @(
     @{ Transport = 'manual invocation without sys metadata'; IncludeSys = $false }
     @{ Transport = 'queue invocation with a distinct sys random GUID'; IncludeSys = $true }
   ) {
@@ -162,10 +162,7 @@ Describe 'Validation receipt with worker-supplied invocation identity' {
       { & $entrypoint $requestId $metadata } | Should -Throw '*Required locked module*'
     }
     finally { $env:STORAGE_ACCOUNT_NAME = $originalStorage }
-    $receipt = Get-Content -LiteralPath $capturedReceiptPath -Raw | ConvertFrom-Json
-    $receipt.validationId | Should -BeExactly $requestId
-    $receipt.invocationId | Should -BeExactly $invocationId
-    $receipt.status | Should -BeExactly 'Failed'
+    $capturedReceiptPath | Should -Not -Exist
   }
 
   It 'rejects <Case> before the assessment runner imports dependencies' -ForEach @(

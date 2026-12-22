@@ -105,15 +105,19 @@ function New-MaesterDriftRunRoot {
 }
 
 function Assert-MaesterDriftTenantContext {
-    param([Parameter(Mandatory)][string]$ExpectedTenantId)
+    param(
+        [Parameter(Mandatory)][string]$ExpectedTenantId,
+        [Parameter(Mandatory)][string]$ArmTenantId,
+        [Parameter(Mandatory)][string]$GraphTenantId
+    )
     $expected = [guid]::Empty
     if (-not [guid]::TryParse($ExpectedTenantId, [ref]$expected) -or $expected -eq [guid]::Empty) {
         throw (New-DriftSafeError 'drift.tenantConfigurationInvalid')
     }
     $mgTenant = $null
     $azTenant = $null
-    try { $mgTenant = [guid]::Parse([string](Get-MgContext).TenantId) } catch { $mgTenant = $null }
-    try { $azTenant = [guid]::Parse([string](Get-AzContext).Tenant.Id) } catch { $azTenant = $null }
+    try { $mgTenant = [guid]::Parse($GraphTenantId) } catch { $mgTenant = $null }
+    try { $azTenant = [guid]::Parse($ArmTenantId) } catch { $azTenant = $null }
     if ($null -eq $mgTenant -or $null -eq $azTenant -or $mgTenant -ne $expected -or $azTenant -ne $expected) {
         throw (New-DriftSafeError 'drift.tenantMismatch')
     }

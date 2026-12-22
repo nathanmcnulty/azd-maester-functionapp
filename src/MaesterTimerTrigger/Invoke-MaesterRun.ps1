@@ -12,6 +12,8 @@ $ConfirmPreference = 'None'
 $approvedCustomManifestSha256 = $null
 $customAssessment = $null
 $tempRoot = $null
+$workerAzProfile = $null
+$workerIdentityVerified = $false
 
 # Global stopwatch for timing diagnostics
 $script:sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -42,12 +44,65 @@ function ConvertTo-BoolOrDefault {
 }
 
 function Get-PlainToken {
-  param([Parameter(Mandatory = $true)][string]$ResourceUrl)
+  param(
+    [Parameter(Mandatory)][string]$ResourceUrl,
+    $Profile = $workerAzProfile
+  )
 
-  $tokenResponse = Get-AzAccessToken -ResourceUrl $ResourceUrl -AsSecureString
+  if (-not $Profile) { throw 'identity.armProfileUnavailable' }
+  $tokenResponse = Get-AzAccessToken -ResourceUrl $ResourceUrl -DefaultProfile $Profile -AsSecureString -ErrorAction Stop
   $ssPtr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($tokenResponse.Token)
   try { return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($ssPtr) }
   finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ssPtr) }
+}
+
+function Get-MaesterWorkerIdentity {
+  $binding = $env:MAESTER_WORKER_IDENTITY -split ':'
+  if ($binding.Count -ne 4 -or $binding[0] -notmatch '^[a-zA-Z0-9-]+$' -or $binding[0] -ine $env:WEBSITE_SITE_NAME) {
+    throw 'identity.invalidDeploymentBinding'
+  }
+  $identity = @{ subscriptionId = $binding[1]; tenantId = $binding[2]; principalId = $binding[3] }
+  foreach ($field in 'subscriptionId', 'tenantId', 'principalId') {
+    $id = [guid]::Empty
+    if ($identity[$field] -isnot [string] -or -not [guid]::TryParseExact($identity[$field], 'D', [ref]$id) -or $id -eq [guid]::Empty) {
+      throw 'identity.invalidDeploymentBinding'
+    }
+    $identity[$field] = $id.ToString('D')
+  }
+  return $identity
+}
+
+function Get-MaesterArmClientId {
+  param($Profile, [Collections.IDictionary]$Identity)
+
+  $context = $Profile.Context
+  if (-not $context -or $context -is [array] -or
+      $context.Account.Type -cne 'ManagedService' -or $context.Tenant.Id -isnot [string] -or
+      $context.Tenant.Id -ine $Identity['tenantId'] -or ($context.Subscription -and
+        ($context.Subscription.Id -isnot [string] -or $context.Subscription.Id -ine $Identity['subscriptionId']))) {
+    throw 'identity.armContextMismatch'
+  }
+
+  # Check claims from the SDK-acquired ARM token, which is kept in memory.
+  try {
+    $segments = (Get-PlainToken -ResourceUrl 'https://management.azure.com/' -Profile $Profile).Split('.')
+    if ($segments.Count -ne 3 -or $segments[1] -cnotmatch '^[A-Za-z0-9_-]+$') { throw 'invalidToken' }
+    $payload = $segments[1].Replace('-', '+').Replace('_', '/')
+    $payload += '=' * ((4 - $payload.Length % 4) % 4)
+    $claims = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) |
+      ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop
+  }
+  catch { throw 'identity.armTokenUnavailable' }
+
+  $client = [guid]::Empty
+  if ($claims -isnot [Collections.IDictionary] -or $claims['aud'] -isnot [string] -or
+      $claims['aud'].TrimEnd('/') -cne 'https://management.azure.com' -or $claims.Contains('scp') -or
+      $claims['tid'] -isnot [string] -or $claims['tid'] -ine $Identity['tenantId'] -or
+      $claims['oid'] -isnot [string] -or $claims['oid'] -ine $Identity['principalId'] -or
+      $claims['appid'] -isnot [string] -or -not [guid]::TryParseExact($claims['appid'], 'D', [ref]$client) -or $client -eq [guid]::Empty) {
+    throw 'identity.armTokenMismatch'
+  }
+  return $client.ToString('D')
 }
 
 function Set-BlobContent {
@@ -233,7 +288,12 @@ $isCustomValidation = [bool]($approvedCustomManifestSha256 -and $ValidationId)
 $ownsValidationClaim = $false
 $successReceiptAttempted = $false
 $privateTestsPath = $null
+$assessmentLock = [AppDomain]::CurrentDomain
+$assessmentLockHeld = $false
 try {
+# Azure and Graph SDK context and the locked drift selector are shared by worker
+# runspaces. Keep them bound through assessment, publication, and optional mail.
+[Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
 if ($ApprovedDrift) {
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.FunctionDrift.psm1') -Force -ErrorAction Stop
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.DriftInputs.psm1') -Force -ErrorAction Stop
@@ -301,49 +361,41 @@ Write-Step 'Core modules imported'
 # edge cases where the profile check did not fire).
 Disable-AzContextAutosave -Scope Process -ErrorAction SilentlyContinue | Out-Null
 
-# Connect with managed identity (profile.ps1 may already have done this)
-$azCtx = if (-not $driftRequest) { Get-AzContext -ErrorAction SilentlyContinue }
-if ($driftRequest) {
-  Connect-AzAccount -Identity -Tenant $driftRequest.TenantId -Scope Process -ErrorAction Stop | Out-Null
-}
-elseif (-not $azCtx) {
-  Write-Step 'No Az context found. Connecting with managed identity...'
-  Connect-AzAccount -Identity -ErrorAction Stop | Out-Null
-}
-else {
-  Write-Step "Az context already established (Account: $($azCtx.Account.Id))"
-}
+# A tenant-only ARM context is valid for a worker with only data-plane access.
+# Fresh managed-identity sign-in avoids accepting an ambient Azure context.
+$workerIdentity = Get-MaesterWorkerIdentity
+$candidateAzProfile = Connect-AzAccount -Identity -Tenant $workerIdentity['tenantId'] -Scope Process -SkipContextPopulation -ErrorAction Stop
+$armClientId = Get-MaesterArmClientId -Profile $candidateAzProfile -Identity $workerIdentity
+$workerAzProfile = $candidateAzProfile
 
-Write-Step 'Connecting to Microsoft Graph with managed identity'
-Connect-MgGraph -Identity -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
-Write-Step 'Microsoft Graph connection established'
+Connect-MgGraph -Identity -Environment Global -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
+$graphContext = Get-MgContext -ErrorAction Stop
+# Graph Authentication populates TenantId and ClientId from the token used at sign-in.
+if (-not $graphContext -or $graphContext -is [array] -or
+    $graphContext.TokenCredentialType -cne 'ManagedIdentity' -or $graphContext.AuthType -cne 'ManagedIdentity' -or
+    $graphContext.ContextScope -cne 'Process' -or $graphContext.Environment -cne 'Global' -or
+    $graphContext.TenantId -isnot [string] -or $graphContext.TenantId -ine $workerIdentity['tenantId'] -or
+    $graphContext.ClientId -isnot [string] -or $graphContext.ClientId -ine $armClientId) {
+  throw 'identity.graphContextMismatch'
+}
+$workerIdentityVerified = $true
+Write-Step 'ARM and Microsoft Graph identities match the deployed Function identity'
+
 if ($driftRequest) {
-  $armContext = Get-AzContext -ErrorAction Stop
-  $graphContext = Get-MgContext -ErrorAction Stop
-  if ($armContext.Account.Type -cne 'ManagedService' -or $graphContext.TokenCredentialType -cne 'ManagedIdentity' -or
-      $graphContext.AuthType -cne 'ManagedIdentity') {
-    throw 'drift.managedIdentityRequired'
-  }
-  Assert-MaesterDriftTenantContext -ExpectedTenantId $driftRequest.TenantId
+  Assert-MaesterDriftTenantContext -ExpectedTenantId $driftRequest.TenantId `
+    -ArmTenantId $workerAzProfile.Context.Tenant.Id -GraphTenantId $graphContext.TenantId
   if (-not $StorageAccountName) { throw 'drift.archiveStorageMissing' }
   try { Reserve-ApprovedDriftRun }
   catch { throw 'drift.runClaimUnavailable' }
   $ownsApprovedDriftRun = $true
 }
 
-$tenantId = $null
-try {
-  $ctx = Get-MgContext
-  if ($ctx -and $ctx.TenantId) {
-    $tenantId = $ctx.TenantId
-  }
-}
-catch {
-}
+$tenantId = $workerIdentity['tenantId']
 
 if ($customPackage) {
-  $customAzContext = Get-AzContext -ErrorAction Stop
-  Assert-MaesterCustomTarget $customPackage $tenantId $customAzContext.Tenant.Id $customAzContext.Subscription.Id
+  # ARM verification already rejected a conflicting nonempty context subscription.
+  # A worker with only Blob data access can still use its staged deployment target.
+  Assert-MaesterCustomTarget $customPackage $tenantId $workerAzProfile.Context.Tenant.Id $workerIdentity['subscriptionId']
   if ($isCustomValidation) {
     # Only a confirmed conditional create admits this invocation. Keep the claim
     # even when the assessment, archive, or terminal receipt cannot complete.
@@ -582,14 +634,9 @@ $maesterInvokeParameters = @{
     $maesterInvokeParameters['SkipVersionCheck'] = $true
   }
   Write-Step "Running Invoke-Maester from test path '$testsPath'"
-  # The locked suite reads a process-wide variable. Serialize both modes across
-  # PowerShell runspaces in this worker before reading or setting that variable.
-  $assessmentLock = [AppDomain]::CurrentDomain
-  $assessmentLockHeld = $false
   $previousDriftRootCaptured = $false
   $previousErrorActionPreference = $ErrorActionPreference
   try {
-    [Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
     $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
     $previousDriftRootCaptured = $true
     if ($driftRequest) {
@@ -631,7 +678,6 @@ $maesterInvokeParameters = @{
     }
     finally {
       $ErrorActionPreference = $previousErrorActionPreference
-      if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
     }
   }
 if (@($invocationOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] }).Count -gt 0) {
@@ -742,7 +788,7 @@ catch {
   $canWriteFailure = if ($ApprovedDrift) { $ownsApprovedDriftRun } elseif ($isCustomValidation) {
     $ownsValidationClaim
   } else { -not $hasApprovedDriftPackage }
-  if ($ValidationId -and $canWriteFailure -and -not $successReceiptAttempted) {
+  if ($ValidationId -and $workerIdentityVerified -and $canWriteFailure -and -not $successReceiptAttempted) {
     try { Write-ValidationRecord -Status 'Failed' }
     catch { Write-Warning "Could not write failed validation receipt: $($_.Exception.Message)" }
   }
@@ -751,14 +797,19 @@ catch {
   throw $runError
 }
 finally {
-  if ($approvedDriftRun) {
-    Remove-DriftOwnedDirectory -Path $approvedDriftRun.Root -Parent $approvedDriftRun.Parent `
-      -LeafPattern ('^' + [regex]::Escape($approvedDriftRun.Leaf) + '\z')
+  try {
+    if ($approvedDriftRun) {
+      Remove-DriftOwnedDirectory -Path $approvedDriftRun.Root -Parent $approvedDriftRun.Parent `
+        -LeafPattern ('^' + [regex]::Escape($approvedDriftRun.Leaf) + '\z')
+    }
+    if ($approvedCustomManifestSha256 -and $tempRoot) {
+      Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    elseif ($privateTestsPath) {
+      Remove-Item -LiteralPath $privateTestsPath -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
-  if ($approvedCustomManifestSha256 -and $tempRoot) {
-    Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
-  }
-  elseif ($privateTestsPath) {
-    Remove-Item -LiteralPath $privateTestsPath -Recurse -Force -ErrorAction SilentlyContinue
+  finally {
+    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
   }
 }
