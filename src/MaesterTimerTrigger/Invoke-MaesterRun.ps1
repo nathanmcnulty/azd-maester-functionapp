@@ -575,12 +575,6 @@ $maesterInvokeParameters = @{
   PesterConfiguration = $pesterConfig
 }
 
-  if (-not $driftRequest -and -not [string]::IsNullOrWhiteSpace($MailRecipient)) {
-    $maesterInvokeParameters['MailRecipient'] = $MailRecipient
-    $maesterInvokeParameters['MailUserId'] = $MailRecipient
-    Write-Output "Email notifications enabled for recipient: $MailRecipient"
-  }
-
   if ($driftRequest) {
     # The worker established and checked the exact tenant before staging.
     $maesterInvokeParameters['SkipGraphConnect'] = $true
@@ -615,7 +609,9 @@ $maesterInvokeParameters = @{
         Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
       }
       else {
-        $invocationOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
+        $assessmentInvocationErrors = @()
+        $invocationOutput = @(Invoke-Maester @maesterInvokeParameters -ErrorVariable assessmentInvocationErrors 2>&1)
+        Assert-Maester22EntitlementReads -TestsPath $testsPath -InvocationErrors $assessmentInvocationErrors
       }
     }
   }
@@ -655,6 +651,12 @@ else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
   $assessment = Get-MaesterAssessmentEvidence -Output $invocationOutput -JunitPath $junitPath -TestsPath $testsPath -ReportPath $outputHtmlPath
   Write-Step ("Assessment counts: {0}" -f ($assessment.Counts | ConvertTo-Json -Compress))
+  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+    # Invoke-Maester sends before returning. Preserve its sender and recipient
+    # after the Function has verified the assessment and its request evidence.
+    $maesterResult = $invocationOutput | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] }
+    $null = Send-MtMail -MaesterResults $maesterResult -Recipient $MailRecipient -UserId $MailRecipient -ErrorAction Stop
+  }
 }
 
 }

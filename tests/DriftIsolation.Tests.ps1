@@ -1,5 +1,7 @@
 #Requires -Version 7.6
 BeforeAll {
+    $script:assessmentHealthModule = Join-Path $PSScriptRoot '../src/Maester.AssessmentHealth.psm1'
+    Import-Module $script:assessmentHealthModule
     $script:runner = Get-Content (Join-Path $PSScriptRoot '../src/MaesterTimerTrigger/Invoke-MaesterRun.ps1') -Raw
     $start = $script:runner.IndexOf('Write-Step "Running Invoke-Maester')
     $end = $script:runner.IndexOf("Write-Step 'Invoke-Maester execution completed'", $start)
@@ -36,8 +38,9 @@ Describe 'Default-disabled drift isolation' {
     }
     It 'serializes process drift isolation across concurrent assessments' {
         $harness = {
-            param($Ready, $Entered, $Release, $Block)
+            param($Ready, $Entered, $Release, $Block, $AssessmentHealthModule)
             $ErrorActionPreference = 'Stop'
+            Import-Module $AssessmentHealthModule
             $maesterInvokeParameters = @{}
             $testsPath = 'fixture-tests'
             function Write-Step { param([string]$Message) }
@@ -61,12 +64,12 @@ Describe 'Default-disabled drift isolation' {
         try {
             [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'inherited-root', 'Process')
             $null = $first.AddScript($harness).AddArgument($firstReady).AddArgument($firstEntered).
-                AddArgument($firstRelease).AddArgument($script:invokeBlock.ToString())
+                AddArgument($firstRelease).AddArgument($script:invokeBlock.ToString()).AddArgument($script:assessmentHealthModule)
             $firstCall = $first.BeginInvoke()
             $firstEntered.Wait(5000) | Should -BeTrue
 
             $null = $second.AddScript($harness).AddArgument($secondReady).AddArgument($secondEntered).
-                AddArgument($secondRelease).AddArgument($script:invokeBlock.ToString())
+                AddArgument($secondRelease).AddArgument($script:invokeBlock.ToString()).AddArgument($script:assessmentHealthModule)
             $secondCall = $second.BeginInvoke()
             $secondReady.Wait(5000) | Should -BeTrue
             $enteredDuringFirst = $secondEntered.Wait(500)
