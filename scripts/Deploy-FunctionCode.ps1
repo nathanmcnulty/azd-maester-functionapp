@@ -84,6 +84,7 @@ else {
 if ($buildApprovedDrift) {
   $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
   $srcPath = Join-Path -Path $projectRoot -ChildPath 'src'
+  & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -SourcePath $srcPath
   if (-not (Test-Path -Path $srcPath -PathType Container)) {
     throw "Function app source directory was not found: $srcPath"
   }

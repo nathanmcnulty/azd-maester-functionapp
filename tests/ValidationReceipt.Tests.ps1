@@ -24,6 +24,13 @@ Describe 'Current invocation receipt' {
     $script:receipt.invocationId = $null
     { Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id } | Should -Throw '*mismatched invocation identity*'
   }
+  It 'rejects a singleton array for <Field> as a completed approved drift receipt' -ForEach @(
+    'schemaVersion', 'validationId', 'invocationId', 'status', 'assessmentMode' | ForEach-Object { @{ Field = $_ } }
+  ) {
+    $script:receipt | Add-Member -NotePropertyName assessmentMode -NotePropertyValue ApprovedDrift
+    $script:receipt.$Field = @($script:receipt.$Field)
+    { Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id -RequireApprovedDrift } | Should -Throw
+  }
   It 'rejects a failed run' {
     $script:receipt.status = 'Failed'
     { Assert-MaesterValidationReceipt -Receipt $script:receipt -ValidationId $script:id } | Should -Throw '*failed*'
