@@ -120,7 +120,7 @@ function Invoke-RestMethod {
     return [pscustomobject]@{
       schemaVersion = 1
       validationId = $receiptId
-      invocationId = [guid]::NewGuid().ToString('D')
+      invocationId = '42418907-3b78-4c2a-8b29-26659755af4c'
       status = $state
       assessmentMode = if ($env:VALIDATION_TEST_MODE -eq 'approved' -or $env:VALIDATION_TEST_MODE -like 'approved-tenant-*') { 'ApprovedDrift' } else { 'Standard' }
     }

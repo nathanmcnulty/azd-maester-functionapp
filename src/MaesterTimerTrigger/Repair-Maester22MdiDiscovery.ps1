@@ -6,7 +6,7 @@ function Repair-Maester22MdiDiscovery {
   # Patch only the reviewed Maester 2.2.0 test in the invocation-owned copy.
   $mdi = 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'
   $original = '178842316bd94c8ef400a0a7f3a64ad8f04664c84085bdd46ae49ec8d8983395'
-  $effective = '525b8d020ce39a3cf027bd27feca3013fd54fd42e5fada467106718b99e4db9a'
+  $effective = '59dd4aa09cf7a7a82ef614c63f7e4096999fce4c0952d5b33e3869aeffa6e8da'
   $mdiPath = Join-Path $TestsPath $mdi
   $file = Get-Item -LiteralPath $mdiPath
   if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -gt 1MB) { throw 'assessment.mdiSourceInvalid' }
@@ -22,8 +22,24 @@ function Repair-Maester22MdiDiscovery {
   # resource as HTTP, keeping paging and the populated test body.
   $mdiDiscovery = @'
 BeforeDiscovery {
-    function Stop-MdiDiscovery([string]$Reason) {
+    function Stop-MdiDiscovery([string]$Reason, $Response) {
         Write-Host "custom.mdiDiagnostic reason=$Reason"
+        if ($Reason -ceq 'http401') {
+            $requestId = 'unavailable'
+            $headerValues = $null
+            $id = [guid]::Empty
+            if ($Response -is [System.Net.Http.HttpResponseMessage] -and
+                $Response.Headers.TryGetValues('request-id', [ref]$headerValues)) {
+                $values = @($headerValues)
+                if ($values.Count -eq 1 -and [guid]::TryParseExact($values[0], 'D', [ref]$id) -and $id -ne [guid]::Empty) {
+                    $requestId = $id.ToString('D')
+                }
+            }
+            $observedAt = [DateTimeOffset]::UtcNow.ToString('o')
+            Write-Host ("custom.mdiAuthorization requestId=$requestId observedAtUtc=$observedAt. " +
+                'MT.1059 received HTTP 401 from Microsoft Graph. Verify the worker app-only Graph identity and SecurityIdentitiesHealth.Read.All. ' +
+                'If they match, verify the existing Defender for Identity workspace and API entitlement. See docs/function-graph-permissions.md.')
+        }
         throw "custom.mdi.$Reason"
     }
 
@@ -80,7 +96,7 @@ BeforeDiscovery {
                 $null { 'missingResponse' }
                 default { 'httpUnexpected' }
             }
-            if ($reason) { Stop-MdiDiscovery $reason }
+            if ($reason) { Stop-MdiDiscovery $reason $response }
             if ($response -isnot [System.Net.Http.HttpResponseMessage]) { Stop-MdiDiscovery 'invalidResponseType' }
             try { $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
             catch { Stop-MdiDiscovery 'responseRead' }

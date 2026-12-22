@@ -120,18 +120,23 @@ Describe 'Function validation result correlation' {
       Should -Throw '*drift.approvedPackageMissing*'
   }
 
-  It 'fails on a reported invocation error' {
+  It 'fails on a correlated error and identifies the worker invocation in the logs' {
     $env:VALIDATION_TEST_MODE = 'failed'
     $output = & pwsh -NoProfile -File $harness 2>&1
     $LASTEXITCODE | Should -Be 1
-    @($output) -join "`n" | Should -Match 'Validation invocation .* failed'
+    $message = @($output) -join "`n"
+    $message | Should -Match "Validation invocation for request '[a-f0-9-]{36}' failed\."
+    $message | Should -Match "worker logs for invocation '42418907-3b78-4c2a-8b29-26659755af4c'"
+    $message | Should -Not -Match 'ValidationPassed'
   }
 
   It 'does not accept another invocation receipt' {
     $env:VALIDATION_TEST_MODE = 'stale'
     $output = & pwsh -NoProfile -File $harness 2>&1
     $LASTEXITCODE | Should -Be 1
-    @($output) -join "`n" | Should -Match 'mismatched invocation identity'
+    $message = @($output) -join "`n"
+    $message | Should -Match 'mismatched invocation identity'
+    $message | Should -Not -Match 'worker logs for invocation'
   }
 
   It 'fails closed when the current invocation has no completion receipt' {
