@@ -34,8 +34,8 @@ privately; B1 execution and the broader MFUNC-002 lifecycle gates remain open.
 
 `Deploy-FunctionCode.ps1` submits a package once. A nonzero CLI result can leave
 an active server deployment, so it does not automatically re-upload the ZIP.
-The error identifies the preserved package. Before starting Azure CLI, the
-script creates a private `<package>.submission-intent.json` alongside the ZIP.
+The error identifies the preserved package. Before starting the ZIP submission
+command, the script creates a private `<package>.submission-intent.json` alongside the ZIP.
 It records UTC time, the verified tenant, Function resource and system-assigned
 principal IDs, the plan and the prepared ZIP SHA-256. Retain both files privately
 if the result is uncertain because the temporary directory can be cleared.
