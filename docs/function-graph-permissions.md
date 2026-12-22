@@ -10,7 +10,7 @@ Provisioning creates the Azure resources and system-assigned principal before po
   ConvertTo-Json -Depth 5
 ```
 
-Use the verified resource path, tenant, principal ID, client ID, Microsoft Graph resource principal ID, and role IDs from the private report. An authorized administrator should review the packet and use their normal consent workflow on that exact managed identity. Resume provisioning after readback verifies the approved assignments. The ordinary Graph prerequisite now uses assignment reads. Legacy Minimal and Extended profile names are retained for callers and do not select which tests the locked runner executes. The review caller can read the Graph service principal and assignments with documented read permissions. Administrative write authority is a separate operator task.
+Use the verified resource path, tenant, principal ID, client ID, Microsoft Graph resource principal ID, and role IDs from the private report. In interactive azd up, an authorized administrator can approve the exact displayed application roles and resume when setup verifies the grants. Declining leaves code deployment paused. An operator can also pass the exact ApprovalSha256 to Setup-PostDeploy.ps1 with -GraphPermissionApprovalSha256, or use their normal admin consent workflow on that identity and rerun azd up. Approval covers only the current request and is rechecked before the grant helper runs. Legacy Minimal and Extended profile names are retained for callers and do not select which tests the locked runner executes. The review caller can read the Graph service principal and assignments with documented read permissions. Administrative write authority is a separate operator task.
 
 | Locked operations | Microsoft Graph application role |
 | --- | --- |
@@ -27,3 +27,5 @@ The report establishes directory assignments for this floor. Additional locked o
 For MDI, verify the provider enrollment and same-worker token audience separately from Graph role assignments and SKU provisioning. The maintained check calls Microsoft Graph beta healthIssues. A Defender API token is a different audience. A controlled disposable worker probe can compare the v1.0 and beta Graph routes with the same Graph app-only identity and record only status, request ID, and audience/tenant/principal/role match. Keep tokens, tenant data, and report contents private. A successful empty collection is distinct from 401, denial, and partial results.
 
 Native qualification requires separately approved staging with schedules and post-provision validation disabled. The normal azd wizard can enable validation, and an assignment review is not authorization to dispatch.
+
+New provisioning stages the timer disabled. Post-provision enables it after a correlated successful validation for that exact Function. Declined approval, skipped validation, and failed validation leave the timer disabled.

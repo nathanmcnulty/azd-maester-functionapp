@@ -270,6 +270,14 @@ $getExactResource = {
 }
 $summaryTargets = Resolve-MaesterDeploymentTargets -EnvironmentValues $envValues -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -EnvironmentName $EnvironmentName -SolutionName 'function-app' -GetResource $getExactResource
 $functionAppResource = Resolve-MaesterMainDeploymentTarget -EnvironmentValues $envValues -NameOutput 'functionAppName' -PrincipalOutput 'functionAppPrincipalId' -ProviderType 'Microsoft.Web/sites' -ApiVersion '2023-12-01' -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -EnvironmentName $EnvironmentName -SolutionName 'function-app' -Kind FunctionApp -GetResource $getExactResource
+$scheduleParameters = @{
+  SubscriptionId = $SubscriptionId
+  TenantId = $TenantId
+  ResourceGroupName = $ResourceGroupName
+  FunctionAppName = $functionAppResource.name
+  ValidationResult = $validationResult
+}
+$scheduleEnabled = & (Join-Path $PSScriptRoot 'Enable-FunctionScheduleAfterValidation.ps1') @scheduleParameters
 $storageResource = $summaryTargets.StorageAccount
 $webAppResource = $summaryTargets.WebApp
 $hostingPlanResource = Resolve-MaesterHostingPlan -Site $functionAppResource -Label 'Function App' -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -GetResource $getExactResource
@@ -295,7 +303,7 @@ $summaryLines += "Include web app: $($includeWebAppEffective.ToString().ToLower(
 $summaryLines += "Include Exchange: $includeExchangeFromEnv"
 $summaryLines += "Include Teams: $includeTeamsFromEnv"
 $summaryLines += "Include Azure: $includeAzureFromEnv"
-$summaryLines += "Permission profile: $PermissionProfile"
+$summaryLines += "Weekly schedule enabled after validation: $scheduleEnabled"
 $summaryLines += "Azure RBAC scopes: $azureScopesFromEnv"
 $summaryLines += "Exchange setup status: $exchangeSetupStatusFromEnv"
 $summaryLines += "Teams setup status: $teamsSetupStatusFromEnv"
@@ -337,7 +345,7 @@ $summaryLines += ""
 $summaryLines += '## How Components Interoperate'
 $summaryLines += '- Function App executes Maester tests on a weekly timer schedule (Sunday 9am UTC) and on-demand via admin trigger.'
 $summaryLines += '- Exact SHA-256 verified PowerShell modules are bundled in the Function App deployment package.'
-$summaryLines += '- Function App managed identity calls Microsoft Graph using the configured permission profile.'
+$summaryLines += '- Function App managed identity calls Microsoft Graph using approved application roles.'
 $summaryLines += '- Function App managed identity uploads gzip-compressed dated reports to storage container `archive` and `latest.html` to `latest`.'
 if ($webAppResource) {
   $summaryLines += '- Web App hosts the latest dashboard experience and is protected by Easy Auth + Entra security group restriction.'

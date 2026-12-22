@@ -102,7 +102,27 @@ $roles = foreach ($entry in $operationRoles.GetEnumerator()) {
   }
 }
 
+$missing = @($roles | Where-Object { -not $_.Granted })
+if (($missing | Where-Object Operation -EQ 'GET /v1.0/organization (report metadata)') -and
+    ($license = $missing | Where-Object Operation -EQ 'GET /v1.0/subscribedSkus (license discovery)')) {
+  # One Organization.Read.All approval covers both operations.
+  $shared = $license.Alternatives | Where-Object ApplicationRole -CEQ 'Organization.Read.All'
+  $license.ApplicationRole = $shared.ApplicationRole
+  $license.AppRoleId = $shared.AppRoleId
+}
+$requested = @($missing | Select-Object ApplicationRole, AppRoleId -Unique | Sort-Object ApplicationRole)
+$approval = [ordered]@{
+  TenantId = $TenantId
+  FunctionAppResourceId = $FunctionAppResourceId
+  PrincipalId = $PrincipalId
+  ClientId = $workerClientId
+  MicrosoftGraphResourcePrincipalId = $resourceId
+  RequestedRoles = $requested
+}
+$approvalBytes = [Text.Encoding]::UTF8.GetBytes(($approval | ConvertTo-Json -Compress -Depth 4))
 [pscustomobject]@{
+  ApprovalSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($approvalBytes)).ToLowerInvariant()
+  RequestedRoles = $requested
   TenantId = $TenantId
   FunctionAppResourceId = $FunctionAppResourceId
   PrincipalId = $PrincipalId

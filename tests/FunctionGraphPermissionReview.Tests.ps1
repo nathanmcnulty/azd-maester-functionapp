@@ -16,10 +16,12 @@ Describe 'Admin-guided Function Graph review' {
 
   BeforeEach {
     $env:FUNCTION_REVIEW_FOREIGN_FIXTURE = $null
+    $env:FUNCTION_REVIEW_EMPTY_FIXTURE = $null
     Mock Invoke-RestMethod {
       if ($Method -cne 'GET' -or $MaximumRedirection -ne 0 -or $Uri.Authority -cne 'graph.microsoft.com') { throw 'Unsafe Graph call' }
       if ($Uri.AbsolutePath -like '*appRoleAssignments') {
         $roles = if ($Uri.Query) { @($catalog[3]) } else { @($catalog[0], $catalog[1], $catalog[6]) }
+        if ($env:FUNCTION_REVIEW_EMPTY_FIXTURE) { $roles = @() }
         $rows = @(foreach ($role in $roles) {
           [pscustomobject]@{ principalId=$principal; resourceId=$fixtureGraphResourceId; appRoleId=$role.id }
         })
@@ -35,7 +37,20 @@ Describe 'Admin-guided Function Graph review' {
     }
   }
 
-  AfterEach { $env:FUNCTION_REVIEW_FOREIGN_FIXTURE = $null }
+  AfterEach {
+    $env:FUNCTION_REVIEW_FOREIGN_FIXTURE = $null
+    $env:FUNCTION_REVIEW_EMPTY_FIXTURE = $null
+  }
+
+  It 'uses one organization role for both missing operations on a fresh identity' {
+    $env:FUNCTION_REVIEW_EMPTY_FIXTURE = '1'
+    $result = & $review @binding
+    $result.RequestedRoles.Count | Should -Be 5
+    $result.RequestedRoles.ApplicationRole | Should -Contain 'Organization.Read.All'
+    $result.RequestedRoles.ApplicationRole | Should -Not -Contain 'LicenseAssignment.Read.All'
+    $result.ApprovalSha256 | Should -Match '^[0-9a-f]{64}$'
+  }
+
 
   It 'checks both pages and reports the precise missing role without requesting mail' {
     $result = & $review @binding

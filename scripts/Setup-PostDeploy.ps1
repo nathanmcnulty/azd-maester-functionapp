@@ -39,7 +39,10 @@ param(
   [ValidateSet('FC1', 'B1')]
   [string]$Plan,
 
-  [switch]$GraphPermissionReviewOnly
+  [switch]$GraphPermissionReviewOnly,
+
+  [ValidatePattern('^[0-9a-fA-F]{64}$')]
+  [string]$GraphPermissionApprovalSha256
 )
 
 Set-StrictMode -Version Latest
@@ -175,10 +178,42 @@ $graphReviewParameters = @{
 }
 $graphReview = & (Join-Path $PSScriptRoot 'Get-FunctionGraphPermissionReview.ps1') @graphReviewParameters
 if ($GraphPermissionReviewOnly) { return $graphReview }
-$missingRoles = @($graphReview.ReviewedOperations | Where-Object { -not $_.Granted })
-if ($missingRoles.Count -gt 0) {
-  $missing = ($missingRoles | ForEach-Object { "$($_.ApplicationRole) [$($_.AppRoleId)]" }) -join ', '
-  throw "Function '$($graphReview.FunctionAppResourceId)', tenant '$($graphReview.TenantId)', managed identity principal '$($graphReview.PrincipalId)' (client '$($graphReview.ClientId)') needs administrator review of these missing Microsoft Graph application roles: $missing. Run Setup-PostDeploy.ps1 -GraphPermissionReviewOnly for the operation map."
+if ($graphReview.RequestedRoles.Count -gt 0) {
+  $graphReview | ConvertTo-Json -Depth 6 | Write-Host
+  if ($GraphPermissionApprovalSha256) {
+    if ($GraphPermissionApprovalSha256 -ine $graphReview.ApprovalSha256) {
+      throw 'The Graph permission approval digest does not match the current Function identity and role request.'
+    }
+  }
+  else {
+    $phrase = "approve $($graphReview.ClientId)"
+    try { $confirmation = Read-Host "Type '$phrase' to grant the listed application roles" }
+    catch { $confirmation = $null }
+    if ($confirmation -cne $phrase) {
+      throw 'Graph consent is paused. Run Setup-PostDeploy.ps1 -GraphPermissionReviewOnly to review the exact request, or resume azd up interactively.'
+    }
+  }
+
+  $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+  $recheckedApp = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$($functionApp.id)?api-version=2023-12-01" -Headers $armHeaders
+  if ($recheckedApp.id -isnot [string] -or $recheckedApp.id -ine $functionApp.id -or
+      $recheckedApp.identity.principalId -isnot [string] -or $recheckedApp.identity.principalId -ine $principalId) {
+    throw 'The Function managed identity changed while Graph consent was pending.'
+  }
+  $currentReview = & (Join-Path $PSScriptRoot 'Get-FunctionGraphPermissionReview.ps1') @graphReviewParameters
+  if ($currentReview.ApprovalSha256 -cne $graphReview.ApprovalSha256) {
+    throw 'The Graph permission request changed while consent was pending. Review the new request.'
+  }
+  $grant = @{
+    TenantId = $TenantId
+    PrincipalObjectId = $principalId
+    AppRoleValues = @($graphReview.RequestedRoles.ApplicationRole)
+  }
+  & (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1') @grant
+  $afterGrant = & (Join-Path $PSScriptRoot 'Get-FunctionGraphPermissionReview.ps1') @graphReviewParameters
+  if ($afterGrant.RequestedRoles.Count -gt 0) {
+    throw 'The exact approved Graph assignments could not be verified. Worker deployment remains paused.'
+  }
 }
 Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'STORAGE_ACCOUNT_NAME' -Value $storageAccount.name
 
