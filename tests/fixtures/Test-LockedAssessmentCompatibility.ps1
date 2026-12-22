@@ -117,6 +117,11 @@ $cases = @(
   @{ Name = 'original-malformed'; Original = $true; Body = '{"value":null}'; Failure = $baselineError; Calls = 1 }
   @{ Name = 'original-ca-singleton'; Original = $true; Body = $empty; Members = 'm1'; Emergency = 'e1'; Failure = $baselineError; Calls = 1 }
   @{ Name = 'empty'; Body = $empty; Mdi = 'Skipped'; Reason = 'confirmedEmpty'; Calls = 1 }
+  @{ Name = 'empty-with-keys-member'; Body = '{"value":[],"Keys":[]}'; Mdi = 'Skipped'; Reason = 'confirmedEmpty'; Calls = 1 }
+  @{ Name = 'error-case-alias'; Body = '{"value":[],"ERROR":{"code":"SyntheticFailure"}}'; Reason = 'invalidCollection'; Calls = 1 }
+  @{ Name = 'continuation-case-alias'; Body = ('{"value":[],"@odata.NextLink":"' + $nextLink + '"}'); Reason = 'invalidCollection'; Calls = 1 }
+  @{ Name = 'keys-shadowing-error'; Body = '{"value":[],"Keys":[],"ERROR":{"code":"SyntheticFailure"}}'; Reason = 'invalidCollection'; Calls = 1 }
+  @{ Name = 'keys-shadowing-continuation'; Body = ('{"value":[],"Keys":[],"@odata.NextLink":"' + $nextLink + '"}'); Reason = 'invalidCollection'; Calls = 1 }
   @{ Name = 'singleton'; Body = $empty; Members = 'm1'; Emergency = 'e1'; Ca = 'member:m1,emergency:e1'; Mdi = 'Skipped'; Reason = 'confirmedEmpty'; Calls = 1 }
   @{ Name = 'member-only'; Body = $empty; Members = 'm1'; Ca = 'member:m1'; Mdi = 'Skipped'; Reason = 'confirmedEmpty'; Calls = 1 }
   @{ Name = 'emergency-only'; Body = $empty; Emergency = 'e1'; Ca = 'emergency:e1'; Mdi = 'Skipped'; Reason = 'confirmedEmpty'; Calls = 1 }
