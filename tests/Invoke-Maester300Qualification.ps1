@@ -36,6 +36,7 @@ try {
       'CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml', 'CandidateEngineNotRun'
       'Finding', 'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
       'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
+      'CandidateMatchingInvalidSkip', 'CandidateJsonAuthorizationLabelledFailed', 'CandidateUnknownResult',
       'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'
       foreach ($source in 'Json', 'Typed') {
         foreach ($mutation in 'ArrayRoot', 'ScalarRoot', 'NullRoot', 'ArraySelection', 'ScalarSelection',

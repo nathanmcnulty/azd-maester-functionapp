@@ -69,9 +69,6 @@ function ConvertFrom-Maester300Evidence {
     throw "Maester 3.0 $Source returned no executed controls."
   }
 
-  foreach ($row in $rows.Values) {
-    Assert-MaesterAssessmentRowHealth -Row $row -Format $row.Format
-  }
   [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows }
 }
 
@@ -148,6 +145,14 @@ function Invoke-Maester300Assessment {
         (($null -eq $row.ReasonCode) -xor ($null -eq $expected.ReasonCode)) -or
         ($null -ne $row.ReasonCode -and -not $ordinal.Equals($row.ReasonCode, $expected.ReasonCode))) {
       throw "Maester 3.0 JSON disagrees with pass-through for '$($row.Id)'."
+    }
+  }
+
+  # Classify contradictory projections before interpreting their operational
+  # records. Both matching projections must still independently pass health.
+  foreach ($evidence in $result, $json) {
+    foreach ($row in $evidence.Rows.Values) {
+      Assert-MaesterAssessmentRowHealth -Row $row -Format $row.Format
     }
   }
 
