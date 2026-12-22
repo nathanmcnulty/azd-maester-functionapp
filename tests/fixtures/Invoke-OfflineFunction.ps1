@@ -87,10 +87,13 @@ function Invoke-UnexpectedTransport {
 function Invoke-FixturePut {
   [CmdletBinding()]
   param($Method, $Uri, $Headers, $InFile, $ContentType)
-  if ($Method -ne 'Put' -or $Headers.Authorization -cne 'Bearer offline') { throw 'Unexpected report request.' }
   $target = [uri]$Uri
-  if ($target.Host -cnotin 'offlinefixture.blob.core.windows.net', 'offlinefixture.scm.azurewebsites.net') {
-    throw "Unexpected fixture destination '$Uri'."
+  $expectedToken = switch -CaseSensitive ($target.Host) {
+    'offlinefixture.blob.core.windows.net' { 'offline' }
+    'offlinefixture.scm.azurewebsites.net' { (New-FixtureWorkerArmToken $fixtureIdentity).Token | ConvertFrom-SecureString -AsPlainText }
+  }
+  if ($Method -ne 'Put' -or -not $expectedToken -or $Headers.Authorization -cne "Bearer $expectedToken") {
+    throw 'Unexpected report request.'
   }
   $content = [IO.File]::ReadAllBytes($InFile)
   if ($target.AbsolutePath -like '/archive/*') {

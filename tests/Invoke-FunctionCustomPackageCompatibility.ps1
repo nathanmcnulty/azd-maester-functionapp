@@ -53,7 +53,11 @@ Describe 'Inert reviewed package' {
     $end = $timer.IndexOf('# Authenticate and connect', [StringComparison]::Ordinal)
     if ($end -lt 0) { throw 'Could not locate the pre-authentication activation boundary.' }
     $activation = Join-Path $appRoot 'MaesterTimerTrigger/OfflineActivation.ps1'
-    @($timer.Substring(0, $end), '[bool]$customPackage', '} finally {}') | Set-Content -LiteralPath $activation
+    $releaseMonitor = '[Threading.Monitor]::Exit($assessmentLock)'
+    if ($timer.LastIndexOf($releaseMonitor, [StringComparison]::Ordinal) -le $end) {
+      throw 'Could not locate the worker identity lock release.'
+    }
+    @($timer.Substring(0, $end), '[bool]$customPackage', "} finally { $releaseMonitor }") | Set-Content -LiteralPath $activation
     $output = @(& $activation)
     $output[-1]
   }
