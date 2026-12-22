@@ -328,7 +328,18 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     $intent.plan | Should -BeExactly 'B1'
     $intent.sha256 | Should -BeExactly (Get-Content (Join-Path $env:RUNNER_TEST_TEMP_ROOT 'submitted.sha256')).ToLowerInvariant()
     $raw | Should -Not -Match ([regex]::Escape($message))
-    if (-not $IsWindows) {
+    if ($IsWindows) {
+      $acl = Get-Acl -LiteralPath $intentPath
+      $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+      $acl.AreAccessRulesProtected | Should -BeTrue
+      $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -BeExactly $sid.Value
+      $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+      $rules.Count | Should -Be 1
+      $rules[0].IdentityReference.Value | Should -BeExactly $sid.Value
+      $rules[0].FileSystemRights | Should -Be ([Security.AccessControl.FileSystemRights]::FullControl)
+      $rules[0].AccessControlType | Should -Be ([Security.AccessControl.AccessControlType]::Allow)
+    }
+    else {
       [IO.File]::GetUnixFileMode($intentPath) | Should -Be ([IO.UnixFileMode]'UserRead,UserWrite')
     }
   }
