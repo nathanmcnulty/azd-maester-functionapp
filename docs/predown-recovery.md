@@ -1,5 +1,9 @@
 # Resume Function teardown after partial role cleanup
 
+This procedure applies to legacy environments. If predown reports managed
+ownership evidence, preserve the records and use the reviewed ownership
+workflow for the selected environment.
+
 The predown hook attempts the existing cleanup steps before reporting any
 tracked role deletion failure. Some assignments may already be gone. A later
 DELETE can return 404 for an ID still tracked in the local environment.
