@@ -586,7 +586,8 @@ else { $plan }
     Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
       param($Binding,$Method,$ResourceId)
       if($ResourceId -like '*/providers/Microsoft.Authorization/roleAssignments'){return @{StatusCode=200;Value=@{value=@()}}}
-      return @{StatusCode=404;Value=$null}
+      $code = if ($ResourceId -match '/providers/') { 'ResourceNotFound' } else { 'ResourceGroupNotFound' }
+      return @{StatusCode=404;RawBody=(@{error=@{code=$code;target=$ResourceId}} | ConvertTo-Json -Compress)}
     }
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup { }
     Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup {

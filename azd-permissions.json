@@ -869,7 +869,7 @@
       "evidence": [
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1",
-          "sha256": "aff7487ce9733a83aafe92c1d1cd5687234e2b92cd0df98303927b51ab3ed979"
+          "sha256": "862b4a257f1224a8182aa62b44f8b4d8443a03748d4c4737f1076e89e856411e"
         },
         {
           "path": "scripts/Run-AzdPostDown.ps1",
@@ -891,7 +891,7 @@
       "evidence": [
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1",
-          "sha256": "aff7487ce9733a83aafe92c1d1cd5687234e2b92cd0df98303927b51ab3ed979"
+          "sha256": "862b4a257f1224a8182aa62b44f8b4d8443a03748d4c4737f1076e89e856411e"
         },
         {
           "path": "scripts/Run-AzdPostDown.ps1",
@@ -913,7 +913,7 @@
       "evidence": [
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1",
-          "sha256": "aff7487ce9733a83aafe92c1d1cd5687234e2b92cd0df98303927b51ab3ed979"
+          "sha256": "862b4a257f1224a8182aa62b44f8b4d8443a03748d4c4737f1076e89e856411e"
         },
         {
           "path": "scripts/Run-AzdPostDown.ps1",
@@ -935,7 +935,7 @@
       "evidence": [
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1",
-          "sha256": "aff7487ce9733a83aafe92c1d1cd5687234e2b92cd0df98303927b51ab3ed979"
+          "sha256": "862b4a257f1224a8182aa62b44f8b4d8443a03748d4c4737f1076e89e856411e"
         },
         {
           "path": "scripts/Run-AzdPostDown.ps1",
@@ -957,7 +957,7 @@
       "evidence": [
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1",
-          "sha256": "aff7487ce9733a83aafe92c1d1cd5687234e2b92cd0df98303927b51ab3ed979"
+          "sha256": "862b4a257f1224a8182aa62b44f8b4d8443a03748d4c4737f1076e89e856411e"
         },
         {
           "path": "scripts/Run-AzdPostDown.ps1",
@@ -979,7 +979,7 @@
       "evidence": [
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1",
-          "sha256": "aff7487ce9733a83aafe92c1d1cd5687234e2b92cd0df98303927b51ab3ed979"
+          "sha256": "862b4a257f1224a8182aa62b44f8b4d8443a03748d4c4737f1076e89e856411e"
         },
         {
           "path": "scripts/Run-AzdPostDown.ps1",

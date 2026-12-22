@@ -71,6 +71,7 @@ Describe 'Actual managed azd down wrappers (offline)' {
     $global:ManagedDownState = @{
       Root=$root; Tenant=$tenant; Subscription=$subscription; GroupId=$groupId; RuntimeId=$runtimeId; LockId=$lockId; Principal=$principal; Group=$null; ArmPresent=$false; RuntimePresent=$false
       Values=@{ AZURE_ENV_NAME='down-test'; AZURE_TENANT_ID=$tenant; AZURE_SUBSCRIPTION_ID=$subscription; AZURE_RESOURCE_GROUP='rg-down-test'; AZURE_LOCATION='eastus2' }
+      AbsenceCase='Typed'; AbsenceReads=[Collections.Generic.List[string]]::new()
       Locks=@($lockId); Graph=@{}; GraphDeletes=[Collections.Generic.List[string]]::new(); ArmDeletes=[Collections.Generic.List[string]]::new(); FailDeleteAt=0; DeleteAttempts=0; AuthChecks=0
       Retained=@{setupClient=$client;securityGroup='99999999-9999-4999-8999-999999999999';adoptedApplication='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'}
       Binding=@{ environmentName='down-test'; solutionName=$solution; tenantId=$tenant; subscriptionId=$subscription; resourceGroupId=$groupId; setupClientId=$client; runtimeResourceId=$runtimeId; runtimePrincipalId=$principal }
@@ -95,11 +96,49 @@ Describe 'Actual managed azd down wrappers (offline)' {
       }
       return @{StatusCode=if($s.ArmPresent){200}else{404};Value=$s.Group}
     }
-    Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
-      param($Binding,$Method,$ResourceId)
-      if ($Method -ne 'GET') { throw 'Unreviewed ARM authorization mutation' }
-      $s=$global:ManagedDownState
-      @{StatusCode=if($s.ArmPresent -or ($s.RuntimePresent -and $ResourceId -eq $s.RuntimeId)){200}else{404};Value=@{id=$ResourceId}}
+    & (Get-Module Maester-PreDownCleanup) {
+      function script:Get-AzCliAccessToken {
+        param($Resource, $SubscriptionId, $TenantId)
+        $s = $global:ManagedDownState
+        if ($Resource -cne 'https://management.azure.com/' -or
+            $SubscriptionId -cne $s.Subscription -or $TenantId -cne $s.Tenant) {
+          throw 'Unexpected ARM fixture authentication target.'
+        }
+        'offline-arm-token'
+      }
+      function script:Invoke-RestMethod {
+        param($Method, [uri]$Uri, $Headers, [switch]$SkipHttpErrorCheck, $StatusCodeVariable, $ResponseHeadersVariable, $ErrorAction)
+        $s = $global:ManagedDownState
+        if ($Method -cne 'GET' -or $Uri.Host -cne 'management.azure.com' -or
+            $Uri.AbsolutePath -cne $s.GroupId -or $Headers.Authorization -cne 'Bearer offline-arm-token') {
+          throw 'Unexpected ARM PreDown request.'
+        }
+        Set-Variable -Scope 1 -Name $StatusCodeVariable -Value $(if ($s.ArmPresent) { 200 } else { 404 })
+        Set-Variable -Scope 1 -Name $ResponseHeadersVariable -Value @{}
+        $s.Group
+      }
+      function script:Invoke-WebRequest {
+        param($Method, [uri]$Uri, $Headers, [switch]$SkipHttpErrorCheck, $MaximumRedirection, $ErrorAction)
+        $s = $global:ManagedDownState
+        $target = $Uri.AbsolutePath
+        if ($Method -cne 'GET' -or $Uri.Host -cne 'management.azure.com' -or
+            $target -cnotin @($s.GroupId, $s.RuntimeId) -or $MaximumRedirection -ne 0 -or
+            -not $SkipHttpErrorCheck -or $Headers.Authorization -cne 'Bearer offline-arm-token') {
+          throw 'Unexpected ARM absence request.'
+        }
+        $s.AbsenceReads.Add($target)
+        $isGroup = $target -ceq $s.GroupId
+        if ($s.ArmPresent -or (-not $isGroup -and $s.RuntimePresent)) {
+          return @{ StatusCode=200; Headers=@{}; Content='{}' }
+        }
+        $code = if ($isGroup) { 'ResourceGroupNotFound' } else { 'ResourceNotFound' }
+        $body = @{ error=@{ code=$code; target=$target } }
+        if ($isGroup -and $s.AbsenceCase -ceq 'AmbiguousGroup') { $body.error.code = 'NotFound' }
+        if (-not $isGroup -and $s.AbsenceCase -ceq 'ConflictingRuntime') {
+          $body.error = @{ code=$code; Keys=@('code'); target="$target-other" }
+        }
+        @{ StatusCode=404; Headers=@{}; Content=($body | ConvertTo-Json -Depth 4 -Compress) }
+      }
     }
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup { $global:ManagedDownState.AuthChecks++ }
     Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup {
@@ -174,6 +213,38 @@ Describe 'Actual managed azd down wrappers (offline)' {
     {Invoke-HostDown PostDown @{PlanOnly=$true}} | Should -Throw '*runtime resource still exists*'
     $global:ManagedDownState.AuthChecks | Should -Be 0
     $global:ManagedDownState.GraphDeletes.Count | Should -Be 0
+  }
+  It 'accepts typed absence from the exact group and Function GETs for a read-only plan' {
+    Register-MaesterExternalSetupStarted @infraArgs | Out-Null; Add-HostOwnedRole
+    $s = $global:ManagedDownState
+    $s.ArmPresent = $false
+    (Invoke-HostDown PostDown @{PlanOnly=$true}).PlanHash | Should -Match '^[a-f0-9]{64}$'
+    @($s.AbsenceReads | Select-Object -First 2) | Should -Be @($s.GroupId, $s.RuntimeId)
+    $s.GraphDeletes.Count | Should -Be 0
+    $s.ArmDeletes.Count | Should -Be 0
+  }
+  It 'preserves the receipt and journal when PostDown rejects <Case>' -ForEach @(
+    @{Case='AmbiguousGroup'; AfterApproval=$false},
+    @{Case='ConflictingRuntime'; AfterApproval=$false},
+    @{Case='ConflictingRuntime'; AfterApproval=$true}
+  ) {
+    Register-MaesterExternalSetupStarted @infraArgs | Out-Null; Add-HostOwnedRole
+    $s = $global:ManagedDownState
+    $s.ArmPresent = $false
+    $receipt = Join-Path $s.Root '.azure/down-test/maester-infrastructure-ownership.json'
+    $journal = Join-Path $s.Root '.azure/down-test/maester-setup-ownership.json'
+    $receiptHash = (Get-FileHash -LiteralPath $receipt).Hash
+    $journalHash = (Get-FileHash -LiteralPath $journal).Hash
+    $options = if ($AfterApproval) { @{ApprovedPlanHash=(Invoke-HostDown PostDown @{PlanOnly=$true}).PlanHash} }
+               else { @{PlanOnly=$true} }
+    $authBeforeRefusal = $s.AuthChecks
+    $s.AbsenceCase = $Case
+    { Invoke-HostDown PostDown $options } | Should -Throw '*exact absence could not be verified*'
+    $s.AuthChecks | Should -Be $authBeforeRefusal
+    $s.GraphDeletes.Count | Should -Be 0
+    $s.ArmDeletes.Count | Should -Be 0
+    (Get-FileHash -LiteralPath $receipt).Hash | Should -BeExactly $receiptHash
+    (Get-FileHash -LiteralPath $journal).Hash | Should -BeExactly $journalHash
   }
   It 'rejects default-No and stale postdown approval without authorization writes' {
     Register-MaesterExternalSetupStarted @infraArgs | Out-Null; Add-HostOwnedRole
