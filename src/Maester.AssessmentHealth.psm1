@@ -183,4 +183,47 @@ function Get-MaesterAssessmentEvidence {
   }
 }
 
-Export-ModuleMember -Function Assert-MaesterAssessmentRowHealth, Assert-MaesterPesterEngineEvidence, Get-MaesterAssessmentEvidence
+function Assert-Maester22EntitlementReads {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$TestsPath,
+    [AllowNull()][AllowEmptyCollection()][object[]]$InvocationErrors
+  )
+
+  if (-not $InvocationErrors) { return }
+  $module = Get-Module Maester | Where-Object Version -EQ ([version]'2.2.0')
+  if (-not $module) { return }
+  $suitePath = [IO.Path]::GetFullPath((Join-Path $TestsPath 'Maester/Entra'))
+  $modulePath = [regex]::Escape((Join-Path $module.ModuleBase 'Maester.psm1'))
+  $suitePrefix = [regex]::Escape($suitePath + [IO.Path]::DirectorySeparatorChar)
+  $pathOptions = if ($IsWindows) { '(?im)' } else { '(?m)' }
+  $testName = 'Test-MtEntitlementManagement(?:ValidResourceRoles|DeletedGroups|InactivePolicies|OrphanedResources)'
+  $wrapperFrame = "$pathOptions^at <ScriptBlock>, $suitePrefix(?<test>$testName)\.Tests\.ps1: line 3\r?$"
+  $requestFrame = "$pathOptions^at (?:Invoke-MtGraphRequestCache|Invoke-MtGraphRequest), ${modulePath}: line \d+\r?$"
+  $pagingFrame = "$pathOptions^at Complete-Result, ${modulePath}: line \d+\r?$"
+  # These exact Maester 2.2.0 lines read a single object the test can report
+  # as missing. A missing collection or continuation is incomplete evidence.
+  $missingObjectLines = @{
+    'Test-MtEntitlementManagementValidResourceRoles' = @(57939, 58018)
+    'Test-MtEntitlementManagementDeletedGroups' = @(56733, 56786, 56793, 56854, 56860)
+  }
+
+  foreach ($record in $InvocationErrors) {
+    if ($record -isnot [Management.Automation.ErrorRecord] -or $record.ScriptStackTrace -cnotmatch $requestFrame) { continue }
+    $wrapper = [regex]::Match($record.ScriptStackTrace, $wrapperFrame)
+    if (-not $wrapper.Success) { continue }
+    $test = $wrapper.Groups['test'].Value
+    $exception = $record.Exception
+    $status = if ($exception -is [Net.Http.HttpRequestException]) { $exception.StatusCode }
+    if ($null -eq $status -and $exception.GetType().FullName -ceq 'Microsoft.Graph.PowerShell.Authentication.Helpers.HttpResponseException') {
+      $status = $exception.Response?.StatusCode
+    }
+    if ($status -eq [Net.HttpStatusCode]::NotFound -and $missingObjectLines.ContainsKey($test) -and
+        $record.ScriptStackTrace -cnotmatch $pagingFrame -and
+        $record.ScriptStackTrace -cmatch "$pathOptions^at ${test}, ${modulePath}: line (?<line>\d+)\r?$" -and
+        [int]$Matches.line -in $missingObjectLines[$test]) { continue }
+    throw 'assessment.entitlementReadIncomplete'
+  }
+}
+
+Export-ModuleMember -Function Assert-MaesterAssessmentRowHealth, Assert-MaesterPesterEngineEvidence, Get-MaesterAssessmentEvidence, Assert-Maester22EntitlementReads
