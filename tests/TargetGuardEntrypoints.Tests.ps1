@@ -88,6 +88,16 @@ if ($command -eq 'functionapp config appsettings list') {
     [Console]::WriteLine('synthetic-private-settings-payload')
     exit 0
   }
+  if ($env:TARGET_GUARD_FIXTURE_CASE -eq 'ignorable-initial-worker-binding' -and -not (Test-Path $bindingPath)) {
+    $lookalike = 'func-test:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333' + [char]0x00ad
+    ConvertTo-Json -InputObject @($lookalike) -Compress
+    exit 0
+  }
+  if ($env:TARGET_GUARD_FIXTURE_CASE -eq 'ignorable-worker-readback' -and (Test-Path $bindingPath)) {
+    $lookalike = (Get-Content -LiteralPath $bindingPath -Raw).Trim() + [char]0x00ad
+    ConvertTo-Json -InputObject @($lookalike) -Compress
+    exit 0
+  }
   if ((Test-Path $bindingPath) -and $env:TARGET_GUARD_FIXTURE_CASE -eq 'timed-out-worker-readback') {
     Start-Sleep -Seconds 300
   }
@@ -209,6 +219,8 @@ Describe 'Actual direct ZIP entrypoint target guards' {
     @{ Scenario = 'lost-worker-unreadable'; Upload = $false }
     @{ Scenario = 'timed-out-worker-ack'; Upload = $true }
     @{ Scenario = 'timed-out-worker-readback'; Upload = $false }
+    @{ Scenario = 'ignorable-worker-readback'; Upload = $false }
+    @{ Scenario = 'ignorable-initial-worker-binding'; Upload = $true }
   ) {
     $result = Invoke-TargetGuardEntrypoint -EntryPoint Deploy -Scenario $Scenario
     $result.ExitCode | Should -Be $(if ($Upload) { 0 } else { 1 }) -Because $result.Output

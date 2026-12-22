@@ -37,8 +37,9 @@ If deployment needs to change `MAESTER_WORKER_IDENTITY`, it writes a private
 The record contains the target resource ID, UTC time, setting name and the
 desired value's SHA-256. The CLI's settings output stays out of the log.
 
-A bounded read of that exact setting must match the freshly verified Function
-identity before ZIP submission. This also reconciles a missing acknowledgement.
+The settings attempt and each read use the shorter of 30 seconds or the
+configured deployment timeout. Readback must match the freshly verified
+Function identity exactly before ZIP submission. This also reconciles a missing acknowledgement.
 If readback fails or differs, stop and keep the settings intent and package
 for private reconciliation. Verify the exact target and setting before retrying.
 Updating the setting can restart the Function. The settings intent and ZIP

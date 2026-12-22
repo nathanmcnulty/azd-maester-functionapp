@@ -472,7 +472,7 @@ try {
   $bindingTimeoutSeconds = [Math]::Min(30, $DeploymentTimeoutSeconds)
   $bindingIntentPath = $null
   $bindingWriteAcknowledged = $true
-  if ((Get-StagedFunctionWorkerBinding) -cne $binding) {
+  if (-not [string]::Equals((Get-StagedFunctionWorkerBinding), $binding, [StringComparison]::Ordinal)) {
     $bindingIntentPath = "$zipPath.worker-identity-intent.json"
     Write-FunctionDeploymentIntent -Path $bindingIntentPath -Record ([ordered]@{
       schemaVersion = 1
@@ -500,7 +500,7 @@ try {
   }
   try { $readBackBinding = Get-StagedFunctionWorkerBinding }
   catch { throw 'The Function app identity binding was not confirmed before ZIP deployment. Verify its setting before retrying.' }
-  if ($readBackBinding -cne $binding) {
+  if (-not [string]::Equals($readBackBinding, $binding, [StringComparison]::Ordinal)) {
     throw 'The Function app identity binding was not confirmed before ZIP deployment. Verify its setting before retrying.'
   }
   if (-not $bindingWriteAcknowledged) {

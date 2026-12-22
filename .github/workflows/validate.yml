@@ -145,6 +145,6 @@ jobs:
           }
           $settings = Invoke-Pester -Path ./tests/TargetGuardEntrypoints.Tests.ps1 `
             -FullNameFilter '*reconciles a single worker settings attempt*' -PassThru
-          if ($settings.Result -ne 'Passed' -or $settings.PassedCount -ne 5) {
+          if ($settings.Result -ne 'Passed' -or $settings.PassedCount -ne 7) {
             throw 'Every Windows worker identity reconciliation control must run and pass.'
           }
