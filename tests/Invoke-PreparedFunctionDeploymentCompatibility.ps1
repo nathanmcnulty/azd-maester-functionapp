@@ -43,14 +43,19 @@ switch ($args[0..1] -join ' ') {
       Set-Content -LiteralPath $countPath -Value 'read'
     }
     @{
-      id = "$scope/sites/func-test"; kind = 'functionapp'; planId = $plan
+      id = "$scope/sites/func-test"; planId = $plan
+      kind = if ($env:FIXTURE_MODE -eq 'WindowsSite') { 'functionapp' } else { 'functionapp,linux' }
       identity = @{ type = 'SystemAssigned'; tenantId = $tenant; principalId = $principal }
     } | ConvertTo-Json -Depth 3 -Compress
     exit 0
   }
   'appservice plan' {
     if ($args[2] -cne 'show' -or $args[4] -cne $plan) { exit 8 }
-    @{ id = $plan; sku = if ($env:FIXTURE_MODE -in 'TargetPlan','FlexSuccess') { 'FC1' } else { 'B1' } } | ConvertTo-Json -Compress
+    @{
+      id = $plan
+      sku = if ($env:FIXTURE_MODE -in 'TargetPlan','FlexSuccess') { 'FC1' } else { 'B1' }
+      linux = $env:FIXTURE_MODE -ne 'WindowsPlan'
+    } | ConvertTo-Json -Compress
     exit 0
   }
 }
@@ -84,7 +89,7 @@ exit 0
     PreparedSourceRevision = $revision; PreparedModulePackageDirectory = $ModulePackageDirectory
     DeploymentTimeoutSeconds = 5
   }
-  foreach ($mode in 'Success','FlexSuccess','Cancel','Stale','StaleSnapshot','WrongDigest','WrongManifest','WrongRevision','WrongPlan','TargetPlan') {
+  foreach ($mode in 'Success','FlexSuccess','Cancel','Stale','StaleSnapshot','WrongDigest','WrongManifest','WrongRevision','WrongPlan','TargetPlan','WindowsSite','WindowsPlan') {
     $casePath = Join-Path $work $mode
     $env:FIXTURE_CASE = $casePath
     $env:FIXTURE_MODE = $mode
@@ -118,6 +123,8 @@ exit 0
       'WrongRevision' { 'checkout does not match' }
       'WrongPlan' { 'manifest differs' }
       'TargetPlan' { 'differs from the approved package plan' }
+      'WindowsSite' { 'requires a Linux Function app' }
+      'WindowsPlan' { 'requires a Linux hosting plan' }
     }
     try {
       $manifestBefore = (Get-FileHash -LiteralPath $callerManifest).Hash

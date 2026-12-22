@@ -339,18 +339,24 @@ function Get-FunctionWorkerBinding {
     throw 'The Function app system-assigned identity does not match the selected deployment.'
   }
   if ($deployPrepared) {
+    if ('linux' -notin ($site['kind'] -split ',\s*')) {
+      throw 'Prepared deployment requires a Linux Function app.'
+    }
     $planId = $site['planId']
     $scope = [regex]::Escape("/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName")
     if ($planId -isnot [string] -or $planId -notmatch "\A$scope/providers/Microsoft\.Web/serverfarms/[A-Za-z0-9-]+\z") {
       throw 'The prepared deployment hosting plan is outside the selected scope or missing.'
     }
     $planJson = & $azPath appservice plan show --ids $planId --subscription $SubscriptionId `
-      --query '{id:id,sku:sku.name}' --output json --only-show-errors 2>$null
+      --query '{id:id,sku:sku.name,linux:reserved}' --output json --only-show-errors 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $planJson) { throw 'Could not verify the prepared deployment hosting plan.' }
     $actualPlan = ($planJson -join "`n") | ConvertFrom-Json -AsHashtable -NoEnumerate
     if ($actualPlan -isnot [Collections.IDictionary] -or $actualPlan['id'] -isnot [string] -or $actualPlan['id'] -ine $planId -or
         $actualPlan['sku'] -isnot [string] -or $actualPlan['sku'] -ine $Plan) {
       throw 'The Function hosting plan differs from the approved package plan.'
+    }
+    if ($actualPlan['linux'] -isnot [bool] -or -not $actualPlan['linux']) {
+      throw 'Prepared deployment requires a Linux hosting plan.'
     }
   }
   [pscustomobject]@{

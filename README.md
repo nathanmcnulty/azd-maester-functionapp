@@ -240,7 +240,7 @@ expected tenant, subscription, Function app and system-assigned principal.
 ```
 
 The script verifies a private snapshot by independently rebuilding the ZIP
-and manifest. It checks the Function identity and attached plan before
+and manifest. It checks the Linux Function identity and attached Linux plan before
 submission, then hashes the exact transport ZIP and records submission intent.
 The caller's original ZIP and manifest remain in place. A confirmed CLI result
 removes the temporary snapshot. An unconfirmed submission retains its private
@@ -248,4 +248,4 @@ ZIP and intent for reconciliation before another attempt. The intent records
 what was prepared for submission. Verify the remote result separately.
 
 This opt-in accepts the standard locked package. Approved custom and drift
-packages use their own entrypoints and cannot be combined with these inputs.
+packages use their own arguments and cannot be combined with these inputs.
