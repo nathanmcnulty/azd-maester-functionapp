@@ -20,9 +20,14 @@ trusted SWA publisher.
 On an explicitly enabled deployment, the Function identity receives
 contributor access scoped to the dedicated, key-disabled
 `viewer-projection` container. A normal scheduled invocation checks
-the target against its verified worker tenant and environment, qualifies
+the target against its verified worker tenant, environment, and provisioned
+Function and assessment storage names. It qualifies
 the report against the locked 2.2.0 template, and uses the canonical conditional
-pointer protocol with the verified Azure profile. On-demand validation and
+pointer protocol with the verified Azure profile. The storage callback checks
+the secure token audience, tenant, principal and client before Blob operations
+and rechecks the local binding before returning a publication receipt. These
+checks use the worker configuration and token without an ARM settings read.
+On-demand validation and
 approved custom and drift packages skip this publication route.
 
 The viewer still requires its own read-only identity, immutable image pair,

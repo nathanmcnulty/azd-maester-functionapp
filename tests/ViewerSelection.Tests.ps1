@@ -50,6 +50,8 @@ Describe 'Caddy source guards' {
       ProjectionAccount = 'projectionfixture'
       TenantId = '11111111-1111-4111-8111-111111111111'
       EnvironmentName = 'fixture'
+      PrincipalId = '33333333-3333-4333-8333-333333333333'
+      ClientId = '44444444-4444-4444-8444-444444444444'
       AzProfile = @{ Context = @{ Account = @{ Type = 'ManagedService' }; Tenant = @{ Id = '22222222-2222-4222-8222-222222222222' } } }
       RunId = [guid]::NewGuid()
       RunStartedAtUtc = [datetimeoffset]::UtcNow

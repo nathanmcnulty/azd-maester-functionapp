@@ -804,6 +804,7 @@ if ($publishCaddyProjection) {
   $viewerPublisher = Join-Path $PSScriptRoot '../MaesterViewer/Publish-FunctionCaddyProjection.ps1'
   $result = & $viewerPublisher -ReportPath $outputHtmlPath -TemplatePath (Join-Path $moduleRoot 'assets/ReportTemplate.html') `
     -ProjectionAccount $caddyProjectionAccount -TenantId $workerIdentity['tenantId'] -AzProfile $workerAzProfile `
+    -PrincipalId $workerIdentity['principalId'] -ClientId $armClientId `
     -EnvironmentName $env:CADDY_PROJECTION_ENVIRONMENT -RunId $caddyRunId -RunStartedAtUtc $assessmentStartedAtUtc
   Write-Step "Caddy projection: $($result.disposition)"
 }

@@ -69,6 +69,7 @@ jobs:
             }
             # The harness verifies archive hashes before loading the locked modules and uses synthetic transport.
             ./tests/Invoke-FunctionCustomPackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
+            ./tests/Invoke-FunctionCaddyPublisherCompatibility.ps1 -ModulePackageDirectory $packageDirectory
           }
           finally { Remove-Item -LiteralPath $packageDirectory -Recurse -Force }
       - name: Parse PowerShell
