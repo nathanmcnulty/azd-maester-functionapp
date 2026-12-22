@@ -288,12 +288,11 @@ $isCustomValidation = [bool]($approvedCustomManifestSha256 -and $ValidationId)
 $ownsValidationClaim = $false
 $successReceiptAttempted = $false
 $privateTestsPath = $null
-$assessmentLock = [AppDomain]::CurrentDomain
-$assessmentLockHeld = $false
-try {
+$assessmentLock = [string]::Intern('azd-maester-functionapp.worker-assessment')
 # Azure and Graph SDK context and the locked drift selector are shared by worker
 # runspaces. Keep them bound through assessment, publication, and optional mail.
-[Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)
+[Threading.Monitor]::Enter($assessmentLock)
+try {
 if ($ApprovedDrift) {
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.FunctionDrift.psm1') -Force -ErrorAction Stop
   Import-Module (Join-Path $functionPackageRoot 'MaesterDrift/Maester.DriftInputs.psm1') -Force -ErrorAction Stop
@@ -810,6 +809,6 @@ finally {
     }
   }
   finally {
-    if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }
+    [Threading.Monitor]::Exit($assessmentLock)
   }
 }

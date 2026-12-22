@@ -59,7 +59,7 @@ if ($Scenario -ceq 'LegacyIdentityMissingBinding') { $env:MAESTER_WORKER_IDENTIT
 function Connect-FixtureAzAccount {
   param([switch]$Identity, $Tenant, $Scope, [switch]$SkipContextPopulation, $ErrorAction)
   if (-not $Identity -or $Tenant -cne $fixtureIdentity.tenantId -or $Scope -cne 'Process' -or
-      -not $SkipContextPopulation -or -not [Threading.Monitor]::IsEntered([AppDomain]::CurrentDomain) -or $ErrorAction -ne 'Stop') { throw 'Unsafe fixture ARM connection.' }
+      -not $SkipContextPopulation -or -not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment')) -or $ErrorAction -ne 'Stop') { throw 'Unsafe fixture ARM connection.' }
   $fixtureProfile
 }
 function Get-FixtureToken {
@@ -136,9 +136,10 @@ function Connect-FixtureGraph {
     Invoke-UnexpectedTransport
   }
   if (-not $Identity -or $Environment -cne 'Global' -or $ContextScope -cne 'Process' -or
-      -not $NoWelcome -or -not [Threading.Monitor]::IsEntered([AppDomain]::CurrentDomain) -or $ErrorAction -ne 'Stop') { throw 'Unsafe fixture Graph connection.' }
+      -not $NoWelcome -or -not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment')) -or $ErrorAction -ne 'Stop') { throw 'Unsafe fixture Graph connection.' }
 }
 function global:Get-FixtureGraphContext {
+  if ($script:fixtureGraphDisconnected) { return }
   $override = switch -Exact ($Scenario) {
     'LegacyIdentityForeignGraphClient' { @{ ClientId = '00000000-0000-4000-8000-000000000009' } }
     'LegacyIdentityForeignGraphTenant' { @{ TenantId = '00000000-0000-4000-8000-000000000009' } }
@@ -369,7 +370,9 @@ Describe 'Offline controls' {
     if ($pack.Count -ne 1 -or -not $pack[0].BuiltIn -or $pack[0].Status -cne 'Ready' -or $pack[0].Tests -le 0) {
       throw 'The packaged Zero Trust pack was not discovered.'
     }
-    $builtIn = Maester\Invoke-Maester @PSBoundParameters -DryRun -TestId 'MT.1068', 'MT.1069'
+    $script:fixtureGraphDisconnected = $true
+    try { $builtIn = Maester\Invoke-Maester @PSBoundParameters -DryRun -TestId 'MT.1068', 'MT.1069' }
+    finally { $script:fixtureGraphDisconnected = $false }
     foreach ($id in 'MT.1068', 'MT.1069') {
       $row = @($builtIn.Tests | Where-Object Id -CEQ $id)
       if ($row.Count -ne 1 -or $row[0].Format -cne 'Native' -or $row[0].ReasonCode -cne 'ServiceNotConnected') {

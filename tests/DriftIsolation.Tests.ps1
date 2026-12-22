@@ -37,10 +37,10 @@ Describe 'Default-disabled drift isolation' {
         [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') | Should -BeNullOrEmpty
     }
     It 'holds process context through SDK sign-in, assessment, and mail across two runspaces' {
-        $lockStart = $script:runner.IndexOf('$assessmentLock = [AppDomain]::CurrentDomain')
-        $enter = '[Threading.Monitor]::Enter($assessmentLock, [ref]$assessmentLockHeld)'
+        $lockStart = $script:runner.IndexOf('$assessmentLock = [string]::Intern(''azd-maester-functionapp.worker-assessment'')')
+        $enter = '[Threading.Monitor]::Enter($assessmentLock)'
         $lockEnd = $script:runner.IndexOf($enter, $lockStart)
-        $exit = 'if ($assessmentLockHeld) { [Threading.Monitor]::Exit($assessmentLock) }'
+        $exit = '[Threading.Monitor]::Exit($assessmentLock)'
         $connect = 'Connect-MgGraph -Identity -Environment Global -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null'
         $send = '$null = Send-MtMail -MaesterResults $maesterResult -Recipient $MailRecipient -UserId $MailRecipient -ErrorAction Stop'
         if ($script:runner.IndexOf($connect, $lockEnd) -lt 0 -or $script:runner.IndexOf($send, $lockEnd) -lt 0 -or
@@ -49,6 +49,7 @@ Describe 'Default-disabled drift isolation' {
         }
         $block = @(
             $script:runner.Substring($lockStart, $lockEnd + $enter.Length - $lockStart)
+            'try {'
             $connect
             $script:invokeBlock.ToString()
             $send

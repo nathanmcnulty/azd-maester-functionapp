@@ -29,7 +29,7 @@ foreach ($app in $BaselineApp, $CustomApp) {
 
 @'
 function Invoke-MaesterFunctionCustomAssessment($Package, $BuiltInTestsPath, $InvokeParameters, [switch]$UseLockedTestCompatibility) {
-  if (-not [Threading.Monitor]::IsEntered([AppDomain]::CurrentDomain)) { throw 'Custom assessment lost its identity lock.' }
+  if (-not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment'))) { throw 'Custom assessment lost its identity lock.' }
   if (-not $UseLockedTestCompatibility) {
     throw 'Approved custom assessment did not enable locked test compatibility.'
   }
@@ -65,7 +65,7 @@ function Invoke-FixtureMaester {
   [CmdletBinding()]
   param($Path, $OutputFolder, $PesterConfiguration, $OutputFolderFileName, [switch]$NonInteractive, [switch]$PassThru,
     [switch]$DisableTelemetry, [switch]$SkipVersionCheck, [switch]$UseLockedTestCompatibility)
-  if (-not [Threading.Monitor]::IsEntered([AppDomain]::CurrentDomain)) { throw 'Ordinary assessment lost its identity lock.' }
+  if (-not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment'))) { throw 'Ordinary assessment lost its identity lock.' }
   if ($PSBoundParameters.ContainsKey('UseLockedTestCompatibility')) {
     throw 'Ordinary assessment received the custom compatibility switch.'
   }
@@ -182,13 +182,14 @@ try {
     }
     $requests.Failure = $null
     $ordinaryRunsBefore = $requests.OutputFolders.Count
+    if ([Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment'))) { throw "$case started with the identity lock already held." }
     if ($case.EndsWith('Timer')) {
       $output = @(& "$app/MaesterTimerTrigger/run.ps1" -Timer @{ IsPastDue = $false })
     }
     else {
       $output = @(Invoke-FixtureValidation $invocation)
     }
-    if ([Threading.Monitor]::IsEntered([AppDomain]::CurrentDomain)) { throw 'The worker retained its identity lock after returning.' }
+    if ([Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment'))) { throw "$case retained its identity lock after returning ($($requests.Failure))." }
     if ($requests.Failure -cne $expectedFailure -or ($expectedFailure -and $output -match 'Function trigger completed successfully')) {
       throw "$case had unexpected completion: $($requests.Failure)"
     }
@@ -260,6 +261,7 @@ try {
       $requests.Tokens.Clear()
       $requests.Failure = $null
       $replayOutput = @(Invoke-FixtureValidation ([guid]::NewGuid().ToString('D')))
+      if ([Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment'))) { throw "$case replay retained the identity lock." }
       if ($requests.Failure -cne 'Synthetic precondition failure' -or
           $replayOutput -match 'Running Invoke-Maester|Function trigger completed successfully' -or
           $requests.Puts.Count -ne 1 -or $requests.Puts[0].Path -cne $claimPath -or
