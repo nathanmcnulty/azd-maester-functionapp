@@ -223,3 +223,29 @@ each ZIP member's SHA-256 and attributes. Verification rebuilds from the
 approved Git commit and checksum-pinned archives, then compares both files.
 Use the same platform, PowerShell and .NET versions, and file creation modes
 for byte-for-byte comparison. The offline command has no deployment step.
+
+#### Submit an approved offline package
+
+For a separately authorized deployment, use the explicit prepared-package
+inputs. Set the digest and revision from the operator's approval record.
+Use the approved plan and module switches from the offline build, plus the
+expected tenant, subscription, Function app and system-assigned principal.
+
+```powershell
+./scripts/Deploy-FunctionCode.ps1 -SubscriptionId $subscriptionId -TenantId $tenantId `
+  -ResourceGroupName $resourceGroup -FunctionAppName $functionApp `
+  -ExpectedPrincipalId $principalId -Plan FC1 `
+  -PreparedPackageDirectory ./review-package -PreparedPackageSha256 $approvedSha256 `
+  -PreparedSourceRevision $approvedRevision -PreparedModulePackageDirectory ./locked-archives
+```
+
+The script verifies a private snapshot by independently rebuilding the ZIP
+and manifest. It checks the Linux Function identity and attached Linux plan before
+submission, then hashes the exact transport ZIP and records submission intent.
+The caller's original ZIP and manifest remain in place. A confirmed CLI result
+removes the temporary snapshot. An unconfirmed submission retains its private
+ZIP and intent for reconciliation before another attempt. The intent records
+what was prepared for submission. Verify the remote result separately.
+
+This opt-in accepts the standard locked package. Approved custom and drift
+packages use their own arguments and cannot be combined with these inputs.

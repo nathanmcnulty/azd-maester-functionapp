@@ -89,6 +89,7 @@ jobs:
             }
             # The harness verifies archive hashes before loading the locked modules and uses synthetic transport.
             ./tests/Invoke-FunctionInspectablePackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
+            ./tests/Invoke-PreparedFunctionDeploymentCompatibility.ps1 -ModulePackageDirectory $packageDirectory
             ./tests/Invoke-FunctionCustomPackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
           }
           finally { Remove-Item -LiteralPath $packageDirectory -Recurse -Force }
