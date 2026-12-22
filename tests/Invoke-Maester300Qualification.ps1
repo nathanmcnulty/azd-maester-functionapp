@@ -55,6 +55,8 @@ try {
     }
     else {
       'Rollback', 'LegacyEmittedError', 'LegacyAuthorization', 'LegacyStructuredError', 'LegacyIncomplete'
+      'LegacyIdentityMissingBinding', 'LegacyIdentityForeignArmPrincipal', 'LegacyIdentityForeignGraphClient', 'LegacyIdentityTenantOnly'
+      'LegacyIdentityForeignArmAudience', 'LegacyIdentityForeignSubscription', 'LegacyIdentityForeignGraphTenant', 'LegacyIdentityDelegatedGraph'
       'LegacyRecommendationEmpty', 'LegacyRecommendationComplete', 'LegacyRecommendationFirstDenied',
       'LegacyRecommendationLateDenied', 'LegacyRecommendationLicenseDenied', 'LegacyRecommendationMalformed',
       'LegacyRecommendationForeignContinuation', 'LegacyRecommendationRepeatedPage'

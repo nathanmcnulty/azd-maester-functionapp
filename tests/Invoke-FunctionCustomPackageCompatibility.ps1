@@ -53,7 +53,11 @@ Describe 'Inert reviewed package' {
     $end = $timer.IndexOf('# Authenticate and connect', [StringComparison]::Ordinal)
     if ($end -lt 0) { throw 'Could not locate the pre-authentication activation boundary.' }
     $activation = Join-Path $appRoot 'MaesterTimerTrigger/OfflineActivation.ps1'
-    @($timer.Substring(0, $end), '[bool]$customPackage', '} finally {}') | Set-Content -LiteralPath $activation
+    $releaseMonitor = '[Threading.Monitor]::Exit($assessmentLock)'
+    if ($timer.LastIndexOf($releaseMonitor, [StringComparison]::Ordinal) -le $end) {
+      throw 'Could not locate the worker identity lock release.'
+    }
+    @($timer.Substring(0, $end), '[bool]$customPackage', "} finally { $releaseMonitor }") | Set-Content -LiteralPath $activation
     $output = @(& $activation)
     $output[-1]
   }
@@ -234,7 +238,7 @@ Describe 'Private block marker' {
   }
   $reportIsolation = & (Join-Path $PSScriptRoot 'fixtures/Test-CustomValidationPublication.ps1') `
     -BaselineApp $baselineRoot -CustomApp $customRoot -SyntheticTests $synthetic -Tenant $tenant -Subscription $subscription
-  $expectedPublication = @('OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'ArchiveFailure')
+  $expectedPublication = @('OrdinaryTimer', 'OrdinaryValidation', 'CustomTimer', 'CustomValidation', 'CustomTenantOnlyValidation', 'ArchiveFailure')
   $expectedReplay = @('ReceiptUploadFailure', 'ReceiptResponseLost', 'ClaimResponseLost')
   $expectedDiagnostic = @('AssessmentInvalid')
   if (($reportIsolation -join ',') -cne (($expectedPublication + $expectedReplay + $expectedDiagnostic) -join ',')) {
@@ -256,9 +260,9 @@ Describe 'Private block marker' {
     LifecycleFailure = $lifecycleFailure
     LifecycleDiagnostics = $lifecycleMessages
     LockedTestCompatibility = $lockedCompatibility
-    ReportIsolation = $reportIsolation[0..4]
-    ReplayControls = @($reportIsolation[3..7])
-    DiagnosticReceipt = $reportIsolation[8]
+    ReportIsolation = $expectedPublication
+    ReplayControls = @('CustomValidation', 'CustomTenantOnlyValidation', 'ArchiveFailure') + $expectedReplay
+    DiagnosticReceipt = $expectedDiagnostic[0]
     TransportAttempts = $global:FunctionCustomTransportAttempts
     CleanedPrivateStaging = $true
   } | ConvertTo-Json -Depth 7

@@ -328,7 +328,7 @@ Describe 'Mixed Maester build refusal through Function wrappers' {
       Should -BeExactly 'Auth=0, Token=0, Publication=0, Receipt=0'
   }
 
-  It 'writes a correlated failed receipt for worker-shaped <Dispatch> metadata with incompatible mail settings' -ForEach @(
+  It 'rejects incompatible mail before identity verification or receipt publication for <Dispatch> metadata' -ForEach @(
     @{ Dispatch = 'manual'; BindingMetadata = @{} }
     @{ Dispatch = 'queue'; BindingMetadata = @{
         Id = 'cb829194-a967-4b65-8f7f-9a6308626610'
@@ -350,13 +350,7 @@ Describe 'Mixed Maester build refusal through Function wrappers' {
     { & "$app/MaesterValidationTrigger/run.ps1" -ValidationRequest $request -TriggerMetadata $metadata } |
       Should -Throw -ExpectedMessage 'Mail must be disabled for the Maester 3.0 qualification build.'
     "Auth=$($attempts.Auth), Token=$($attempts.Token), Publication=$($attempts.Publication), Receipt=$($attempts.Receipt)" |
-      Should -BeExactly 'Auth=0, Token=1, Publication=1, Receipt=1'
-    $attempts.Uri | Should -BeExactly "https://syntheticstorage.blob.core.windows.net/validation/$request.json"
-    $receipt = $attempts.Body | ConvertFrom-Json
-    $receipt.schemaVersion | Should -Be 1
-    $receipt.validationId | Should -BeExactly $request
-    $receipt.invocationId | Should -BeExactly $invocation
-    $receipt.status | Should -BeExactly 'Failed'
+      Should -BeExactly 'Auth=0, Token=0, Publication=0, Receipt=0'
   }
 
   It 'rejects <Scenario> before auth, claim, publication, or receipt' -ForEach @(

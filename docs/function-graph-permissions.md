@@ -2,6 +2,8 @@
 
 The Function uses the system-assigned identity provisioned by Bicep. The same principal receives Blob Data Contributor on solution storage. Microsoft Graph application roles and Azure Storage data-plane roles are distinct. Attaching a user-assigned identity does not select it for these operations.
 
+Before uploading the worker ZIP, the maintained deployment command reads the exact site and stages its system-assigned principal, tenant and subscription in the `MAESTER_WORKER_IDENTITY` app setting. In the azd flow it also checks that the live principal is the one reviewed by the consent step. The command updates only this setting and verifies the result before upload. Changing an app setting can restart an existing Function before the ZIP is submitted. Coordinate the update with any active schedule and avoid concurrent configuration writes during deployment. Raw ZIP uploads need that binding already staged. The worker opens fresh ARM and Graph managed-identity sessions, checks the ARM token principal against the staged identity, and matches Graph's effective client and tenant to the verified ARM identity. For a tenant-only ARM context, the deployment setting supplies the subscription. When ARM provides a subscription context, it must match. If the binding is missing, stale, or mismatched, the worker stops before assessment, claim or report publication. Inspect the Function worker logs for failures before identity verification, since the worker cannot yet write a validation receipt.
+
 Provisioning creates the Azure resources and system-assigned principal before post-provision can inspect its Graph assignments. Post-provision stops before ZIP deployment when the operation floor is missing. From the matching azd project, run:
 
 ```powershell

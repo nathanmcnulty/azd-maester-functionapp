@@ -13,6 +13,7 @@ $env:MAESTER_PACK_LOCK = $null
 $env:MAESTER_PACK_POLICY = $null
 $env:MAESTER_PACK_HOME = "$Workspace/packs"
 $env:STORAGE_ACCOUNT_NAME = 'offlinefixture'
+$env:WEBSITE_SITE_NAME = 'offlinefixture'
 $env:WEB_APP_NAME = 'offlinefixture'
 $env:WEB_APP_RESOURCE_GROUP_NAME = 'offline'
 $env:INCLUDE_EXCHANGE = (-not $CoreModulesOnly).ToString().ToLowerInvariant()
@@ -47,8 +48,41 @@ $global:FixtureMdiPages = [Collections.Generic.List[string]]::new()
 $validationId = [guid]::NewGuid().ToString('D')
 $invocationId = [guid]::NewGuid().ToString('D')
 
-function Get-FixtureContext { @{ Account = @{ Id = 'offline' } } }
+. (Join-Path $PSScriptRoot 'WorkerIdentityFixture.ps1')
+$fixtureIdentity = New-FixtureWorkerIdentity
+$fixtureProfile = New-FixtureWorkerArmProfile $fixtureIdentity -TenantOnly:($Scenario -ceq 'LegacyIdentityTenantOnly')
+if ($Scenario -ceq 'LegacyIdentityForeignSubscription') {
+  $fixtureProfile.Context.Subscription.Id = '00000000-0000-4000-8000-000000000009'
+}
+$env:MAESTER_WORKER_IDENTITY = ConvertTo-FixtureWorkerBinding $fixtureIdentity
+if ($Scenario -ceq 'LegacyIdentityMissingBinding') { $env:MAESTER_WORKER_IDENTITY = $null }
+$global:fixtureArmConnected = $false
+function Connect-FixtureAzAccount {
+  param([switch]$Identity, $Tenant, $Scope, [switch]$SkipContextPopulation, $ErrorAction)
+  if (-not $Identity -or $Tenant -cne $fixtureIdentity.tenantId -or $Scope -cne 'Process' -or
+      -not $SkipContextPopulation -or -not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment')) -or $ErrorAction -ne 'Stop') { throw 'Unsafe fixture ARM connection.' }
+  $global:fixtureArmConnected = $true
+  $fixtureProfile
+}
+function Get-FixtureAzContext {
+  if (-not $global:fixtureArmConnected -or -not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment'))) {
+    Invoke-UnexpectedTransport
+  }
+  $fixtureProfile.Context
+}
 function Get-FixtureToken {
+  param($ResourceUrl, $DefaultProfile, [switch]$AsSecureString, $ErrorAction)
+  if (-not [object]::ReferenceEquals($DefaultProfile, $fixtureProfile) -or -not $AsSecureString -or $ErrorAction -ne 'Stop') {
+    throw 'Fixture requested a token outside the bound profile.'
+  }
+  if ($ResourceUrl -ceq 'https://management.azure.com/') {
+    $claims = switch -Exact ($Scenario) {
+      'LegacyIdentityForeignArmPrincipal' { @{ oid = '00000000-0000-4000-8000-000000000009' } }
+      'LegacyIdentityForeignArmAudience' { @{ aud = 'https://graph.microsoft.com/' } }
+      default { @{} }
+    }
+    return New-FixtureWorkerArmToken $fixtureIdentity $claims
+  }
   $token = [Security.SecureString]::new()
   foreach ($character in 'offline'.ToCharArray()) { $token.AppendChar($character) }
   @{ Token = $token }
@@ -61,10 +95,13 @@ function Invoke-UnexpectedTransport {
 function Invoke-FixturePut {
   [CmdletBinding()]
   param($Method, $Uri, $Headers, $InFile, $ContentType)
-  if ($Method -ne 'Put' -or $Headers.Authorization -cne 'Bearer offline') { throw 'Unexpected report request.' }
   $target = [uri]$Uri
-  if ($target.Host -cnotin 'offlinefixture.blob.core.windows.net', 'offlinefixture.scm.azurewebsites.net') {
-    throw "Unexpected fixture destination '$Uri'."
+  $expectedToken = switch -CaseSensitive ($target.Host) {
+    'offlinefixture.blob.core.windows.net' { 'offline' }
+    'offlinefixture.scm.azurewebsites.net' { (New-FixtureWorkerArmToken $fixtureIdentity).Token | ConvertFrom-SecureString -AsPlainText }
+  }
+  if ($Method -ne 'Put' -or -not $expectedToken -or $Headers.Authorization -cne "Bearer $expectedToken") {
+    throw 'Unexpected report request.'
   }
   $content = [IO.File]::ReadAllBytes($InFile)
   if ($target.AbsolutePath -like '/archive/*') {
@@ -92,17 +129,36 @@ function Invoke-FixturePut {
   }
 }
 
-Set-Alias -Name Get-AzContext -Value Get-FixtureContext
+Set-Alias -Name Get-AzContext -Value Get-FixtureAzContext
 Set-Alias -Name Get-AzAccessToken -Value Get-FixtureToken
-foreach ($command in 'Connect-MgGraph', 'Disable-AzContextAutosave', 'Connect-ExchangeOnline', 'Connect-MicrosoftTeams', 'Invoke-MgGraphRequest') {
+foreach ($command in 'Disable-AzContextAutosave', 'Connect-ExchangeOnline', 'Connect-MicrosoftTeams', 'Invoke-MgGraphRequest') {
   Set-Alias -Name $command -Value Invoke-FixtureConnection
 }
-Set-Alias -Name Connect-AzAccount -Value Invoke-UnexpectedTransport
+Set-Alias -Name Connect-AzAccount -Value Connect-FixtureAzAccount
+Set-Alias -Name Connect-MgGraph -Value Connect-FixtureGraph
+Set-Alias -Name Get-MgContext -Value Get-FixtureGraphContext
 Set-Alias -Name Invoke-WebRequest -Value Invoke-UnexpectedTransport
 Set-Alias -Name Invoke-RestMethod -Value Invoke-FixturePut
 
+function Connect-FixtureGraph {
+  param([switch]$Identity, $Environment, $ContextScope, [switch]$NoWelcome, $ErrorAction)
+  if ($Scenario -cin 'LegacyIdentityMissingBinding', 'LegacyIdentityForeignArmPrincipal', 'LegacyIdentityForeignArmAudience',
+      'LegacyIdentityForeignSubscription') {
+    Invoke-UnexpectedTransport
+  }
+  if (-not $Identity -or $Environment -cne 'Global' -or $ContextScope -cne 'Process' -or
+      -not $NoWelcome -or -not [Threading.Monitor]::IsEntered([string]::Intern('azd-maester-functionapp.worker-assessment')) -or $ErrorAction -ne 'Stop') { throw 'Unsafe fixture Graph connection.' }
+}
+$global:fixtureGraphDisconnected = $false
 function global:Get-FixtureGraphContext {
-  [pscustomobject]@{ Environment = 'Global'; TenantId = '00000000-0000-4000-8000-000000000001'; AuthType = 'AppOnly' }
+  if ($global:fixtureGraphDisconnected) { return }
+  $override = switch -Exact ($Scenario) {
+    'LegacyIdentityForeignGraphClient' { @{ ClientId = '00000000-0000-4000-8000-000000000009' } }
+    'LegacyIdentityForeignGraphTenant' { @{ TenantId = '00000000-0000-4000-8000-000000000009' } }
+    'LegacyIdentityDelegatedGraph' { @{ AuthType = 'Delegated' } }
+    default { @{} }
+  }
+  New-FixtureWorkerGraphContext $fixtureIdentity $override
 }
 function global:Get-FixtureGraphEnvironment { param($Name) @{ GraphEndpoint = 'https://graph.microsoft.com' } }
 function global:Invoke-FixtureDiscoveryGraph {
@@ -326,7 +382,9 @@ Describe 'Offline controls' {
     if ($pack.Count -ne 1 -or -not $pack[0].BuiltIn -or $pack[0].Status -cne 'Ready' -or $pack[0].Tests -le 0) {
       throw 'The packaged Zero Trust pack was not discovered.'
     }
-    $builtIn = Maester\Invoke-Maester @PSBoundParameters -DryRun -TestId 'MT.1068', 'MT.1069'
+    $global:fixtureGraphDisconnected = $true
+    try { $builtIn = Maester\Invoke-Maester @PSBoundParameters -DryRun -TestId 'MT.1068', 'MT.1069' }
+    finally { $global:fixtureGraphDisconnected = $false }
     foreach ($id in 'MT.1068', 'MT.1069') {
       $row = @($builtIn.Tests | Where-Object Id -CEQ $id)
       if ($row.Count -ne 1 -or $row[0].Format -cne 'Native' -or $row[0].ReasonCode -cne 'ServiceNotConnected') {
@@ -587,6 +645,10 @@ else {
     'LegacyAuthorization' { 'assessment.unclassifiedFailure' }
     'LegacyStructuredError' { 'assessment.maesterErrors' }
     'LegacyIncomplete' { 'assessment.coreNotExecuted' }
+    'LegacyIdentityMissingBinding' { 'identity.invalidDeploymentBinding' }
+    'LegacyIdentityForeignSubscription' { 'identity.armContextMismatch' }
+    { $_ -cin 'LegacyIdentityForeignArmPrincipal', 'LegacyIdentityForeignArmAudience' } { 'identity.armTokenMismatch' }
+    { $_ -cin 'LegacyIdentityForeignGraphClient', 'LegacyIdentityForeignGraphTenant', 'LegacyIdentityDelegatedGraph' } { 'identity.graphContextMismatch' }
     'LegacyRecommendationLicenseDenied' { 'assessment.maesterErrors' }
     { $_ -in 'LegacyMdiLateDenied', 'LegacyMdiMalformed', 'LegacyMdiTransport', 'LegacyMdiDuplicateStatus' } { 'assessment.junitErrors' }
     { $_ -in 'LegacyRecommendationFirstDenied', 'LegacyRecommendationLateDenied', 'LegacyRecommendationMalformed',
@@ -638,6 +700,12 @@ if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cn
   throw 'The assessment did not restore the inherited process drift value.'
 }
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
+if ($Scenario -clike 'LegacyIdentity*' -and $expectedFailure) {
+  if ($transport.Count -or $assessmentAttempts.Count -or -not [Linq.Enumerable]::SequenceEqual[byte]($priorLatest, $script:latest)) {
+    throw 'An unbound identity reached assessment, receipt or report publication.'
+  }
+  return
+}
 if ($version -eq '2.2.0' -and ((Get-FileHash -LiteralPath $recommendationSource).Hash -cne $originalRecommendationHash -or
     (Get-FileHash -LiteralPath $mdiSource).Hash -cne $originalMdiHash)) {
   throw 'The installed Maester test was modified.'

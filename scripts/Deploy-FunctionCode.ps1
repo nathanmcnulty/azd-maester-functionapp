@@ -13,6 +13,8 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$FunctionAppName,
 
+  [guid]$ExpectedPrincipalId,
+
   [Parameter(Mandatory = $false)]
   [switch]$IncludeExchange,
 
@@ -316,11 +318,51 @@ function Invoke-BoundedAzDeployment {
   }
 }
 
+function Get-FunctionWorkerBinding {
+  $siteJson = & $azPath functionapp show @siteArguments --query '{id:id,kind:kind,identity:identity}' --output json --only-show-errors 2>$null
+  if ($LASTEXITCODE -ne 0 -or -not $siteJson) { throw 'Could not verify the exact Function app identity before ZIP deployment.' }
+  $site = ($siteJson -join "`n") | ConvertFrom-Json -AsHashtable -NoEnumerate
+  $resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName"
+  $sami = [guid]::Empty
+  if ($site -isnot [Collections.IDictionary] -or $site['id'] -isnot [string] -or $site['id'] -ine $resourceId -or
+      $site['kind'] -isnot [string] -or 'functionapp' -notin ($site['kind'] -split ',') -or
+      $site['identity'] -isnot [Collections.IDictionary] -or $site['identity']['type'] -isnot [string] -or
+      'SystemAssigned' -notin ($site['identity']['type'] -split ',\s*') -or
+      $site['identity']['tenantId'] -isnot [string] -or $site['identity']['tenantId'] -ine $TenantId -or
+      $site['identity']['principalId'] -isnot [string] -or
+      -not [guid]::TryParseExact($site['identity']['principalId'], 'D', [ref]$sami) -or $sami -eq [guid]::Empty -or
+      ($hasExpectedPrincipal -and $sami -ne $ExpectedPrincipalId)) {
+    throw 'The Function app system-assigned identity does not match the selected deployment.'
+  }
+  "$($FunctionAppName.ToLowerInvariant()):${SubscriptionId}:${TenantId}:$($sami.ToString('D'))"
+}
+
+function Get-StagedFunctionWorkerBinding {
+  $result = & $azPath functionapp config appsettings list @siteArguments `
+    --query "[?name=='MAESTER_WORKER_IDENTITY'].value" --output json --only-show-errors 2>$null
+  if ($LASTEXITCODE -ne 0 -or -not $result) { throw 'Could not read the Function app identity binding before ZIP deployment.' }
+  $values = ($result -join "`n") | ConvertFrom-Json -NoEnumerate
+  if ($values -isnot [array] -or $values.Count -gt 1 -or ($values.Count -eq 1 -and $values[0] -isnot [string])) {
+    throw 'The Function app identity binding returned an unexpected shape.'
+  }
+  if ($values.Count -eq 1) { return $values[0] }
+}
+
 Write-Host "Deploying function code to '$FunctionAppName'..."
 $azCommand = Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1
 $azPath = [IO.Path]::GetFullPath([string]$azCommand.Source)
 # Packaging can take time. Re-read ARM immediately before the ZIP mutation.
 $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+$siteArguments = @('--subscription', $SubscriptionId, '--resource-group', $ResourceGroupName, '--name', $FunctionAppName)
+$hasExpectedPrincipal = $PSBoundParameters.ContainsKey('ExpectedPrincipalId')
+$binding = Get-FunctionWorkerBinding
+if ((Get-StagedFunctionWorkerBinding) -cne $binding) {
+  $null = & $azPath functionapp config appsettings set @siteArguments `
+    --settings "MAESTER_WORKER_IDENTITY=$binding" --output none --only-show-errors 2>$null
+  if ($LASTEXITCODE -ne 0) { throw 'Could not stage the Function app identity binding. Verify its setting before retrying ZIP deployment.' }
+}
+if ((Get-FunctionWorkerBinding) -cne $binding) { throw 'The Function app identity changed before ZIP deployment.' }
+if ((Get-StagedFunctionWorkerBinding) -cne $binding) { throw 'The Function app identity binding was not confirmed before ZIP deployment.' }
 $deployResult = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments @(
   'functionapp', 'deployment', 'source', 'config-zip',
   '--subscription', $SubscriptionId,
