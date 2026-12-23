@@ -18,7 +18,7 @@ $env:WEB_APP_NAME = 'offlinefixture'
 $env:WEB_APP_RESOURCE_GROUP_NAME = 'offline'
 $env:INCLUDE_EXCHANGE = (-not $CoreModulesOnly).ToString().ToLowerInvariant()
 $env:INCLUDE_TEAMS = $env:INCLUDE_EXCHANGE
-$env:INCLUDE_AZURE = 'false'
+$env:INCLUDE_AZURE = ($Scenario -ceq 'CandidateAzureCoverage').ToString().ToLowerInvariant()
 $env:MAIL_RECIPIENT = ''
 $transport = [Collections.Generic.List[object]]::new()
 $priorLatest = [Text.Encoding]::UTF8.GetBytes('previous complete report')
@@ -568,6 +568,7 @@ function Test-Fixture1002 {
   else {
     switch ($Scenario) {
       'Finding' {}
+      { $_ -cin 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateCoverageConflict', 'CandidateAzureCoverage' } {}
       'OneRow' {}
       'RuntimeError' {}
       'UploadFailure' {}
@@ -631,6 +632,34 @@ function Test-Fixture1002 {
   if ($writeJson) {
     ConvertTo-Json -InputObject $json -Depth 30 | Set-Content -LiteralPath $jsonPath
   }
+  # The package fixture runs real locked Maester/Pester with synthetic controls.
+  # Mock provider-derived native rows from the same pinned catalog for coverage checks.
+  if ($Scenario -cin @('Finding', 'OneRow', 'ReorderedJson', 'UploadFailure', 'CandidateArchiveFailure',
+      'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateCoverageConflict', 'CandidateAzureCoverage')) {
+    $catalog = Get-Content -LiteralPath "$App/Modules/Maester/3.0.0/Maester.TestCatalog.json" -Raw | ConvertFrom-Json
+    $ids = @('MT.1068', 'MT.1069')
+    if (-not $CoreModulesOnly) { $ids += @('CIS.M365.1.3.3', 'CIS.M365.3.2.1', 'CIS.M365.8.1.1') }
+    if ($Scenario -ceq 'CandidateAzureCoverage') { $ids += 'CIS.M365.9.1.1' }
+    if ($Scenario -ceq 'CandidateCoreMissing') { $ids = @($ids | Where-Object { $_ -cne 'MT.1069' }) }
+    if ($Scenario -ceq 'CandidateWorkloadMissing') { $ids = @($ids | Where-Object { $_ -cne 'CIS.M365.8.1.1' }) }
+    foreach ($projection in $assessment, $json) {
+      foreach ($id in $ids) {
+        $entry = $catalog.Tests | Where-Object Id -CEQ $id
+        $origin = if ([object]::ReferenceEquals($projection, $json) -and $Scenario -ceq 'CandidateCoverageConflict' -and $id -ceq 'MT.1068') {
+          'ConflictingSource'
+        } else { $entry.Source }
+        $projection.Tests += [pscustomobject]@{
+          Id = $id; Title = $entry.Title; Result = 'Passed'; Format = 'Native'
+          ReasonCode = $null; Source = $origin; ScriptBlockFile = $entry.File
+        }
+        $projection.PassedCount++
+        $projection.TotalCount++
+      }
+    }
+    ConvertTo-Json -InputObject $json -Depth 30 | Set-Content -LiteralPath $jsonPath
+    Maester\Get-MtHtmlReport -MaesterResults $assessment -RedactUserIdentity None |
+      Set-Content -LiteralPath "$OutputFolder/assessment.html"
+  }
   # Emit exactly one pipeline item even for an array or null root.
   return ,$assessment
 }
@@ -689,6 +718,9 @@ else {
     'CandidateArchiveFailure' { 'Synthetic archive upload failure.' }
     'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
     'CandidateSubstitutedHtml' { 'assessment.reportBytesMismatch' }
+    'CandidateCoreMissing' { 'assessment.coreCoverageMissing' }
+    'CandidateWorkloadMissing' { 'assessment.workloadCoverageMissing:Teams' }
+    'CandidateCoverageConflict' { 'assessment.coverageEvidenceMismatch' }
     'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
     'UploadFailure' { 'Synthetic latest upload failure' }
     'MismatchedTime' { 'Maester 3.0 pass-through and JSON run metadata disagree.' }
@@ -814,5 +846,21 @@ $receipt = [Text.Encoding]::UTF8.GetString($transport[-1].Content) | ConvertFrom
 $expectedStatus = if ($expectedFailure) { 'Failed' } else { 'Succeeded' }
 if ($receipt.status -cne $expectedStatus -or $receipt.validationId -cne $validationId -or $receipt.invocationId -cne $invocationId) {
   throw 'Unexpected validation receipt.'
+}
+if ($version -eq '3.0.0' -and -not $expectedFailure) {
+  $core = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'scripts/FunctionValidation.Core.psm1'
+  Import-Module $core -Force
+  $digest = Assert-MaesterCandidateReportReadback -Receipt $receipt -ValidationId $validationId `
+    -StorageAccountName 'offlinefixture' -ExpectedWebAppName 'offlinefixture' -ReadBytes {
+      param($destination, $uri)
+      $path = ([uri]$uri).AbsolutePath
+      $entry = $transport | Where-Object { $_.Path -ceq $path }
+      return ,$entry.Content
+    }
+  if ($digest -cne $hashes[0].ToLowerInvariant() -or $receipt.report.core.'MT.1068' -cne 'Passed' -or
+      $receipt.report.core.'MT.1069' -cne 'Passed' -or
+      ($Scenario -ceq 'CandidateAzureCoverage' -and $receipt.report.workloads.Azure -ne 1)) {
+    throw 'The candidate receipt did not bind the report and required coverage.'
+  }
 }
 Write-Output "$Scenario passed on PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version), staged Maester $version."

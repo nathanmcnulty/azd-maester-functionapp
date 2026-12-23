@@ -173,6 +173,17 @@ function Write-ValidationRecord {
       $timestampField = (Get-Date).ToUniversalTime().ToString('o')
     }
     if ($driftRequest) { $receipt.assessmentMode = 'ApprovedDrift' }
+    if ($Status -ceq 'Succeeded' -and $isMaester300Candidate) {
+      $receipt.assessmentMode = 'Maester300Candidate'
+      $receipt.report = [ordered]@{
+        sha256 = $candidateReport.ReportSha256
+        storageAccountName = $StorageAccountName
+        archiveBlob = $datedArchiveBlob
+        webAppName = if (-not [string]::IsNullOrWhiteSpace($WebAppName)) { $WebAppName }
+        core = $candidateReport.Coverage.Core
+        workloads = $candidateReport.Coverage.Workloads
+      }
+    }
     $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath $recordPath -Encoding utf8 -ErrorAction Stop
     $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
     Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName $blobName `
@@ -553,7 +564,12 @@ if ($isMaester300Candidate) {
   $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
   Write-Step "Temp output folder: $tempRoot"
   . $candidateAdapter
-  $candidateReport = Invoke-Maester300Assessment -OutputDirectory $tempRoot
+  $enabledWorkloads = @(
+    if ($includeExchange) { 'ExchangeOnline'; 'SecurityCompliance' }
+    if ($includeTeams) { 'Teams' }
+    if ($includeAzure) { 'Azure' }
+  )
+  $candidateReport = Invoke-Maester300Assessment -OutputDirectory $tempRoot -EnabledWorkloads $enabledWorkloads
 }
 else {
 if (-not $maesterModule) {
@@ -750,7 +766,10 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $timestamp = Get-Date -Format 'yyyy-MM-dd-HHmmss'
 
   $datedArchiveBlob = if ($driftRequest) { "maester-approved-drift-$ValidationId.html.gz" }
-                      elseif ($isMaester300Candidate) { "maester-report-$timestamp-$([guid]::NewGuid().ToString('N')).html.gz" }
+                      elseif ($isMaester300Candidate) {
+                        $archiveId = if ($ValidationId) { ([guid]$ValidationId).ToString('N') } else { [guid]::NewGuid().ToString('N') }
+                        "maester-report-$timestamp-$archiveId.html.gz"
+                      }
                       else { "maester-report-$timestamp.html.gz" }
   $compressedArchivePath = Join-Path -Path $tempRoot -ChildPath $datedArchiveBlob
   try {

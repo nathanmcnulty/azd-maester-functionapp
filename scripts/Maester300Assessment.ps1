@@ -72,9 +72,46 @@ function ConvertFrom-Maester300Evidence {
   [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows }
 }
 
+function Get-Maester300Coverage {
+  param($Rows, [string[]]$EnabledWorkloads, [string]$ModuleBase)
+
+  $catalogPath = Join-Path $ModuleBase 'Maester.TestCatalog.json'
+  $catalogBytes = [IO.File]::ReadAllBytes($catalogPath)
+  if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($catalogBytes)) -cne
+      'DC4546EECD832CA249893D7FF64211AA89FFCF7DB6FEF7194CB0300964AAED0A') {
+    throw 'assessment.coverageCatalogMismatch'
+  }
+  $catalog = [Text.Encoding]::UTF8.GetString($catalogBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
+  $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+  foreach ($entry in $catalog.Tests) {
+    if ($entry.Format -ceq 'Native' -and -not $entry.InstanceSource) { $entries.Add($entry.Id, $entry) }
+  }
+  $core = [ordered]@{}
+  $workloads = [ordered]@{}
+  foreach ($workload in $EnabledWorkloads) { $workloads[$workload] = 0 }
+  foreach ($row in $Rows.Values) {
+    $entry = $null
+    if (-not $entries.TryGetValue($row.Id, [ref]$entry)) { continue }
+    if ($row.Format -cne $entry.Format -or $row.Source -isnot [string] -or $row.Source -cne $entry.Source -or
+        $row.ScriptBlockFile -isnot [string] -or $row.ScriptBlockFile -cne $entry.File) {
+      throw 'assessment.coverageProvenanceMismatch'
+    }
+    if ($row.Result -cnotin @('Passed', 'Failed')) { continue }
+    if ($row.Id -cin @('MT.1068', 'MT.1069')) { $core[$row.Id] = $row.Result }
+    foreach ($workload in $EnabledWorkloads) {
+      if ($workload -cin @($entry.Service)) { $workloads[$workload]++ }
+    }
+  }
+  if ($core.Count -ne 2) { throw 'assessment.coreCoverageMissing' }
+  foreach ($workload in $EnabledWorkloads) {
+    if ($workloads[$workload] -eq 0) { throw "assessment.workloadCoverageMissing:$workload" }
+  }
+  [pscustomobject]@{ Core = $core; Workloads = $workloads }
+}
+
 function Invoke-Maester300Assessment {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$OutputDirectory)
+  param([Parameter(Mandatory)][string]$OutputDirectory, [string[]]$EnabledWorkloads = @())
 
   Set-StrictMode -Version Latest
   $ErrorActionPreference = 'Stop'
@@ -179,5 +216,19 @@ function Invoke-Maester300Assessment {
   $expected = [Text.Encoding]::UTF8.GetBytes($rendered + [Environment]::NewLine)
   $bytes = [IO.File]::ReadAllBytes($reportPath)
   if (-not [Linq.Enumerable]::SequenceEqual[byte]($bytes, $expected)) { throw 'assessment.reportBytesMismatch' }
-  [pscustomobject]@{ ReportBytes = $bytes }
+  # Compare source and file identity for each catalog-backed execution, not just the tallies.
+  foreach ($row in $result.Rows.Values) {
+    if ($row.Format -ne 'Native') { continue }
+    $jsonRow = $json.Rows[$row.Id]
+    foreach ($name in 'Source', 'ScriptBlockFile') {
+      if (-not $ordinal.Equals([string]$row.PSObject.Properties[$name]?.Value, [string]$jsonRow.PSObject.Properties[$name]?.Value)) { throw 'assessment.coverageEvidenceMismatch' }
+    }
+  }
+  $coverage = Get-Maester300Coverage -Rows $result.Rows -EnabledWorkloads $EnabledWorkloads -ModuleBase $maester[0].ModuleBase
+  $null = Get-Maester300Coverage -Rows $json.Rows -EnabledWorkloads $EnabledWorkloads -ModuleBase $maester[0].ModuleBase
+  [pscustomobject]@{
+    ReportBytes = $bytes
+    ReportSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+    Coverage = $coverage
+  }
 }

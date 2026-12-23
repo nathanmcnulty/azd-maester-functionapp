@@ -135,15 +135,31 @@ bound to the validation receipt. The historical #52 promotion commands,
 default change, optional send path and alternative consent flow do not
 apply to this offline candidate.
 
-The current adapter requires a fresh raw NUnit3 engine witness. The locked
-3.0.0 Gallery archive has no shipped Pester test files, and the empty custom
-input with `SkipPack` can produce a native-only result without that witness.
-That case fails closed. The reproducible synthetic native-only and mixed
-discovery controls exercise this boundary. Promotion needs a separately
-reviewed native completeness contract for a pinned control selection, with
-exact tenant, required core and enabled workload evidence and verified
-receipt-linked readback. Preserve the raw witness requirement for any run
-that uses Pester.
+The candidate requires executed native `MT.1068` and `MT.1069` and at
+least one executed, catalog-backed singleton native control per enabled
+Exchange Online, Security & Compliance, Teams, or Azure workload. The catalog
+is digest pinned. Pass-through and JSON must agree on result and provenance.
+This checks a minimum coverage floor. A known policy finding can satisfy that
+floor; an unknown, skipped, absent or conflicting control cannot.
+
+The candidate success receipt binds the exact request and invocation to the
+report SHA-256, request-bound archive name, selected storage account, optional
+Web App, and coverage summaries. Use `-SingleAttempt -VerifyMaester300Report`
+on a separately authorized client invocation and pass the exact
+`-CandidateWebAppName` when configured. The verifier checks private archive
+(decompressing it when needed), latest and optional same-group Web App bytes
+before accepting success. A missing, redirected, malformed or conflicting
+readback fails validation. The 2.2 and approved-drift client paths retain
+their existing receipt contract.
+
+The current adapter still requires a fresh raw NUnit3 engine witness. The
+locked 3.0.0 Gallery archive has no shipped Pester test files, and the empty
+custom input with `SkipPack` can produce a native-only result without that
+witness. That case fails closed. The locked package replay uses synthetic
+provider-derived native rows and probes the real Pester engine. Hosted
+qualification still needs separately reviewed native execution evidence and
+private readback against the approved target. Any Pester path retains the raw
+witness requirement.
 
 ## Gates before promotion
 

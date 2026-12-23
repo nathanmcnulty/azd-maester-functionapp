@@ -9,13 +9,20 @@ param(
   [ValidateRange(1, 120)][int]$TimeoutMinutes = 15,
   [guid]$ApprovedDriftRunId,
   [switch]$PassThru,
-  [switch]$SingleAttempt
+  [switch]$SingleAttempt,
+  [switch]$VerifyMaester300Report,
+  [string]$CandidateWebAppName
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $approvedDrift = $PSBoundParameters.ContainsKey('ApprovedDriftRunId')
+if (($VerifyMaester300Report -and ($approvedDrift -or -not $SingleAttempt)) -or
+    ($CandidateWebAppName -and (-not $VerifyMaester300Report -or $CandidateWebAppName -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9-]{0,59}$'))) {
+  throw 'Candidate report verification requires a single-attempt ordinary validation and an exact optional Web App name.'
+}
+
 if ($approvedDrift -and ($PSVersionTable.PSVersion -lt [version]'7.6' -or $ApprovedDriftRunId -eq [guid]::Empty -or [string]::IsNullOrWhiteSpace($TenantId))) {
   throw 'Approved drift validation requires PowerShell 7.6+, a nonempty approved request ID, and the expected tenant.'
 }
@@ -50,6 +57,14 @@ if ($site.name -ne $FunctionAppName -or $site.kind -notlike '*functionapp*') {
 $storagePath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Storage/storageAccounts/$StorageAccountName" + '?api-version=2023-05-01'
 $storage = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$storagePath" -Headers $armHeaders -ErrorAction Stop
 if ($storage.name -ne $StorageAccountName) { throw "The selected storage account '$StorageAccountName' was not found." }
+
+if ($CandidateWebAppName) {
+  $webPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/${CandidateWebAppName}?api-version=2023-12-01"
+  $web = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$webPath" -Headers $armHeaders -MaximumRedirection 0 -ErrorAction Stop
+  if ($web.name -isnot [string] -or $web.name -cne $CandidateWebAppName -or $web.kind -like '*functionapp*') {
+    throw 'assessment.invalidReadbackTarget'
+  }
+}
 
 $storageToken = & az account get-access-token --subscription $SubscriptionId --resource https://storage.azure.com/ --query accessToken -o tsv
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($storageToken)) { throw 'Could not acquire storage token for validation.' }
@@ -141,8 +156,17 @@ if (-not $accepted) { throw 'Validation trigger did not become available within 
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 while ((Get-Date) -lt $deadline) {
   try {
-    $receipt = Invoke-RestMethod -Method GET -Uri $receiptUrl -Headers $blobHeaders -ErrorAction Stop
+    if ($VerifyMaester300Report) {
+      $response = Invoke-WebRequest -Method GET -Uri $receiptUrl -Headers $blobHeaders -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
+      if ($response.StatusCode -ne 200) { throw 'assessment.candidateReceiptInvalid' }
+      $receipt = ConvertFrom-MaesterCandidateReceipt -Json $response.Content
+    } else {
+      $receipt = Invoke-RestMethod -Method GET -Uri $receiptUrl -Headers $blobHeaders -ErrorAction Stop
+    }
     Assert-MaesterValidationReceipt -Receipt $receipt -ValidationId $validationId -RequireApprovedDrift:$approvedDrift | Out-Null
+    if (-not $VerifyMaester300Report -and $receipt.PSObject.Properties['assessmentMode']?.Value -ceq 'Maester300Candidate') {
+      throw 'Candidate reports require explicit digest readback before validation can succeed.'
+    }
     $result = [pscustomobject]@{
       ValidationPassed = $true
       ExecutionComplete = $true
@@ -153,6 +177,27 @@ while ((Get-Date) -lt $deadline) {
       SubscriptionId = $SubscriptionId
       ResourceGroupName = $ResourceGroupName
       CompletedAt = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    if ($VerifyMaester300Report) {
+      # Receipt polling alone retries 404s. A missing destination is a failed
+      # readback even when the Function wrote a Succeeded receipt.
+      try {
+        $digest = Assert-MaesterCandidateReportReadback -Receipt $receipt -ValidationId $validationId `
+          -StorageAccountName $StorageAccountName -ExpectedWebAppName $CandidateWebAppName -ReadBytes {
+            param($Destination, $Uri)
+            $headers = if ($Destination -ceq 'webApp') { $armHeaders } else { $blobHeaders }
+            $path = [IO.Path]::GetTempFileName()
+            try {
+              $response = Invoke-WebRequest -Uri $Uri -Method GET -Headers $headers -MaximumRedirection 0 `
+                -MaximumRetryCount 0 -ConnectionTimeoutSeconds 60 -OperationTimeoutSeconds 60 -OutFile $path -PassThru -ErrorAction Stop
+              if ($response.StatusCode -ne 200 -or ([IO.FileInfo]::new($path)).Length -gt 32MB) {
+                throw 'assessment.reportReadbackInvalid'
+              }
+              return ,[IO.File]::ReadAllBytes($path)
+            } finally { [IO.File]::Delete($path) }
+          }
+      } catch { throw "Candidate report readback failed for request '$validationId'. $($_.Exception.Message)" }
+      $result | Add-Member -NotePropertyName ReportSha256 -NotePropertyValue $digest
     }
     Write-Host "Function validation completed for request '$validationId'."
     if ($PassThru) { return $result }

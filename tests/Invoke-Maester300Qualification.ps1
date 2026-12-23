@@ -32,10 +32,11 @@ try {
     }
 
     $scenarios = if ($candidate) {
+      'Finding', 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateCoverageConflict', 'CandidateAzureCoverage'
       'CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit', 'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure', 'CandidateSubstitutedHtml'
       'CandidateExchangeConnectionFailure', 'CandidateComplianceConnectionFailure', 'CandidateTeamsConnectionFailure'
       'CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml', 'CandidateEngineNotRun'
-      'Finding', 'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
+      'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
       'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
       'CandidateMatchingInvalidSkip', 'CandidateJsonAuthorizationLabelledFailed', 'CandidateUnknownResult',
       'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'
