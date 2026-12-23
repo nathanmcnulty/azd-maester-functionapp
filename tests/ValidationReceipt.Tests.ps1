@@ -53,10 +53,12 @@ Describe 'Candidate report readback' {
       report = [pscustomobject]@{
         sha256 = $hash; storageAccountName = 'fixturestorage'; archiveBlob = "maester-report-2026-12-23-145920-$($request.ToString('N')).html.gz"
         webAppName = 'fixture-web'
+        core = [pscustomobject]@{ 'MT.1068' = 'Failed'; 'MT.1069' = 'Passed' }
+        workloads = [pscustomobject]@{ Teams = 1 }
       }
     }
     $argsForReadback = @{
-      Receipt = $receipt; ValidationId = $request; StorageAccountName = 'fixturestorage'; ExpectedWebAppName = 'fixture-web'
+      Receipt = $receipt; ValidationId = $request; StorageAccountName = 'fixturestorage'; ExpectedWebAppName = 'fixture-web'; ExpectedWorkloads = @('Teams')
     }
   }
 
@@ -97,6 +99,26 @@ Describe 'Candidate report readback' {
     } | Should -Throw $(if ($Missing) { '*synthetic readback 404*' } else { "*reportReadbackMismatch:$Destination*" })
   }
 
+  It 'rejects incomplete or conflicting coverage before any reads' -ForEach @(
+    @{ Change = 'missing core' }
+    @{ Change = 'skipped core' }
+    @{ Change = 'foreign core' }
+    @{ Change = 'missing workload' }
+    @{ Change = 'zero workload' }
+    @{ Change = 'foreign workload' }
+  ) {
+    switch ($Change) {
+      'missing core' { $receipt.report.core = $null }
+      'skipped core' { $receipt.report.core.'MT.1068' = 'Skipped' }
+      'foreign core' { $receipt.report.core = [pscustomobject]@{ 'MT.1068' = 'Passed'; 'MT.9999' = 'Passed' } }
+      'missing workload' { $receipt.report.workloads = [pscustomobject]@{} }
+      'zero workload' { $receipt.report.workloads.Teams = 0 }
+      'foreign workload' { $receipt.report.workloads = [pscustomobject]@{ Azure = 1 } }
+    }
+    { Assert-MaesterCandidateReportReadback @argsForReadback -ReadBytes { throw 'unexpected transport' } } |
+      Should -Throw '*candidateCoverageInvalid*'
+  }
+
   It 'rejects malformed or conflicting <Field> before any reads' -ForEach @(
     @{ Field = 'sha256'; Value = $null }
     @{ Field = 'archiveBlob'; Value = '../latest.html' }
@@ -127,6 +149,9 @@ Describe 'Actual validation command candidate file readback' {
     @{ Case = 'a missing destination'; Verify = $true; Missing = $true; Mismatch = $false }
     @{ Case = 'a candidate receipt without the explicit reader'; Verify = $false; Missing = $false; Mismatch = $false }
     @{ Case = 'a good result as failed'; Verify = $true; Missing = $false; Mismatch = $false }
+    @{ Case = 'a foreign Web App ARM binding'; Verify = $true; Missing = $false; Mismatch = $false }
+    @{ Case = 'a foreign storage ARM binding'; Verify = $true; Missing = $false; Mismatch = $false }
+    @{ Case = 'missing receipt coverage'; Verify = $true; Missing = $false; Mismatch = $false }
   ) {
     $fixture = @{
       Subscription = '11111111-1111-4111-8111-111111111111'
@@ -136,7 +161,7 @@ Describe 'Actual validation command candidate file readback' {
       WebReads = 0
       Posts = 0
       Missing = $Missing
-      Mismatch = $Mismatch
+      Mismatch = $Mismatch; Case = $Case
     }
     $fixture.Sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($fixture.Bytes)).ToLowerInvariant()
     $global:CandidateValidationFixture = $fixture
@@ -153,20 +178,33 @@ Describe 'Actual validation command candidate file readback' {
     }
     function New-FixtureReceipt {
       $f = $global:CandidateValidationFixture
-      [pscustomobject]@{
+      $constructed = [pscustomobject]@{
         schemaVersion = 1; validationId = $f.RequestId.ToString('D'); invocationId = [guid]::NewGuid().ToString('D')
         status = 'Succeeded'; assessmentMode = 'Maester300Candidate'
         report = [pscustomobject]@{ sha256 = $f.Sha; storageAccountName = 'fixturestorage'
-          archiveBlob = "maester-report-2026-12-23-145920-$($f.RequestId.ToString('N')).html.gz"; webAppName = 'fixture-web' }
+          archiveBlob = "maester-report-2026-12-23-145920-$($f.RequestId.ToString('N')).html.gz"; webAppName = 'fixture-web'
+          core = [pscustomobject]@{ 'MT.1068' = 'Passed'; 'MT.1069' = 'Passed' }
+          workloads = [pscustomobject]@{ Teams = 1 } }
+
       }
+      if ($f.Case -ceq 'missing receipt coverage') { $constructed.report.PSObject.Properties.Remove('core') }
+      return $constructed
     }
     Mock Invoke-RestMethod {
       $f = $global:CandidateValidationFixture
       switch -Wildcard (([uri]$Uri).AbsolutePath) {
         '*/host/default/listkeys' { return @{ masterKey = 'fixture-key' } }
-        '*/Microsoft.Web/sites/fixture-web' { return [pscustomobject]@{ name = 'fixture-web'; kind = 'app' } }
-        '*/Microsoft.Web/sites/fixture-func' { return [pscustomobject]@{ name = 'fixture-func'; kind = 'functionapp' } }
-        '*/Microsoft.Storage/storageAccounts/*' { return [pscustomobject]@{ name = 'fixturestorage' } }
+        '*/Microsoft.Web/sites/fixture-web' {
+          $id = if ($f.Case -ceq 'a foreign Web App ARM binding') { ([uri]$Uri).AbsolutePath.Replace('fixture-rg','foreign-rg') }
+                else { ([uri]$Uri).AbsolutePath }
+          return [pscustomobject]@{ name = 'fixture-web'; kind = 'app'; id = $id }
+        }
+        '*/Microsoft.Web/sites/fixture-func' { return [pscustomobject]@{ name = 'fixture-func'; kind = 'functionapp'; id = ([uri]$Uri).AbsolutePath } }
+        '*/Microsoft.Storage/storageAccounts/*' {
+          $id = if ($f.Case -ceq 'a foreign storage ARM binding') { ([uri]$Uri).AbsolutePath.Replace('fixture-rg','foreign-rg') }
+                else { ([uri]$Uri).AbsolutePath }
+          return [pscustomobject]@{ name = 'fixturestorage'; id = $id }
+        }
         '/subscriptions/*' { return [pscustomobject]@{ subscriptionId = $f.Subscription; tenantId = $f.Tenant; state = 'Enabled' } }
         '/validation/*' { return New-FixtureReceipt }
         default { throw 'Unexpected REST fixture call.' }
@@ -204,8 +242,20 @@ Describe 'Actual validation command candidate file readback' {
       SubscriptionId = $fixture.Subscription; TenantId = $fixture.Tenant; ResourceGroupName = 'fixture-rg'
       StorageAccountName = 'fixturestorage'; FunctionAppName = 'fixture-func'; SingleAttempt = $true; PassThru = $true
     }
-    if ($Verify) { $parameters.VerifyMaester300Report = $true; $parameters.CandidateWebAppName = 'fixture-web' }
+    if ($Verify) { $parameters.VerifyMaester300Report = $true; $parameters.CandidateWebAppName = 'fixture-web'; $parameters.CandidateWorkloads = @('Teams') }
     try {
+      if ($Case -clike 'a foreign * ARM binding') {
+        { & $entry @parameters } | Should -Throw '*invalidReadbackTarget*'
+        $fixture.Posts | Should -Be 0
+        $fixture.WebReads | Should -Be 0
+        return
+      }
+      if ($Case -ceq 'missing receipt coverage') {
+        { & $entry @parameters } | Should -Throw '*candidateCoverageInvalid*'
+        $fixture.Posts | Should -Be 1
+        $fixture.WebReads | Should -Be 0
+        return
+      }
       if (-not $Verify) { { & $entry @parameters } | Should -Throw '*require explicit digest readback*' }
       elseif ($Missing -or $Mismatch) { { & $entry @parameters } | Should -Throw '*Candidate report readback failed*' }
       else { (& $entry @parameters).ReportSha256 | Should -BeExactly $fixture.Sha }

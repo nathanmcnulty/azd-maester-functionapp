@@ -11,7 +11,8 @@ param(
   [switch]$PassThru,
   [switch]$SingleAttempt,
   [switch]$VerifyMaester300Report,
-  [string]$CandidateWebAppName
+  [string]$CandidateWebAppName,
+  [string[]]$CandidateWorkloads = @()
 )
 
 Set-StrictMode -Version Latest
@@ -19,6 +20,7 @@ $ErrorActionPreference = 'Stop'
 
 $approvedDrift = $PSBoundParameters.ContainsKey('ApprovedDriftRunId')
 if (($VerifyMaester300Report -and ($approvedDrift -or -not $SingleAttempt)) -or
+    ($CandidateWorkloads.Count -gt 0 -and -not $VerifyMaester300Report) -or
     ($CandidateWebAppName -and (-not $VerifyMaester300Report -or $CandidateWebAppName -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9-]{0,59}$'))) {
   throw 'Candidate report verification requires a single-attempt ordinary validation and an exact optional Web App name.'
 }
@@ -58,10 +60,25 @@ $storagePath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName
 $storage = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$storagePath" -Headers $armHeaders -ErrorAction Stop
 if ($storage.name -ne $StorageAccountName) { throw "The selected storage account '$StorageAccountName' was not found." }
 
+if ($VerifyMaester300Report) {
+  if ($site.name -isnot [string] -or $site.kind -isnot [string] -or 'functionapp' -notin $site.kind.Split(',') -or
+      $storage.name -isnot [string] -or $site.id -isnot [string] -or -not [string]::Equals($site.id, $sitePath.Split('?')[0], [StringComparison]::OrdinalIgnoreCase) -or
+      $storage.id -isnot [string] -or -not [string]::Equals($storage.id, $storagePath.Split('?')[0], [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'assessment.invalidReadbackTarget'
+  }
+  $seenWorkloads = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  foreach ($workload in $CandidateWorkloads) {
+    if ([Array]::IndexOf(@('ExchangeOnline', 'SecurityCompliance', 'Teams', 'Azure'), $workload) -lt 0 -or -not $seenWorkloads.Add($workload)) {
+      throw 'assessment.invalidExpectedWorkloads'
+    }
+  }
+}
 if ($CandidateWebAppName) {
   $webPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/${CandidateWebAppName}?api-version=2023-12-01"
   $web = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$webPath" -Headers $armHeaders -MaximumRedirection 0 -ErrorAction Stop
-  if ($web.name -isnot [string] -or $web.name -cne $CandidateWebAppName -or $web.kind -like '*functionapp*') {
+  if ($web.name -isnot [string] -or $web.name -cne $CandidateWebAppName -or
+      $web.id -isnot [string] -or -not [string]::Equals($web.id, $webPath.Split('?')[0], [StringComparison]::OrdinalIgnoreCase) -or
+      $web.kind -isnot [string] -or 'app' -notin $web.kind.Split(',') -or 'functionapp' -in $web.kind.Split(',')) {
     throw 'assessment.invalidReadbackTarget'
   }
 }
@@ -183,7 +200,7 @@ while ((Get-Date) -lt $deadline) {
       # readback even when the Function wrote a Succeeded receipt.
       try {
         $digest = Assert-MaesterCandidateReportReadback -Receipt $receipt -ValidationId $validationId `
-          -StorageAccountName $StorageAccountName -ExpectedWebAppName $CandidateWebAppName -ReadBytes {
+          -StorageAccountName $StorageAccountName -ExpectedWebAppName $CandidateWebAppName -ExpectedWorkloads $CandidateWorkloads -ReadBytes {
             param($Destination, $Uri)
             $headers = if ($Destination -ceq 'webApp') { $armHeaders } else { $blobHeaders }
             $path = [IO.Path]::GetTempFileName()

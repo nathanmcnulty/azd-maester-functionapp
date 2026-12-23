@@ -92,8 +92,11 @@ function Get-Maester300Coverage {
   foreach ($row in $Rows.Values) {
     $entry = $null
     if (-not $entries.TryGetValue($row.Id, [ref]$entry)) { continue }
-    if ($row.Format -cne $entry.Format -or $row.Source -isnot [string] -or $row.Source -cne $entry.Source -or
-        $row.ScriptBlockFile -isnot [string] -or $row.ScriptBlockFile -cne $entry.File) {
+    if (-not [string]::Equals($row.Format, $entry.Format, [StringComparison]::Ordinal) -or
+        $row.PSObject.Properties['Source']?.Value -isnot [string] -or
+        -not [string]::Equals($row.Source, $entry.Source, [StringComparison]::Ordinal) -or
+        $row.PSObject.Properties['ScriptBlockFile']?.Value -isnot [string] -or
+        -not [string]::Equals($row.ScriptBlockFile, $entry.File, [StringComparison]::Ordinal)) {
       throw 'assessment.coverageProvenanceMismatch'
     }
     if ($row.Result -cnotin @('Passed', 'Failed')) { continue }

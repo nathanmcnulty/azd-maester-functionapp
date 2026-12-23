@@ -32,7 +32,7 @@ try {
     }
 
     $scenarios = if ($candidate) {
-      'Finding', 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateCoverageConflict', 'CandidateAzureCoverage'
+      'Finding', 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict', 'CandidateAzureCoverage'
       'CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit', 'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure', 'CandidateSubstitutedHtml'
       'CandidateExchangeConnectionFailure', 'CandidateComplianceConnectionFailure', 'CandidateTeamsConnectionFailure'
       'CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml', 'CandidateEngineNotRun'

@@ -58,6 +58,7 @@ function Assert-MaesterCandidateReportReadback {
   param(
     [Parameter(Mandatory)]$Receipt, [Parameter(Mandatory)][guid]$ValidationId,
     [Parameter(Mandatory)][string]$StorageAccountName, [string]$ExpectedWebAppName,
+    [string[]]$ExpectedWorkloads = @(),
     [Parameter(Mandatory)][scriptblock]$ReadBytes
   )
 
@@ -78,6 +79,28 @@ function Assert-MaesterCandidateReportReadback {
       ($null -ne $report.webAppName -and $report.webAppName -isnot [string]) -or
       ([string]$report.webAppName -cne $ExpectedWebAppName)) {
     throw 'assessment.candidateReceiptInvalid'
+  }
+  $core = $report.PSObject.Properties['core']?.Value
+  $workloads = $report.PSObject.Properties['workloads']?.Value
+  if ($core -isnot [pscustomobject] -or $workloads -isnot [pscustomobject] -or
+      @($core.PSObject.Properties).Count -ne 2 -or @($workloads.PSObject.Properties).Count -ne $ExpectedWorkloads.Count) {
+    throw 'assessment.candidateCoverageInvalid'
+  }
+  foreach ($id in 'MT.1068', 'MT.1069') {
+    $case = $core.PSObject.Properties[$id]
+    if ($null -eq $case -or -not [string]::Equals($case.Name, $id, [StringComparison]::Ordinal) -or
+        $case.Value -isnot [string] -or [Array]::IndexOf(@('Passed', 'Failed'), $case.Value) -lt 0) {
+      throw 'assessment.candidateCoverageInvalid'
+    }
+  }
+  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  foreach ($name in $ExpectedWorkloads) {
+    $count = $workloads.PSObject.Properties[$name]
+    if ([Array]::IndexOf(@('ExchangeOnline', 'SecurityCompliance', 'Teams', 'Azure'), $name) -lt 0 -or -not $seen.Add($name) -or
+        $null -eq $count -or -not [string]::Equals($count.Name, $name, [StringComparison]::Ordinal) -or
+        ($count.Value -isnot [long] -and $count.Value -isnot [int]) -or $count.Value -lt 1 -or $count.Value -gt 909) {
+      throw 'assessment.candidateCoverageInvalid'
+    }
   }
   $limit = 32MB
   $origin = "https://$StorageAccountName.blob.core.windows.net"

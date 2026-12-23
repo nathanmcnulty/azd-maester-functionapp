@@ -146,7 +146,8 @@ The candidate success receipt binds the exact request and invocation to the
 report SHA-256, request-bound archive name, selected storage account, optional
 Web App, and coverage summaries. Use `-SingleAttempt -VerifyMaester300Report`
 on a separately authorized client invocation and pass the exact
-`-CandidateWebAppName` when configured. The verifier checks private archive
+`-CandidateWebAppName` when configured. Pass the independently reviewed set of
+enabled workloads via `-CandidateWorkloads` (empty when none is enabled). The verifier checks private archive
 (decompressing it when needed), latest and optional same-group Web App bytes
 before accepting success. A missing, redirected, malformed or conflicting
 readback fails validation. The 2.2 and approved-drift client paths retain

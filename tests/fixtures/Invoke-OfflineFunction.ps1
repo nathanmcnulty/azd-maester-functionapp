@@ -568,7 +568,7 @@ function Test-Fixture1002 {
   else {
     switch ($Scenario) {
       'Finding' {}
-      { $_ -cin 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateCoverageConflict', 'CandidateAzureCoverage' } {}
+      { $_ -cin 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict', 'CandidateAzureCoverage' } {}
       'OneRow' {}
       'RuntimeError' {}
       'UploadFailure' {}
@@ -635,7 +635,7 @@ function Test-Fixture1002 {
   # The package fixture runs real locked Maester/Pester with synthetic controls.
   # Mock provider-derived native rows from the same pinned catalog for coverage checks.
   if ($Scenario -cin @('Finding', 'OneRow', 'ReorderedJson', 'UploadFailure', 'CandidateArchiveFailure',
-      'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateCoverageConflict', 'CandidateAzureCoverage')) {
+      'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict', 'CandidateAzureCoverage')) {
     $catalog = Get-Content -LiteralPath "$App/Modules/Maester/3.0.0/Maester.TestCatalog.json" -Raw | ConvertFrom-Json
     $ids = @('MT.1068', 'MT.1069')
     if (-not $CoreModulesOnly) { $ids += @('CIS.M365.1.3.3', 'CIS.M365.3.2.1', 'CIS.M365.8.1.1') }
@@ -647,12 +647,16 @@ function Test-Fixture1002 {
         $entry = $catalog.Tests | Where-Object Id -CEQ $id
         $origin = if ([object]::ReferenceEquals($projection, $json) -and $Scenario -ceq 'CandidateCoverageConflict' -and $id -ceq 'MT.1068') {
           'ConflictingSource'
+        } elseif ($Scenario -ceq 'CandidateCatalogConflict' -and $id -ceq 'MT.1068') {
+          $entry.Source.Insert(1, "`0")
         } else { $entry.Source }
+        $skipped = $Scenario -ceq 'CandidateWorkloadSkipped' -and $id -ceq 'CIS.M365.8.1.1'
         $projection.Tests += [pscustomobject]@{
-          Id = $id; Title = $entry.Title; Result = 'Passed'; Format = 'Native'
-          ReasonCode = $null; Source = $origin; ScriptBlockFile = $entry.File
+          Id = $id; Title = $entry.Title; Result = $(if ($skipped) { 'Skipped' } else { 'Passed' }); Format = 'Native'
+          ReasonCode = $(if ($skipped) { 'ServiceNotConnected' }); Source = $origin; ScriptBlockFile = $entry.File
+          Diagnostics = @(); ErrorRecord = @()
         }
-        $projection.PassedCount++
+        if ($skipped) { $projection.SkippedCount++ } else { $projection.PassedCount++ }
         $projection.TotalCount++
       }
     }
@@ -719,8 +723,9 @@ else {
     'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
     'CandidateSubstitutedHtml' { 'assessment.reportBytesMismatch' }
     'CandidateCoreMissing' { 'assessment.coreCoverageMissing' }
-    'CandidateWorkloadMissing' { 'assessment.workloadCoverageMissing:Teams' }
+    { $_ -cin 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped' } { 'assessment.workloadCoverageMissing:Teams' }
     'CandidateCoverageConflict' { 'assessment.coverageEvidenceMismatch' }
+    'CandidateCatalogConflict' { 'assessment.coverageProvenanceMismatch' }
     'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
     'UploadFailure' { 'Synthetic latest upload failure' }
     'MismatchedTime' { 'Maester 3.0 pass-through and JSON run metadata disagree.' }
@@ -850,8 +855,12 @@ if ($receipt.status -cne $expectedStatus -or $receipt.validationId -cne $validat
 if ($version -eq '3.0.0' -and -not $expectedFailure) {
   $core = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'scripts/FunctionValidation.Core.psm1'
   Import-Module $core -Force
+  $expectedWorkloads = @(
+    if (-not $CoreModulesOnly) { 'ExchangeOnline'; 'SecurityCompliance'; 'Teams' }
+    if ($Scenario -ceq 'CandidateAzureCoverage') { 'Azure' }
+  )
   $digest = Assert-MaesterCandidateReportReadback -Receipt $receipt -ValidationId $validationId `
-    -StorageAccountName 'offlinefixture' -ExpectedWebAppName 'offlinefixture' -ReadBytes {
+    -StorageAccountName 'offlinefixture' -ExpectedWebAppName 'offlinefixture' -ExpectedWorkloads $expectedWorkloads -ReadBytes {
       param($destination, $uri)
       $path = ([uri]$uri).AbsolutePath
       $entry = $transport | Where-Object { $_.Path -ceq $path }
