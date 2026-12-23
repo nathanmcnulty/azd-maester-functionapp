@@ -116,6 +116,35 @@ nine modules. The replay exercised actual packaged entry points with local
 authentication and publication fixtures. Prior PowerShell 7.4 results above
 retain their original source and runtime attribution.
 
+## Reconciliation with protected Function deployment
+
+The opt-in candidate verifies the pinned HTML template and compares the
+generated HTML with a fresh rendering of the verified assessment. Archive,
+latest Blob, and optional Web App publication use the same verified bytes.
+The candidate requires report storage and a complete Web App setting pair
+when that destination is configured. Failed connections for enabled Exchange,
+IPPS, or Teams workloads stop the candidate before assessment. Each candidate archive has a unique
+name and uses a create-only Blob write.
+
+The prepared package submission path still refuses a Maester 3.0 candidate.
+The normal deployment package remains Maester 2.2.0. The existing worker
+identity setting intent and readback, single ZIP submission, validation
+receipt schema, and consent workflows remain in force. Hosted acceptance
+must include per-run archive, latest and configured Web App digest readback
+bound to the validation receipt. The historical #52 promotion commands,
+default change, optional send path and alternative consent flow do not
+apply to this offline candidate.
+
+The current adapter requires a fresh raw NUnit3 engine witness. The locked
+3.0.0 Gallery archive has no shipped Pester test files, and the empty custom
+input with `SkipPack` can produce a native-only result without that witness.
+That case fails closed. The reproducible synthetic native-only and mixed
+discovery controls exercise this boundary. Promotion needs a separately
+reviewed native completeness contract for a pinned control selection, with
+exact tenant, required core and enabled workload evidence and verified
+receipt-linked readback. Preserve the raw witness requirement for any run
+that uses Pester.
+
 ## Gates before promotion
 
 - **Consent and workload coverage.** Complete the tenant-owned setup client

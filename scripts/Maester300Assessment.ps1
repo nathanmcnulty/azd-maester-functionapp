@@ -166,6 +166,18 @@ function Invoke-Maester300Assessment {
     }
   }
   $report = Get-Item -LiteralPath $reportPath -ErrorAction Stop
-  if ($report.PSIsContainer -or $report.Length -le 0) { throw 'Maester 3.0 generated no nonempty HTML report.' }
-  return $report.FullName
+  if ($report -isnot [IO.FileInfo] -or ($report.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $report.Length -le 0) {
+    throw 'Maester 3.0 generated no nonempty HTML report.'
+  }
+  $maester = @(Get-Module -Name Maester)
+  $templateSha256 = '7ADAC152B617DEDE727DD268D45A887F13AAA21E410911FEBE2F09C109B05F22'
+  if ($maester.Count -ne 1 -or $maester[0].Version -ne [version]'3.0.0' -or
+      (Get-FileHash -LiteralPath (Join-Path $maester[0].ModuleBase 'assets/ReportTemplate.html')).Hash -cne $templateSha256) {
+    throw 'assessment.reportTemplateMismatch'
+  }
+  $rendered = Maester\Get-MtHtmlReport -MaesterResults $output[0] -RedactUserIdentity None
+  $expected = [Text.Encoding]::UTF8.GetBytes($rendered + [Environment]::NewLine)
+  $bytes = [IO.File]::ReadAllBytes($reportPath)
+  if (-not [Linq.Enumerable]::SequenceEqual[byte]($bytes, $expected)) { throw 'assessment.reportBytesMismatch' }
+  [pscustomobject]@{ ReportBytes = $bytes }
 }

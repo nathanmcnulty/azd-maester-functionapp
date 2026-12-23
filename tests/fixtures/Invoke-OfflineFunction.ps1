@@ -88,13 +88,24 @@ function Get-FixtureToken {
   @{ Token = $token }
 }
 function Invoke-FixtureConnection {}
+function Connect-FixtureExchange {
+  param([switch]$ManagedIdentity, $ShowBanner, $Organization, $ConnectionUri)
+  if ($Scenario -eq 'CandidateExchangeConnectionFailure' -or
+      ($Scenario -eq 'CandidateComplianceConnectionFailure' -and $ConnectionUri)) {
+    throw 'Synthetic Exchange workload connection failure.'
+  }
+}
+function Connect-FixtureTeams {
+  param([switch]$Identity, $TenantId)
+  if ($Scenario -eq 'CandidateTeamsConnectionFailure') { throw 'Synthetic Teams workload connection failure.' }
+}
 function Invoke-UnexpectedTransport {
   $blockedTransport.Add($MyInvocation.InvocationName)
   throw 'Unplanned transport attempted.'
 }
 function Invoke-FixturePut {
   [CmdletBinding()]
-  param($Method, $Uri, $Headers, $InFile, $ContentType)
+  param($Method, $Uri, $Headers, $InFile, [byte[]]$Body, $ContentType)
   $target = [uri]$Uri
   $expectedToken = switch -CaseSensitive ($target.Host) {
     'offlinefixture.blob.core.windows.net' { 'offline' }
@@ -103,8 +114,12 @@ function Invoke-FixturePut {
   if ($Method -ne 'Put' -or -not $expectedToken -or $Headers.Authorization -cne "Bearer $expectedToken") {
     throw 'Unexpected report request.'
   }
-  $content = [IO.File]::ReadAllBytes($InFile)
+  $content = if ($PSBoundParameters.ContainsKey('Body')) { ,$Body } else { ,[IO.File]::ReadAllBytes($InFile) }
   if ($target.AbsolutePath -like '/archive/*') {
+    if ($version -eq '3.0.0' -and ($Headers['If-None-Match'] -cne '*' -or
+        $target.AbsolutePath -cnotmatch '/maester-report-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-[a-f0-9]{32}\.html\.gz$')) {
+      throw 'Candidate archive lost its unique create-only binding.'
+    }
     if ($ContentType -cne 'application/gzip' -or $Headers['x-ms-blob-content-encoding'] -cne 'gzip') {
       throw 'Archive request lost its GZip metadata.'
     }
@@ -131,9 +146,12 @@ function Invoke-FixturePut {
 
 Set-Alias -Name Get-AzContext -Value Get-FixtureAzContext
 Set-Alias -Name Get-AzAccessToken -Value Get-FixtureToken
-foreach ($command in 'Disable-AzContextAutosave', 'Connect-ExchangeOnline', 'Connect-MicrosoftTeams', 'Invoke-MgGraphRequest') {
+foreach ($command in 'Disable-AzContextAutosave', 'Invoke-MgGraphRequest') {
   Set-Alias -Name $command -Value Invoke-FixtureConnection
 }
+Set-Alias -Name Connect-ExchangeOnline -Value Connect-FixtureExchange
+Set-Alias -Name Connect-MicrosoftTeams -Value Connect-FixtureTeams
+if ($Scenario -clike 'Candidate*ConnectionFailure') { Set-Alias -Name Start-Sleep -Value Invoke-FixtureConnection }
 Set-Alias -Name Connect-AzAccount -Value Connect-FixtureAzAccount
 Set-Alias -Name Connect-MgGraph -Value Connect-FixtureGraph
 Set-Alias -Name Get-MgContext -Value Get-FixtureGraphContext
@@ -555,6 +573,7 @@ function Test-Fixture1002 {
       'UploadFailure' {}
       { $_ -in @('CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit',
           'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure') } {}
+      'CandidateSubstitutedHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '<p>Unrelated report</p>') }
       'EmptyHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '') }
       default {
         $writeJson = $true
@@ -664,8 +683,12 @@ else {
     'CandidateDiscoveryFailure' { 'assessment.pesterEngineFailure' }
     'CandidateEngineNotRun' { 'assessment.engineEvidenceInvalid' }
     { $_ -in @('CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml') } { 'assessment.outputDirectoryNotEmpty' }
+    'CandidateExchangeConnectionFailure' { 'assessment.candidateExchangeUnavailable' }
+    'CandidateComplianceConnectionFailure' { 'assessment.candidateComplianceUnavailable' }
+    'CandidateTeamsConnectionFailure' { 'assessment.candidateTeamsUnavailable' }
     'CandidateArchiveFailure' { 'Synthetic archive upload failure.' }
     'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
+    'CandidateSubstitutedHtml' { 'assessment.reportBytesMismatch' }
     'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
     'UploadFailure' { 'Synthetic latest upload failure' }
     'MismatchedTime' { 'Maester 3.0 pass-through and JSON run metadata disagree.' }
@@ -698,6 +721,9 @@ catch {
 
 if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cne $ambientDriftFixture) {
   throw 'The assessment did not restore the inherited process drift value.'
+}
+if ($Scenario -clike 'Candidate*ConnectionFailure' -and $assessmentAttempts.Count) {
+  throw 'An unavailable candidate workload reached the assessment.'
 }
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
 if ($Scenario -clike 'LegacyIdentity*' -and $expectedFailure) {
@@ -771,7 +797,11 @@ for ($index = 0; $index -lt $expectedPaths.Count; $index++) {
 }
 if (-not $expectedFailure) {
   $hashes = @(0..2 | ForEach-Object { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($transport[$_].Content)) })
-  $sourceHash = (Get-FileHash -LiteralPath $transport[1].Source).Hash
+  $sourcePath = if ($version -eq '3.0.0') {
+    if ($transport[1].Source -or $transport[2].Source) { throw 'Candidate uploads reopened the report path.' }
+    Join-Path $fixtureOutputFolders[0] 'assessment.html'
+  } else { $transport[1].Source }
+  $sourceHash = (Get-FileHash -LiteralPath $sourcePath).Hash
   if ($sourceHash -cne $hashes[1] -or $hashes[0] -cne $hashes[1] -or $hashes[0] -cne $hashes[2] -or
       $transport[1].ContentType -cne 'text/html' -or $transport[2].ContentType -cne 'text/html') {
     throw 'Published archive, latest, and Web App reports differ.'
