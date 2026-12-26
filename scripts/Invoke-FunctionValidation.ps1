@@ -142,6 +142,11 @@ $storageToken = & az account get-access-token --subscription $SubscriptionId --r
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($storageToken)) { throw 'Could not acquire storage token for validation.' }
 $blobHeaders = @{ Authorization = "Bearer $storageToken"; 'x-ms-version' = '2021-12-02' }
 
+function New-CandidateBlobHeaders {
+  # Date each request independently, including every receipt poll.
+  $blobHeaders + @{ 'x-ms-date' = (Get-Date -AsUTC).ToString('R', [Globalization.CultureInfo]::InvariantCulture) }
+}
+
 function Get-HttpStatusCode {
   param($ErrorRecord)
   $exception = $ErrorRecord.Exception
@@ -158,7 +163,8 @@ function Get-HttpStatusCode {
 $validationId = if ($approvedDrift) { $ApprovedDriftRunId } else { [guid]::NewGuid() }
 $receiptUrl = "https://$StorageAccountName.blob.core.windows.net/validation/$($validationId.ToString('D')).json"
 try {
-  Invoke-WebRequest -Method HEAD -Uri $receiptUrl -Headers $blobHeaders -UseBasicParsing -ErrorAction Stop | Out-Null
+  $probeHeaders = if ($VerifyMaester300Report) { New-CandidateBlobHeaders } else { $blobHeaders }
+  Invoke-WebRequest -Method HEAD -Uri $receiptUrl -Headers $probeHeaders -UseBasicParsing -ErrorAction Stop | Out-Null
   throw 'The validation receipt already exists; refusing to reuse it.'
 }
 catch {
@@ -238,7 +244,7 @@ $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 while ((Get-Date) -lt $deadline) {
   try {
     if ($VerifyMaester300Report) {
-      $response = Invoke-WebRequest -Method GET -Uri $receiptUrl -Headers $blobHeaders -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
+      $response = Invoke-WebRequest -Method GET -Uri $receiptUrl -Headers (New-CandidateBlobHeaders) -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
       if ($response.StatusCode -ne 200) { throw 'assessment.candidateReceiptInvalid' }
       $receipt = ConvertFrom-MaesterCandidateReceipt -Json $response.Content
     } else {
@@ -266,7 +272,7 @@ while ((Get-Date) -lt $deadline) {
         $digest = Assert-MaesterCandidateReportReadback -Receipt $receipt -ValidationId $validationId `
           -StorageAccountName $StorageAccountName -ExpectedWebAppName $CandidateWebAppName -ExpectedWorkloads $CandidateWorkloads -ReadBytes {
             param($Destination, $Uri)
-            $headers = if ($Destination -ceq 'webApp') { $armHeaders } else { $blobHeaders }
+            $headers = if ($Destination -ceq 'webApp') { $armHeaders } else { New-CandidateBlobHeaders }
             $path = [IO.Path]::GetTempFileName()
             try {
               $response = Invoke-WebRequest -Uri $Uri -Method GET -Headers $headers -MaximumRedirection 0 `

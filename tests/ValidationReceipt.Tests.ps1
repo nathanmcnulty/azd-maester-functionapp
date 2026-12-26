@@ -151,6 +151,7 @@ Describe 'Actual validation command candidate file readback' {
     @{ Preflight = $false; Case = 'a good result as failed'; Verify = $true; Missing = $false; Mismatch = $false }
     @{ Preflight = $false; Case = 'a foreign Web App ARM binding'; Verify = $true; Missing = $false; Mismatch = $false }
     @{ Preflight = $false; Case = 'a foreign storage ARM binding'; Verify = $true; Missing = $false; Mismatch = $false }
+    @{ Preflight = $false; Case = 'stale Blob dates after receipt polling'; Verify = $true; Missing = $false; Mismatch = $false }
     @{ Preflight = $false; Case = 'storage only'; Verify = $true; Missing = $false; Mismatch = $false }
     foreach ($bad in 'missing group input','empty group input','array group input','unexpected group input','orphan group',
         'foreign function','wrong storage','array storage','wrong web','wrong group','partial web','foreign settings',
@@ -170,6 +171,8 @@ Describe 'Actual validation command candidate file readback' {
       RequestId = $null
       WebReads = 0; KeysRead = 0; SettingsReads = 0; AuthReads = 0
       Posts = 0
+      BlobReads = @()
+      Verify = $Verify
       Missing = $Missing
       Mismatch = $Mismatch; Case = $Case
     }
@@ -291,7 +294,16 @@ Describe 'Actual validation command candidate file readback' {
       $status = if ($case -ceq 'partial settings response' -and $id.EndsWith('/list')) { 206 } else { 200 }
       [pscustomobject]@{ StatusCode = $status; Content = $content }
     }
+    if ($Case -ceq 'stale Blob dates after receipt polling') {
+      # Advance only after each Blob request, independently of deadline checks.
+      Mock Get-Date { [datetime]::Now }
+      Mock Get-Date {
+        [datetime]::new(2026,12,31,23,59,30,[DateTimeKind]::Utc).AddSeconds(15 * $global:CandidateValidationFixture.BlobReads.Count)
+      } -ParameterFilter { $AsUTC }
+      Mock Start-Sleep {}
+    }
     Mock Invoke-RestMethod {
+      if ($Headers.ContainsKey('x-ms-date')) { throw 'Unexpected date on ARM or ordinary receipt request.' }
       $f = $global:CandidateValidationFixture
       switch -Wildcard (([uri]$Uri).AbsolutePath) {
         '*/host/default/listkeys' { $f.KeysRead++; return @{ masterKey = 'fixture-key' } }
@@ -313,13 +325,24 @@ Describe 'Actual validation command candidate file readback' {
     }
     Mock Invoke-WebRequest {
       $f = $global:CandidateValidationFixture
+      if ($f.Verify -and ([uri]$Uri).Host -ceq 'fixturestorage.blob.core.windows.net') {
+        if ($Headers.Authorization -cne 'Bearer fixture-blob' -or $Headers['x-ms-version'] -cne '2021-12-02') {
+          throw 'Unexpected Blob credentials or version.'
+        }
+        if ($Method -eq 'GET' -and ($MaximumRedirection -ne 0 -or $MaximumRetryCount -ne 0)) {
+          throw 'Unexpected Blob GET redirect or retry options.'
+        }
+        $container = ([uri]$Uri).Segments[1].TrimEnd('/')
+        $f.BlobReads += "$($Method.ToString().ToUpperInvariant()) $container $($Headers['x-ms-date'])"
+      } elseif ($Headers.ContainsKey('x-ms-date')) { throw 'Unexpected date outside candidate Blob requests.' }
       if (([uri]$Uri).Host -ceq 'management.azure.com') {
         if ($MaximumRedirection -ne 0 -or $MaximumRetryCount -ne 0 -or $Headers.Authorization -cne 'Bearer fixture-arm') {
           throw 'Unexpected ARM transport.'
         }
         return New-HostedResponse $Uri $Method
       }
-      if ($Method -eq 'HEAD') {
+      if ($Method -eq 'HEAD' -or ($f.Case -ceq 'stale Blob dates after receipt polling' -and $Method -eq 'GET' -and
+          ([uri]$Uri).AbsolutePath -like '/validation/*' -and $f.BlobReads.Count -le 3)) {
         $missingReceipt = [Exception]::new('Unused receipt')
         $missingReceipt | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 404 })
         throw $missingReceipt
@@ -333,7 +356,8 @@ Describe 'Actual validation command candidate file readback' {
       if (([uri]$Uri).AbsolutePath -like '/validation/*') {
         return [pscustomobject]@{ StatusCode = 200; Content = (New-FixtureReceipt | ConvertTo-Json -Depth 6) }
       }
-      if (-not $OutFile -or $MaximumRedirection -ne 0 -or $MaximumRetryCount -ne 0) { throw 'Unsafe readback options.' }
+      if (-not $OutFile -or $MaximumRedirection -ne 0 -or $MaximumRetryCount -ne 0 -or
+          $ConnectionTimeoutSeconds -ne 60 -or $OperationTimeoutSeconds -ne 60) { throw 'Unsafe readback options.' }
       $f.WebReads++
       $isWeb = ([uri]$Uri).Host -ceq 'fixture-web.scm.azurewebsites.net'
       if ($Headers.Authorization -cne $(if ($isWeb) { 'Bearer fixture-arm' } else { 'Bearer fixture-blob' })) {
@@ -397,6 +421,18 @@ Describe 'Actual validation command candidate file readback' {
       elseif ($Missing -or $Mismatch) { { & $entry @parameters } | Should -Throw '*Candidate report readback failed*' }
       else { (& $entry @parameters).ReportSha256 | Should -BeExactly $fixture.Sha }
       $fixture.Posts | Should -Be 1
+      if ($Case -ceq 'stale Blob dates after receipt polling') {
+        $fixture.BlobReads | Should -BeExactly @(
+          'HEAD validation Thu, 31 Dec 2026 23:59:30 GMT'
+          'GET validation Thu, 31 Dec 2026 23:59:45 GMT'
+          'GET validation Fri, 01 Jan 2027 00:00:00 GMT'
+          'GET validation Fri, 01 Jan 2027 00:00:15 GMT'
+          'GET archive Fri, 01 Jan 2027 00:00:30 GMT'
+          'GET latest Fri, 01 Jan 2027 00:00:45 GMT'
+        )
+        Should -Invoke Get-Date -Exactly -Times 6 -ParameterFilter { $AsUTC }
+        Should -Invoke Start-Sleep -Exactly -Times 2 -ParameterFilter { $Seconds -eq 15 }
+      }
       $fixture.SettingsReads | Should -Be $(if ($Verify) { 2 } else { 0 })
       $fixture.AuthReads | Should -Be $(if ($Verify -and $Case -ne 'storage only') { 2 } else { 0 })
       $fixture.WebReads | Should -Be $(if ($Case -eq 'storage only') { 2 } elseif ($Verify) { 3 } else { 0 })
