@@ -1,6 +1,19 @@
 # SWA Standard report bundle preparation
 
-The offline publisher command uses the exact six source files from [Reference #165](https://github.com/nathanmcnulty/azd-reference/pull/165) at `d64d4d66143e1b71866fd312bdd916f6786e4958`. It verifies them against [the source lock](swa-source.json) before use. Run it on the separate trusted publisher, with a Node 22 runtime and a publisher-owned output parent.
+The offline publisher command uses the exact six source files from [Reference #165](https://github.com/nathanmcnulty/azd-reference/pull/165) at `d64d4d66143e1b71866fd312bdd916f6786e4958`. It verifies them against [the source lock](swa-source.json) before use. Run it on the separate trusted publisher with a publisher-owned output parent.
+
+Use **Node.js 26 LTS** for preparation, verification, lifecycle review and
+the Linux publisher. From the repository root, `nvm install` and `nvm use`
+select the 26.x line in [`.nvmrc`](../.nvmrc). With other version managers,
+put the latest 26.x LTS patch on `PATH` before starting PowerShell. Check
+`node --version` in that shell. These local commands use built-in modules
+and require no npm install.
+
+The [managed SWA API runtime catalog](https://learn.microsoft.com/azure/static-web-apps/languages-runtimes#api)
+lists `node:22` as its newest Node target. The locked role callback and the
+publisher's `--api-version 22` select that managed target. The optional
+App Service viewer has its own pinned `NODE|22-lts` component. Both hosted
+targets require separate platform and component qualification before a change.
 
 ```sh
 node viewer/prepare-swa-report.cjs prepare projection.json approval.json APPROVAL_SHA256 new-bundle

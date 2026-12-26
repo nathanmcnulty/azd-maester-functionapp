@@ -1,6 +1,6 @@
 'use strict';
 
-const { loadSwaContract, readBounded, sha256 } = require('./prepare-swa-report.cjs');
+const { checkViewerNode, loadSwaContract, readBounded, sha256 } = require('./prepare-swa-report.cjs');
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -200,7 +200,7 @@ function main(args) {
   };
 }
 
-if (require.main === module) {
+if (require.main === module && checkViewerNode()) {
   try {
     process.stdout.write(JSON.stringify(main(process.argv.slice(2))) + '\n');
   } catch {
