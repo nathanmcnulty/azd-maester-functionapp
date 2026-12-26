@@ -27,14 +27,24 @@ try {
     if ($hostConfig.functionTimeout -cne '00:30:00' -or $hostConfig.managedDependency.enabled -ne $false -or
         (Import-PowerShellDataFile "$app/requirements.psd1").Count -ne 0 -or
         (Test-Path "$app/MaesterTimerTrigger/Maester300Assessment.ps1") -ne $candidate -or
+        (Test-Path "$app/MaesterTimerTrigger/Integrity/Custom/Integrity.Tests.ps1") -ne $candidate -or
         @(Get-ChildItem -Directory "$app/Modules/Maester").Name -cne $version) {
       throw 'Unexpected deployment ZIP layout or dependency configuration.'
     }
 
+    if ($candidate) {
+      & ([Environment]::ProcessPath) -NoProfile -NonInteractive -File "$PSScriptRoot/fixtures/Test-Function300Selection.ps1" -App $app -Workspace $work
+      if ($LASTEXITCODE -ne 0) { throw 'Offline workload selection failed.' }
+    }
     $scenarios = if ($candidate) {
-      'CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit', 'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure'
+      'EngineManual','EngineDropChild','EngineParent','EngineInstance','EngineEmpty','EngineDropSingleton','EngineWrongFile'
+      'EngineCase','EngineCaseFailure','EnginePesterId','EngineRun','EngineOutcome','EngineLicense','EnginePrerequisite'
+      'EngineTenantTyped', 'EngineTenantJson', 'EngineTenantBoth'
+      'Finding', 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict', 'CandidateAzureCoverage'
+      'CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit', 'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure', 'CandidateSubstitutedHtml'
+      'CandidateExchangeConnectionFailure', 'CandidateComplianceConnectionFailure', 'CandidateTeamsConnectionFailure'
       'CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml', 'CandidateEngineNotRun'
-      'Finding', 'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
+      'OneRow', 'BothOneRowPassedInsteadOfFailed', 'ReorderedJson', 'RuntimeError', 'UploadFailure', 'EmptyHtml'
       'MismatchedJson', 'MismatchedFormat', 'MismatchedId', 'IdCase', 'IdNul',
       'CandidateMatchingInvalidSkip', 'CandidateJsonAuthorizationLabelledFailed', 'CandidateUnknownResult',
       'ReasonCase', 'ReasonNul', 'NullVsEmptyReason', 'MismatchedTime', 'TypedRankTwoTests'

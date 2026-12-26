@@ -110,7 +110,8 @@ function Set-BlobContent {
     [Parameter(Mandatory = $true)][string]$AccountName,
     [Parameter(Mandatory = $true)][string]$Container,
     [Parameter(Mandatory = $true)][string]$BlobName,
-    [Parameter(Mandatory = $true)][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$SourceBytes,
     [Parameter(Mandatory = $true)][string]$StorageToken,
     [Parameter(Mandatory = $true)][string]$ContentType,
     [string]$AccessTier = 'Cool',
@@ -134,7 +135,8 @@ function Set-BlobContent {
     $headers['If-None-Match'] = '*'
   }
 
-  Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -InFile $SourcePath -ContentType $ContentType -ErrorAction Stop | Out-Null
+  $content = if ($PSCmdlet.ParameterSetName -eq 'Bytes') { @{ Body = $SourceBytes } } else { @{ InFile = $SourcePath } }
+  Invoke-RestMethod -Method Put -Uri $uri -Headers $headers @content -ContentType $ContentType -ErrorAction Stop | Out-Null
 }
 
 function Reserve-ApprovedDriftRun {
@@ -171,6 +173,17 @@ function Write-ValidationRecord {
       $timestampField = (Get-Date).ToUniversalTime().ToString('o')
     }
     if ($driftRequest) { $receipt.assessmentMode = 'ApprovedDrift' }
+    if ($Status -ceq 'Succeeded' -and $isMaester300Candidate) {
+      $receipt.assessmentMode = 'Maester300Candidate'
+      $receipt.report = [ordered]@{
+        sha256 = $candidateReport.ReportSha256
+        storageAccountName = $StorageAccountName
+        archiveBlob = $datedArchiveBlob
+        webAppName = if (-not [string]::IsNullOrWhiteSpace($WebAppName)) { $WebAppName }
+        core = $candidateReport.Coverage.Core
+        workloads = $candidateReport.Coverage.Workloads
+      }
+    }
     $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath $recordPath -Encoding utf8 -ErrorAction Stop
     $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
     Set-BlobContent -AccountName $StorageAccountName -Container 'validation' -BlobName $blobName `
@@ -181,11 +194,14 @@ function Write-ValidationRecord {
 
 function Compress-GzipFile {
   param(
-    [Parameter(Mandatory = $true)][string]$InputPath,
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$InputPath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$InputBytes,
     [Parameter(Mandatory = $true)][string]$OutputPath
   )
 
-  $inputStream = [System.IO.File]::OpenRead($InputPath)
+  $inputStream = if ($PSCmdlet.ParameterSetName -eq 'Bytes') {
+    [IO.MemoryStream]::new($InputBytes, $false)
+  } else { [IO.File]::OpenRead($InputPath) }
   try {
     $outputStream = [System.IO.File]::Create($OutputPath)
     try {
@@ -210,7 +226,8 @@ function Publish-WebAppContent {
   param(
     [Parameter(Mandatory = $true)][string]$AppName,
     [Parameter(Mandatory = $true)][string]$AppResourceGroupName,
-    [Parameter(Mandatory = $true)][string]$SourcePath
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$SourceBytes
   )
 
   $armToken = Get-PlainToken -ResourceUrl 'https://management.azure.com/'
@@ -220,7 +237,8 @@ function Publish-WebAppContent {
   }
 
   $kuduUri = "https://$AppName.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html"
-  Invoke-RestMethod -Method Put -Uri $kuduUri -Headers $kuduHeaders -InFile $SourcePath -ContentType 'text/html' -ErrorAction Stop | Out-Null
+  $content = if ($PSCmdlet.ParameterSetName -eq 'Bytes') { @{ Body = $SourceBytes } } else { @{ InFile = $SourcePath } }
+  Invoke-RestMethod -Method Put -Uri $kuduUri -Headers $kuduHeaders @content -ContentType 'text/html' -ErrorAction Stop | Out-Null
 
   Write-Output "Published latest report to Web App '$AppName' as index.html"
 }
@@ -317,8 +335,12 @@ $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
-if ($isMaester300Candidate -and $MailRecipient) {
-  throw 'Mail must be disabled for the Maester 3.0 qualification build.'
+if ($isMaester300Candidate) {
+  if ($MailRecipient) { throw 'Mail must be disabled for the Maester 3.0 qualification build.' }
+  if ([string]::IsNullOrWhiteSpace($StorageAccountName)) { throw 'assessment.candidateStorageMissing' }
+  if ([string]::IsNullOrWhiteSpace($WebAppName) -xor [string]::IsNullOrWhiteSpace($WebAppResourceGroupName)) {
+    throw 'assessment.candidateWebAppIncomplete'
+  }
 }
 
 $customPackage = $null
@@ -460,6 +482,8 @@ if ($includeExchange) {
       }
     }
 
+    if ($isMaester300Candidate -and -not $exoConnected) { throw 'assessment.candidateExchangeUnavailable' }
+
     # Connect to Security & Compliance PowerShell (IPPS) using managed identity
     if ($exoConnected) {
       try {
@@ -477,11 +501,13 @@ if ($includeExchange) {
         Write-Step 'Security & Compliance (IPPS) connection established.'
       }
       catch {
+        if ($isMaester300Candidate) { throw 'assessment.candidateComplianceUnavailable' }
         Write-Warning ("Security & Compliance (IPPS) connection failed. Compliance-related tests may be skipped. Error: {0}" -f $_.Exception.Message)
       }
     }
   }
   catch {
+    if ($isMaester300Candidate) { throw }
     Write-Warning ("Exchange Online setup failed. Exchange-related tests will be skipped. Error: {0}" -f $_.Exception.Message)
   }
 }
@@ -523,6 +549,7 @@ if ($includeTeams) {
       }
     }
   }
+  if ($isMaester300Candidate -and -not $teamsConnected) { throw 'assessment.candidateTeamsUnavailable' }
 }
 
 if ($includeAzure) {
@@ -537,7 +564,12 @@ if ($isMaester300Candidate) {
   $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
   Write-Step "Temp output folder: $tempRoot"
   . $candidateAdapter
-  $outputHtmlPath = Invoke-Maester300Assessment -OutputDirectory $tempRoot
+  $enabledWorkloads = @(
+    if ($includeExchange) { 'ExchangeOnline'; 'SecurityCompliance' }
+    if ($includeTeams) { 'Teams' }
+    if ($includeAzure) { 'Azure' }
+  )
+  $candidateReport = Invoke-Maester300Assessment -OutputDirectory $tempRoot -EnabledWorkloads $enabledWorkloads -ExpectedTenantId $workerIdentity['tenantId']
 }
 else {
 if (-not $maesterModule) {
@@ -727,17 +759,27 @@ if ($isCustomValidation) {
   return
 }
 
+$reportSource = if ($isMaester300Candidate) { @{ SourceBytes = $candidateReport.ReportBytes } } else { @{ SourcePath = $outputHtmlPath } }
 if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   Write-Step 'Acquiring storage token'
   $storageToken = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
   $timestamp = Get-Date -Format 'yyyy-MM-dd-HHmmss'
 
-  $datedArchiveBlob = if ($driftRequest) { "maester-approved-drift-$ValidationId.html.gz" } else { "maester-report-$timestamp.html.gz" }
+  $datedArchiveBlob = if ($driftRequest) { "maester-approved-drift-$ValidationId.html.gz" }
+                      elseif ($isMaester300Candidate) {
+                        $archiveId = if ($ValidationId) { ([guid]$ValidationId).ToString('N') } else { [guid]::NewGuid().ToString('N') }
+                        "maester-report-$timestamp-$archiveId.html.gz"
+                      }
+                      else { "maester-report-$timestamp.html.gz" }
   $compressedArchivePath = Join-Path -Path $tempRoot -ChildPath $datedArchiveBlob
   try {
     Write-Step "Uploading archive blob: $datedArchiveBlob"
-    Compress-GzipFile -InputPath $outputHtmlPath -OutputPath $compressedArchivePath
-    Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $datedArchiveBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip' -CreateOnly:([bool]$driftRequest)
+    if ($isMaester300Candidate) {
+      Compress-GzipFile -InputBytes $candidateReport.ReportBytes -OutputPath $compressedArchivePath
+    } else {
+      Compress-GzipFile -InputPath $outputHtmlPath -OutputPath $compressedArchivePath
+    }
+    Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $datedArchiveBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip' -CreateOnly:($isMaester300Candidate -or [bool]$driftRequest)
     Write-Step "Uploaded archived report (gzip): $datedArchiveBlob"
   }
   catch {
@@ -748,7 +790,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   if (-not $driftRequest) {
     try {
       Write-Step 'Uploading latest.html'
-      Set-BlobContent -AccountName $StorageAccountName -Container $DashboardContainer -BlobName 'latest.html' -SourcePath $outputHtmlPath -StorageToken $storageToken -ContentType 'text/html' -AccessTier 'Cool'
+      Set-BlobContent -AccountName $StorageAccountName -Container $DashboardContainer -BlobName 'latest.html' @reportSource -StorageToken $storageToken -ContentType 'text/html' -AccessTier 'Cool'
       Write-Step 'Uploaded latest report pointer: latest.html'
     }
     catch {
@@ -766,7 +808,7 @@ elseif ($driftRequest) {
 
 if (-not $driftRequest -and -not [string]::IsNullOrWhiteSpace($WebAppName) -and -not [string]::IsNullOrWhiteSpace($WebAppResourceGroupName)) {
   Write-Step "Publishing report to Web App '$WebAppName'"
-  Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourcePath $outputHtmlPath
+  Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName @reportSource
 }
 elseif (-not $driftRequest -and -not [string]::IsNullOrWhiteSpace($WebAppName)) {
   Write-Warning "WEB_APP_NAME is set to '$WebAppName' but WEB_APP_RESOURCE_GROUP_NAME is missing. Skipping Web App content publish."

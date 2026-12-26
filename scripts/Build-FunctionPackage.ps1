@@ -7,6 +7,7 @@ param(
   [Parameter(Mandatory)][ValidateSet('FC1', 'B1')][string]$Plan,
   [switch]$IncludeExchange,
   [switch]$IncludeTeams,
+  [switch]$Maester300Candidate,
   [switch]$Verify
 )
 
@@ -122,10 +123,13 @@ if (-not (Test-Path -LiteralPath $packages -PathType Container)) { throw 'A loca
 $target = [IO.Path]::TrimEndingDirectorySeparator($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory))
 $parent = Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($target)) -Force
 if (-not $parent.PSIsContainer -or $parent.LinkType) { throw 'Choose an existing ordinary output parent directory.' }
+$candidateLock = 'runtime-packages.candidate.lock.json'
 if ($Verify) {
   $existing = Get-Item -LiteralPath $target -Force
   if (-not $existing.PSIsContainer -or $existing.LinkType) { throw 'The package directory must be an ordinary directory.' }
-  foreach ($name in 'function.zip', 'manifest.json') {
+  $files = @('function.zip', 'manifest.json')
+  if ($Maester300Candidate) { $files += $candidateLock }
+  foreach ($name in $files) {
     $item = Get-Item -LiteralPath (Join-Path $target $name) -Force
     if ($item -isnot [IO.FileInfo] -or $item.LinkType) { throw 'The package and manifest must be ordinary files.' }
   }
@@ -141,8 +145,8 @@ try {
   Export-PackageSource $source (Join-Path $work.FullName 'tree.bin')
 
   $rawZip = Join-Path $work.FullName 'raw.zip'
-  & (Join-Path $source 'scripts/New-FunctionPackage.ps1') -ZipPath $rawZip -Plan $Plan -PackageDirectory $packages `
-    -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams | Out-Null
+  $build = & (Join-Path $source 'scripts/New-FunctionPackage.ps1') -ZipPath $rawZip -Plan $Plan -PackageDirectory $packages `
+    -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -Maester300Candidate:$Maester300Candidate -PassThru
 
   $resultDir = New-PackageDirectory (Join-Path $work.FullName 'result')
   $zip = Join-Path $resultDir.FullName 'function.zip'
@@ -163,11 +167,22 @@ try {
     zipSha256 = $zipHash
     members = @(Get-PackageMembers $zip)
   }
+  if ($Maester300Candidate) {
+    $effectiveLock = Join-Path $resultDir.FullName $candidateLock
+    [IO.File]::WriteAllBytes($effectiveLock, $build.LockBytes)
+    $manifest.schemaVersion = 2
+    $manifest.maester300Candidate = $true
+    $manifest.baseRuntimePackageLockSha256 = $manifest.runtimePackageLockSha256
+    $manifest.runtimePackageLockSha256 = Get-FileSha256 $effectiveLock
+  }
   $manifestPath = Join-Path $resultDir.FullName 'manifest.json'
   [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 6).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
   $manifestHash = Get-FileSha256 $manifestPath
 
   if ($Verify) {
+    if ($Maester300Candidate -and (Get-FileSha256 (Join-Path $target $candidateLock)) -cne $manifest.runtimePackageLockSha256) {
+      throw 'The candidate lock differs from the independently rebuilt lock.'
+    }
     if ((Get-FileSha256 (Join-Path $target 'manifest.json')) -cne $manifestHash) {
       throw 'The manifest differs from the expected source, options, or package members.'
     }

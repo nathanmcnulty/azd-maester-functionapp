@@ -6,7 +6,8 @@ param(
   [switch]$IncludeExchange,
   [switch]$IncludeTeams,
   [string]$PackageDirectory,
-  [switch]$Maester300Candidate
+  [switch]$Maester300Candidate,
+  [switch]$PassThru
 )
 
 Set-StrictMode -Version Latest
@@ -40,6 +41,7 @@ try {
     Copy-Item -LiteralPath $_.FullName -Destination $stagingPath -Recurse -Force
   }
   if ((Test-Path -LiteralPath (Join-Path $stagingPath 'ApprovedDrift')) -or
+      (Test-Path -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Integrity')) -or
       (Test-Path -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Maester300Assessment.ps1'))) {
     throw 'The Function source tree must not contain pre-staged approved drift or Maester 3.0 content.'
   }
@@ -58,12 +60,23 @@ try {
     $lockPath = "$stagingPath.lock.json"
     $lock | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $lockPath
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Maester300Assessment.ps1') -Destination (Join-Path $stagingPath 'MaesterTimerTrigger')
+    $profile = Get-Item -LiteralPath (Join-Path $PSScriptRoot 'Maester300Integrity.ps1')
+    $digest = 'E172D57D5C400C7FC29F83D9ABDD15F17BDE58BCDD3F59E6911DBA0038E8680F'
+    if ($profile.LinkType -or (Get-FileHash -LiteralPath $profile.FullName).Hash -cne $digest) {
+      throw 'Candidate integrity profile mismatch.'
+    }
+    $custom = New-Item -ItemType Directory -Path (Join-Path $stagingPath 'MaesterTimerTrigger/Integrity/Custom')
+    $staged = Join-Path $custom.FullName 'Integrity.Tests.ps1'
+    Copy-Item -LiteralPath $profile.FullName -Destination $staged
+    if ((Get-FileHash -LiteralPath $staged).Hash -cne $digest) { throw 'Staged integrity profile mismatch.' }
   }
 
   $moduleNames = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Maester', 'Pester', 'DnsClient-PS')
   if ($IncludeExchange) { $moduleNames += @('ExchangeOnlineManagement', 'PackageManagement', 'PowerShellGet') }
   if ($IncludeTeams) { $moduleNames += 'MicrosoftTeams' }
 
+  # The inspectable builder retains the exact lock consumed by the installer.
+  if ($PassThru) { $lockBytes = [IO.File]::ReadAllBytes($lockPath) }
   $install = @{
     LockPath = $lockPath
     DestinationRoot = Join-Path $stagingPath 'Modules'
@@ -84,7 +97,8 @@ try {
   finally { $stream.Dispose() }
   [IO.File]::Move($temporaryZip, $zipFullPath)
   $ownsZip = $false
-  Write-Output "Deployment package created: $zipFullPath"
+  if ($PassThru) { [pscustomobject]@{ LockBytes = $lockBytes } }
+  else { Write-Output "Deployment package created: $zipFullPath" }
 }
 finally {
   if ($ownsZip) { Remove-Item -LiteralPath $temporaryZip -Force -ErrorAction SilentlyContinue }

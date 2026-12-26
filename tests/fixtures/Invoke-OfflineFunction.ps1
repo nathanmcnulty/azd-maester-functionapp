@@ -18,7 +18,7 @@ $env:WEB_APP_NAME = 'offlinefixture'
 $env:WEB_APP_RESOURCE_GROUP_NAME = 'offline'
 $env:INCLUDE_EXCHANGE = (-not $CoreModulesOnly).ToString().ToLowerInvariant()
 $env:INCLUDE_TEAMS = $env:INCLUDE_EXCHANGE
-$env:INCLUDE_AZURE = 'false'
+$env:INCLUDE_AZURE = ($Scenario -ceq 'CandidateAzureCoverage').ToString().ToLowerInvariant()
 $env:MAIL_RECIPIENT = ''
 $transport = [Collections.Generic.List[object]]::new()
 $priorLatest = [Text.Encoding]::UTF8.GetBytes('previous complete report')
@@ -49,7 +49,9 @@ $validationId = [guid]::NewGuid().ToString('D')
 $invocationId = [guid]::NewGuid().ToString('D')
 
 . (Join-Path $PSScriptRoot 'WorkerIdentityFixture.ps1')
-$fixtureIdentity = New-FixtureWorkerIdentity
+$fixtureIdentity = if ($version -eq '3.0.0') {
+  New-FixtureWorkerIdentity -TenantId '11111111-1111-4111-8111-111111111111'
+} else { New-FixtureWorkerIdentity }
 $fixtureProfile = New-FixtureWorkerArmProfile $fixtureIdentity -TenantOnly:($Scenario -ceq 'LegacyIdentityTenantOnly')
 if ($Scenario -ceq 'LegacyIdentityForeignSubscription') {
   $fixtureProfile.Context.Subscription.Id = '00000000-0000-4000-8000-000000000009'
@@ -88,13 +90,24 @@ function Get-FixtureToken {
   @{ Token = $token }
 }
 function Invoke-FixtureConnection {}
+function Connect-FixtureExchange {
+  param([switch]$ManagedIdentity, $ShowBanner, $Organization, $ConnectionUri)
+  if ($Scenario -eq 'CandidateExchangeConnectionFailure' -or
+      ($Scenario -eq 'CandidateComplianceConnectionFailure' -and $ConnectionUri)) {
+    throw 'Synthetic Exchange workload connection failure.'
+  }
+}
+function Connect-FixtureTeams {
+  param([switch]$Identity, $TenantId)
+  if ($Scenario -eq 'CandidateTeamsConnectionFailure') { throw 'Synthetic Teams workload connection failure.' }
+}
 function Invoke-UnexpectedTransport {
   $blockedTransport.Add($MyInvocation.InvocationName)
   throw 'Unplanned transport attempted.'
 }
 function Invoke-FixturePut {
   [CmdletBinding()]
-  param($Method, $Uri, $Headers, $InFile, $ContentType)
+  param($Method, $Uri, $Headers, $InFile, [byte[]]$Body, $ContentType)
   $target = [uri]$Uri
   $expectedToken = switch -CaseSensitive ($target.Host) {
     'offlinefixture.blob.core.windows.net' { 'offline' }
@@ -103,8 +116,12 @@ function Invoke-FixturePut {
   if ($Method -ne 'Put' -or -not $expectedToken -or $Headers.Authorization -cne "Bearer $expectedToken") {
     throw 'Unexpected report request.'
   }
-  $content = [IO.File]::ReadAllBytes($InFile)
+  $content = if ($PSBoundParameters.ContainsKey('Body')) { ,$Body } else { ,[IO.File]::ReadAllBytes($InFile) }
   if ($target.AbsolutePath -like '/archive/*') {
+    if ($version -eq '3.0.0' -and ($Headers['If-None-Match'] -cne '*' -or
+        $target.AbsolutePath -cnotmatch '/maester-report-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-[a-f0-9]{32}\.html\.gz$')) {
+      throw 'Candidate archive lost its unique create-only binding.'
+    }
     if ($ContentType -cne 'application/gzip' -or $Headers['x-ms-blob-content-encoding'] -cne 'gzip') {
       throw 'Archive request lost its GZip metadata.'
     }
@@ -131,9 +148,12 @@ function Invoke-FixturePut {
 
 Set-Alias -Name Get-AzContext -Value Get-FixtureAzContext
 Set-Alias -Name Get-AzAccessToken -Value Get-FixtureToken
-foreach ($command in 'Disable-AzContextAutosave', 'Connect-ExchangeOnline', 'Connect-MicrosoftTeams', 'Invoke-MgGraphRequest') {
+foreach ($command in 'Disable-AzContextAutosave', 'Invoke-MgGraphRequest') {
   Set-Alias -Name $command -Value Invoke-FixtureConnection
 }
+Set-Alias -Name Connect-ExchangeOnline -Value Connect-FixtureExchange
+Set-Alias -Name Connect-MicrosoftTeams -Value Connect-FixtureTeams
+if ($Scenario -clike 'Candidate*ConnectionFailure') { Set-Alias -Name Start-Sleep -Value Invoke-FixtureConnection }
 Set-Alias -Name Connect-AzAccount -Value Connect-FixtureAzAccount
 Set-Alias -Name Connect-MgGraph -Value Connect-FixtureGraph
 Set-Alias -Name Get-MgContext -Value Get-FixtureGraphContext
@@ -370,28 +390,33 @@ Describe 'Offline controls' {
   }
 
   if (-not ($SkipPack -and $SkipGraphConnect -and $SkipVersionCheck -and $DisableTelemetry -and $NonInteractive -and $PassThru) -or
-      $Config -isnot [hashtable] -or $Config.Count -ne 0 -or @(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0 -or
-      $OutputFolderFileName -cne 'assessment' -or $ExcludeTestId.Count -ne 1 -or
-      $ExcludeTestId[0] -cne 'MT.1060' -or
+      $Config.Count -ne 1 -or -not $Config.Metadata.RunId -or $Path -cne "$App/MaesterTimerTrigger/Integrity/Custom" -or
+      $OutputFolderFileName -cne 'assessment' -or 'MT.1060' -cnotin $ExcludeTestId -or
       $null -ne [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')) {
-    throw 'Candidate did not select the isolated native baseline.'
+    throw 'Candidate did not select the isolated profile.'
   }
-
-  if ($Scenario -eq 'Finding') {
-    $pack = @(Get-MtPack -Id 'maester.zero-trust-assessment')
-    if ($pack.Count -ne 1 -or -not $pack[0].BuiltIn -or $pack[0].Status -cne 'Ready' -or $pack[0].Tests -le 0) {
-      throw 'The packaged Zero Trust pack was not discovered.'
+  if ($lockedFixture) { return Invoke-LockedFixture -Options $PSBoundParameters -Capture $engineCapture }
+  # The isolated decoder cases also need a connected synthetic tenant. Keep the
+  # projections generated by Maester intact until the requested mutation.
+  & (Get-Module Maester) {
+    function script:Get-MgContext {
+      [pscustomobject]@{ TenantId = '11111111-1111-4111-8111-111111111111'; Environment = 'Global'
+        ClientId = '22222222-2222-4222-8222-222222222222'; AuthType = 'AppOnly'; Account = ''; Scopes = @('Policy.Read.All') }
     }
-    $global:fixtureGraphDisconnected = $true
-    try { $builtIn = Maester\Invoke-Maester @PSBoundParameters -DryRun -TestId 'MT.1068', 'MT.1069' }
-    finally { $global:fixtureGraphDisconnected = $false }
-    foreach ($id in 'MT.1068', 'MT.1069') {
-      $row = @($builtIn.Tests | Where-Object Id -CEQ $id)
-      if ($row.Count -ne 1 -or $row[0].Format -cne 'Native' -or $row[0].ReasonCode -cne 'ServiceNotConnected') {
-        throw "Packaged native control '$id' was not discovered with the expected service gate."
+    function script:Invoke-MtGraphRequest {
+      param($RelativeUri)
+      switch ($RelativeUri) {
+        'organization' { @{ id = '11111111-1111-4111-8111-111111111111'; displayName = 'Offline fixture' } }
+        'subscribedSkus' { return }
+        default { $script:OfflineAttempts.Add('Graph'); throw 'Unexpected Graph fixture request.' }
       }
     }
-    Remove-Item -LiteralPath "$OutputFolder/assessment.html", "$OutputFolder/assessment.json"
+    function script:Invoke-MgGraphRequest {
+      [CmdletBinding()]param($Uri,$OutputType)
+      if ($Uri -cne '/v1.0/organization/11111111-1111-4111-8111-111111111111/branding/localizations/default/bannerLogo' -or
+          $OutputType -cne 'HttpResponseMessage') { $script:OfflineAttempts.Add('Graph'); throw 'Unexpected Graph fixture request.' }
+      [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::NotFound)
+    }
   }
 
   $hasNativeError = $Scenario -in 'RuntimeError', 'JsonForgedErrorCount', 'TypedForgedErrorCount'
@@ -549,17 +574,15 @@ function Test-Fixture1002 {
   }
   else {
     switch ($Scenario) {
-      'Finding' {}
       'OneRow' {}
       'RuntimeError' {}
-      'UploadFailure' {}
       { $_ -in @('CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit',
-          'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure') } {}
+          'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic') } {}
+      'CandidateSubstitutedHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '<p>Unrelated report</p>') }
       'EmptyHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '') }
       default {
         $writeJson = $true
         switch ($Scenario) {
-          'ReorderedJson' { [array]::Reverse($json.Tests) }
           'BothOneRowPassedInsteadOfFailed' {
             foreach ($evidence in $assessment, $json) {
               $evidence.PassedCount = 1
@@ -615,7 +638,21 @@ function Test-Fixture1002 {
   # Emit exactly one pipeline item even for an array or null root.
   return ,$assessment
 }
-Set-Alias Invoke-Maester Invoke-FixtureAssessment
+$lockedFixture = $Scenario -like 'Engine*' -or $Scenario -cin @(
+  'Finding', 'ReorderedJson', 'UploadFailure', 'CandidateArchiveFailure', 'CandidateAzureCoverage',
+  'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict'
+)
+if ($version -eq '2.2.0') {
+  Set-Alias Invoke-Maester Invoke-FixtureAssessment
+} else {
+  if ($lockedFixture) { . "$PSScriptRoot/LockedFunction300.ps1" }
+  function Invoke-FixtureEngine {
+    param($Parameters, $Capture)
+    $engineCapture = $Capture
+    Invoke-FixtureAssessment @Parameters
+  }
+  Set-Alias Invoke-Maester300Engine Invoke-FixtureEngine
+}
 
 $expectedFailure = if ($Scenario -match '^(Json|Typed)(.+)$') {
   $mutation = $Matches[2]
@@ -664,8 +701,28 @@ else {
     'CandidateDiscoveryFailure' { 'assessment.pesterEngineFailure' }
     'CandidateEngineNotRun' { 'assessment.engineEvidenceInvalid' }
     { $_ -in @('CandidateStaleEngine', 'CandidateStaleJson', 'CandidateStaleHtml') } { 'assessment.outputDirectoryNotEmpty' }
+    'CandidateExchangeConnectionFailure' { 'assessment.candidateExchangeUnavailable' }
+    'CandidateComplianceConnectionFailure' { 'assessment.candidateComplianceUnavailable' }
+    'CandidateTeamsConnectionFailure' { 'assessment.candidateTeamsUnavailable' }
     'CandidateArchiveFailure' { 'Synthetic archive upload failure.' }
     'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
+    'CandidateSubstitutedHtml' { 'assessment.reportBytesMismatch' }
+    'OneRow' { 'assessment.nativePlanMismatch' }
+    { $_ -cin 'EngineDropChild','EngineDropSingleton','EngineWrongFile' } { 'assessment.nativeMembershipMismatch' }
+    { $_ -cin 'EngineParent','EngineInstance','EngineEmpty' } { 'assessment.familyMembershipMismatch' }
+    { $_ -cin 'EngineCase','EngineCaseFailure','EnginePesterId' } { 'assessment.profileMismatch' }
+    'EngineManual' { 'assessment.unclassifiedFailure' }
+    'EngineRun' { 'assessment.nativeRunMismatch' }
+    'EngineOutcome' { 'assessment.nativeOutcomeMismatch' }
+    'EngineLicense' { 'assessment.nativePrerequisite:CIS.M365.3.2.1:LicenseNotFound' }
+    'EnginePrerequisite' { 'assessment.nativePrerequisite:CIS.M365.8.1.1:ServiceNotConnected' }
+    'EngineTenantTyped' { 'assessment.tenantMismatch:pass-through' }
+    'EngineTenantJson' { 'assessment.tenantMismatch:JSON' }
+    'EngineTenantBoth' { 'assessment.tenantMismatch:pass-through' }
+    'CandidateCoreMissing' { 'assessment.coreCoverageMissing' }
+    { $_ -cin 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped' } { 'assessment.workloadCoverageMissing:Teams' }
+    'CandidateCoverageConflict' { 'assessment.coverageEvidenceMismatch' }
+    'CandidateCatalogConflict' { 'assessment.coverageProvenanceMismatch' }
     'EmptyHtml' { 'Maester 3.0 generated no nonempty HTML report.' }
     'UploadFailure' { 'Synthetic latest upload failure' }
     'MismatchedTime' { 'Maester 3.0 pass-through and JSON run metadata disagree.' }
@@ -694,10 +751,14 @@ catch {
   # The source and shape in the decoder error prove that malformed wrappers
   # survived serialization or pipeline output and reached the intended check.
   if (-not $expectedFailure -or -not $_.Exception.Message.Contains($expectedFailure, [StringComparison]::Ordinal)) { throw }
+  Write-Host "Rejected as expected ($expectedFailure)"
 }
 
 if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cne $ambientDriftFixture) {
   throw 'The assessment did not restore the inherited process drift value.'
+}
+if ($Scenario -clike 'Candidate*ConnectionFailure' -and $assessmentAttempts.Count) {
+  throw 'An unavailable candidate workload reached the assessment.'
 }
 if ($blockedTransport.Count) { throw "Unexpected transport: $($blockedTransport -join ', ')." }
 if ($Scenario -clike 'LegacyIdentity*' -and $expectedFailure) {
@@ -771,7 +832,11 @@ for ($index = 0; $index -lt $expectedPaths.Count; $index++) {
 }
 if (-not $expectedFailure) {
   $hashes = @(0..2 | ForEach-Object { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($transport[$_].Content)) })
-  $sourceHash = (Get-FileHash -LiteralPath $transport[1].Source).Hash
+  $sourcePath = if ($version -eq '3.0.0') {
+    if ($transport[1].Source -or $transport[2].Source) { throw 'Candidate uploads reopened the report path.' }
+    Join-Path $fixtureOutputFolders[0] 'assessment.html'
+  } else { $transport[1].Source }
+  $sourceHash = (Get-FileHash -LiteralPath $sourcePath).Hash
   if ($sourceHash -cne $hashes[1] -or $hashes[0] -cne $hashes[1] -or $hashes[0] -cne $hashes[2] -or
       $transport[1].ContentType -cne 'text/html' -or $transport[2].ContentType -cne 'text/html') {
     throw 'Published archive, latest, and Web App reports differ.'
@@ -784,5 +849,25 @@ $receipt = [Text.Encoding]::UTF8.GetString($transport[-1].Content) | ConvertFrom
 $expectedStatus = if ($expectedFailure) { 'Failed' } else { 'Succeeded' }
 if ($receipt.status -cne $expectedStatus -or $receipt.validationId -cne $validationId -or $receipt.invocationId -cne $invocationId) {
   throw 'Unexpected validation receipt.'
+}
+if ($version -eq '3.0.0' -and -not $expectedFailure) {
+  $core = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'scripts/FunctionValidation.Core.psm1'
+  Import-Module $core -Force
+  $expectedWorkloads = @(
+    if (-not $CoreModulesOnly) { 'ExchangeOnline'; 'SecurityCompliance'; 'Teams' }
+    if ($Scenario -ceq 'CandidateAzureCoverage') { 'Azure' }
+  )
+  $digest = Assert-MaesterCandidateReportReadback -Receipt $receipt -ValidationId $validationId `
+    -StorageAccountName 'offlinefixture' -ExpectedWebAppName 'offlinefixture' -ExpectedWorkloads $expectedWorkloads -ReadBytes {
+      param($destination, $uri)
+      $path = ([uri]$uri).AbsolutePath
+      $entry = $transport | Where-Object { $_.Path -ceq $path }
+      return ,$entry.Content
+    }
+  if ($digest -cne $hashes[0].ToLowerInvariant() -or $receipt.report.core.'MT.1068' -cne 'Passed' -or
+      $receipt.report.core.'MT.1069' -cne 'Passed' -or
+      ($Scenario -ceq 'CandidateAzureCoverage' -and $receipt.report.workloads.Azure -ne 1)) {
+    throw 'The candidate receipt did not bind the report and required coverage.'
+  }
 }
 Write-Output "$Scenario passed on PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version), staged Maester $version."

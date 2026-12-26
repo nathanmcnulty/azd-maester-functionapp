@@ -3,3 +3,4 @@ azd-components.lock.json text eol=lf
 scripts/Setup-PostDeploy.ps1 text eol=lf
 
 viewer/vendor/Azd.SwaReportViewer/** text eol=lf
+scripts/Maester300Integrity.ps1 text eol=lf
