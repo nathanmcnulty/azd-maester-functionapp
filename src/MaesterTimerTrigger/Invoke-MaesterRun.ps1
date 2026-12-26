@@ -243,6 +243,7 @@ function Import-LockedModule {
 # Read configuration from app settings
 # ──────────────────────────────────────────────
 
+$assessmentStartedAtUtc = [datetimeoffset]::UtcNow
 Write-Step "Starting Maester function trigger"
 
 $validationInvocationId = $null
@@ -314,6 +315,20 @@ $includeAzure = ConvertTo-BoolOrDefault -Value $env:INCLUDE_AZURE -Default $fals
 $MailRecipient = $env:MAIL_RECIPIENT
 $WebAppName = $env:WEB_APP_NAME
 $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
+$caddyProjectionAccount = $env:CADDY_PROJECTION_ACCOUNT
+$publishCaddyProjection = -not $ValidationId -and -not $approvedCustomManifestSha256 -and -not $hasApprovedDriftPackage -and -not [string]::IsNullOrWhiteSpace($caddyProjectionAccount)
+if ($publishCaddyProjection -and $WebAppName) { throw 'Caddy and App Service report publication are mutually exclusive.' }
+if ($publishCaddyProjection) {
+  $caddyRunId = [guid]::Empty
+  if ($caddyProjectionAccount -cnotmatch '\A[a-z0-9]{3,24}\z' -or $caddyProjectionAccount -eq $StorageAccountName -or
+      $TriggerMetadata -isnot [Collections.IDictionary] -or $TriggerMetadata.FunctionName -isnot [string] -or
+      $TriggerMetadata.InvocationId -isnot [string] -or $TriggerMetadata.FunctionName -cne 'MaesterTimerTrigger' -or
+      -not [guid]::TryParseExact([string]$TriggerMetadata.InvocationId, 'D', [ref]$caddyRunId) -or
+      $caddyRunId -eq [guid]::Empty) {
+    throw 'Caddy projection requires the actual timer invocation and a separate storage account.'
+  }
+}
+
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
@@ -342,6 +357,7 @@ Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
 Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
 Import-LockedModule -Name 'Pester' -Version '6.2.0'
 if ($isMaester300Candidate) {
+  if ($publishCaddyProjection) { throw 'Caddy projection is qualified only for the locked Maester 2.2.0 template.' }
   Import-LockedModule -Name 'Maester' -Version '3.0.0'
 }
 else {
@@ -379,6 +395,12 @@ if (-not $graphContext -or $graphContext -is [array] -or
 }
 $workerIdentityVerified = $true
 Write-Step 'ARM and Microsoft Graph identities match the deployed Function identity'
+if ($publishCaddyProjection -and ($env:CADDY_PROJECTION_TENANT_ID -ine $workerIdentity['tenantId'] -or
+    [string]::IsNullOrWhiteSpace($env:MAESTER_ENVIRONMENT_NAME) -or
+    $env:CADDY_PROJECTION_ENVIRONMENT -cne $env:MAESTER_ENVIRONMENT_NAME)) {
+  throw 'The Caddy projection scope does not match the deployed Function.'
+}
+
 
 if ($driftRequest) {
   Assert-MaesterDriftTenantContext -ExpectedTenantId $driftRequest.TenantId `
@@ -777,6 +799,16 @@ if ($approvedDriftRun) {
     -LeafPattern ('^' + [regex]::Escape($approvedDriftRun.Leaf) + '\z')
   $approvedDriftRun = $null
 }
+if ($publishCaddyProjection) {
+  $moduleRoot = $maesterModule.ModuleBase
+  $viewerPublisher = Join-Path $PSScriptRoot '../MaesterViewer/Publish-FunctionCaddyProjection.ps1'
+  $result = & $viewerPublisher -ReportPath $outputHtmlPath -TemplatePath (Join-Path $moduleRoot 'assets/ReportTemplate.html') `
+    -ProjectionAccount $caddyProjectionAccount -TenantId $workerIdentity['tenantId'] -AzProfile $workerAzProfile `
+    -PrincipalId $workerIdentity['principalId'] -ClientId $armClientId `
+    -EnvironmentName $env:CADDY_PROJECTION_ENVIRONMENT -RunId $caddyRunId -RunStartedAtUtc $assessmentStartedAtUtc
+  Write-Step "Caddy projection: $($result.disposition)"
+}
+
 Write-Step "Function trigger completed successfully"
 $successReceiptAttempted = $true
 Write-ValidationRecord -Status 'Succeeded'

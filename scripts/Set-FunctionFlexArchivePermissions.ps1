@@ -7,8 +7,8 @@ function Set-FunctionFlexArchivePermissions {
     [Parameter(Mandatory, ParameterSetName = 'Stream')][IO.Stream]$Stream
   )
 
-  # Flex mounts the ZIP under another identity. Make the archive entries readable
-  # while preserving source and staging permissions.
+  # Both Linux plans need readable entries independent of the builder's umask.
+  # Normalize only ZIP metadata, leaving the workspace and ZIP file private.
   $archive = if ($PSCmdlet.ParameterSetName -eq 'Stream') {
     [IO.Compression.ZipArchive]::new($Stream, [IO.Compression.ZipArchiveMode]::Update, $true)
   }
@@ -18,11 +18,12 @@ function Set-FunctionFlexArchivePermissions {
   try {
     foreach ($entry in $archive.Entries) {
       $mode = $entry.ExternalAttributes -shr 16
-      $permissions = [IO.UnixFileMode]'GroupRead,OtherRead'
+      $permissions = 0x1A4 # 0644
       if ($entry.FullName.EndsWith('/') -or ($mode -band [int][IO.UnixFileMode]::UserExecute)) {
-        $permissions = $permissions -bor [IO.UnixFileMode]'GroupExecute,OtherExecute'
+        $permissions = 0x1ED # 0755
       }
-      $entry.ExternalAttributes = $entry.ExternalAttributes -bor ([int]$permissions -shl 16)
+      # Replace all permission and special bits. Keep file type and DOS attributes.
+      $entry.ExternalAttributes = ($entry.ExternalAttributes -band 0xF000FFFF) -bor ($permissions -shl 16)
     }
   } finally {
     $archive.Dispose()

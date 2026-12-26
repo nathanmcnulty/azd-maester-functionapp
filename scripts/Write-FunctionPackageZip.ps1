@@ -19,7 +19,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Source') { return }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($StagingPath, $Stream)
-if ($Plan -eq 'FC1' -and ($IsLinux -or $IsMacOS)) {
+if ($IsLinux -or $IsMacOS) {
   . (Join-Path $PSScriptRoot 'Set-FunctionFlexArchivePermissions.ps1')
   Set-FunctionFlexArchivePermissions -Stream $Stream
 }

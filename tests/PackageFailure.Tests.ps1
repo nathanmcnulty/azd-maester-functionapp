@@ -209,7 +209,7 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
   }
   It 'builds a <Plan> ZIP with preserved staging data and platform mount permissions' -ForEach @(
     @{ Plan = 'FC1'; ReadableMode = 0x1a4; ExecutableMode = 0x1ed }
-    @{ Plan = 'B1'; ReadableMode = 0x180; ExecutableMode = 0x1c0 }
+    @{ Plan = 'B1'; ReadableMode = 0x1a4; ExecutableMode = 0x1ed }
   ) {
     $unixModes = $IsLinux -or $IsMacOS
     $hostPath = Join-Path $src 'host.json'
