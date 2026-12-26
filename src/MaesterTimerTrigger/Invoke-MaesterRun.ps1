@@ -538,6 +538,7 @@ if ($includeAzure) {
 if ($isMaester300Hosted) {
   $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
   $hostedAssessment = Invoke-MaesterHostedAssessment -OutputDirectory $tempRoot -JUnitPath (Join-Path $tempRoot 'junit.xml') `
+    -IncludeAzure $includeAzure -IncludeExchange $includeExchange -IncludeTeams $includeTeams `
     -IncludeAdditionalGraphChecks:($env:MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS -ieq 'true')
   $outputHtmlPath = $hostedAssessment.ReportPath
   if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
