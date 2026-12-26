@@ -93,7 +93,7 @@ function Get-MaesterAssessmentJUnit {
 }
 
 function Assert-MaesterPesterEngineEvidence {
-  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows)
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows, [switch]$PassThru)
   $root = Read-MaesterAssessmentXml -Path $Path
   if ($null -eq $root -or $root.get_Name() -cne 'test-run') { throw 'assessment.engineEvidenceInvalid' }
 
@@ -112,6 +112,7 @@ function Assert-MaesterPesterEngineEvidence {
       ($counts.passed + $counts.failed + $counts.skipped + $counts.inconclusive) -ne $counts.total) {
     throw 'assessment.pesterEngineCountMismatch'
   }
+  if ($PassThru) { return $root }
 }
 
 function Assert-MaesterAssessmentJUnitCounts {

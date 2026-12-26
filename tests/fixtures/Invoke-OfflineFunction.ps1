@@ -388,29 +388,12 @@ Describe 'Offline controls' {
   }
 
   if (-not ($SkipPack -and $SkipGraphConnect -and $SkipVersionCheck -and $DisableTelemetry -and $NonInteractive -and $PassThru) -or
-      $Config -isnot [hashtable] -or $Config.Count -ne 0 -or @(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0 -or
-      $OutputFolderFileName -cne 'assessment' -or $ExcludeTestId.Count -ne 1 -or
-      $ExcludeTestId[0] -cne 'MT.1060' -or
+      $Config.Count -ne 1 -or -not $Config.Metadata.RunId -or $Path -cne "$App/MaesterTimerTrigger/Integrity/Custom" -or
+      $OutputFolderFileName -cne 'assessment' -or 'MT.1060' -cnotin $ExcludeTestId -or
       $null -ne [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')) {
-    throw 'Candidate did not select the isolated native baseline.'
+    throw 'Candidate did not select the isolated profile.'
   }
-
-  if ($Scenario -eq 'Finding') {
-    $pack = @(Get-MtPack -Id 'maester.zero-trust-assessment')
-    if ($pack.Count -ne 1 -or -not $pack[0].BuiltIn -or $pack[0].Status -cne 'Ready' -or $pack[0].Tests -le 0) {
-      throw 'The packaged Zero Trust pack was not discovered.'
-    }
-    $global:fixtureGraphDisconnected = $true
-    try { $builtIn = Maester\Invoke-Maester @PSBoundParameters -DryRun -TestId 'MT.1068', 'MT.1069' }
-    finally { $global:fixtureGraphDisconnected = $false }
-    foreach ($id in 'MT.1068', 'MT.1069') {
-      $row = @($builtIn.Tests | Where-Object Id -CEQ $id)
-      if ($row.Count -ne 1 -or $row[0].Format -cne 'Native' -or $row[0].ReasonCode -cne 'ServiceNotConnected') {
-        throw "Packaged native control '$id' was not discovered with the expected service gate."
-      }
-    }
-    Remove-Item -LiteralPath "$OutputFolder/assessment.html", "$OutputFolder/assessment.json"
-  }
+  if ($lockedFixture) { return Invoke-LockedFixture -Options $PSBoundParameters -Capture $engineCapture }
 
   $hasNativeError = $Scenario -in 'RuntimeError', 'JsonForgedErrorCount', 'TypedForgedErrorCount'
   $oneRow = $Scenario -like '*OneRow*'
@@ -567,19 +550,15 @@ function Test-Fixture1002 {
   }
   else {
     switch ($Scenario) {
-      'Finding' {}
-      { $_ -cin 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict', 'CandidateAzureCoverage' } {}
       'OneRow' {}
       'RuntimeError' {}
-      'UploadFailure' {}
       { $_ -in @('CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit',
-          'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure') } {}
+          'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic') } {}
       'CandidateSubstitutedHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '<p>Unrelated report</p>') }
       'EmptyHtml' { [IO.File]::WriteAllText("$OutputFolder/assessment.html", '') }
       default {
         $writeJson = $true
         switch ($Scenario) {
-          'ReorderedJson' { [array]::Reverse($json.Tests) }
           'BothOneRowPassedInsteadOfFailed' {
             foreach ($evidence in $assessment, $json) {
               $evidence.PassedCount = 1
@@ -632,42 +611,24 @@ function Test-Fixture1002 {
   if ($writeJson) {
     ConvertTo-Json -InputObject $json -Depth 30 | Set-Content -LiteralPath $jsonPath
   }
-  # The package fixture runs real locked Maester/Pester with synthetic controls.
-  # Mock provider-derived native rows from the same pinned catalog for coverage checks.
-  if ($Scenario -cin @('Finding', 'OneRow', 'ReorderedJson', 'UploadFailure', 'CandidateArchiveFailure',
-      'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict', 'CandidateAzureCoverage')) {
-    $catalog = Get-Content -LiteralPath "$App/Modules/Maester/3.0.0/Maester.TestCatalog.json" -Raw | ConvertFrom-Json
-    $ids = @('MT.1068', 'MT.1069')
-    if (-not $CoreModulesOnly) { $ids += @('CIS.M365.1.3.3', 'CIS.M365.3.2.1', 'CIS.M365.8.1.1') }
-    if ($Scenario -ceq 'CandidateAzureCoverage') { $ids += 'CIS.M365.9.1.1' }
-    if ($Scenario -ceq 'CandidateCoreMissing') { $ids = @($ids | Where-Object { $_ -cne 'MT.1069' }) }
-    if ($Scenario -ceq 'CandidateWorkloadMissing') { $ids = @($ids | Where-Object { $_ -cne 'CIS.M365.8.1.1' }) }
-    foreach ($projection in $assessment, $json) {
-      foreach ($id in $ids) {
-        $entry = $catalog.Tests | Where-Object Id -CEQ $id
-        $origin = if ([object]::ReferenceEquals($projection, $json) -and $Scenario -ceq 'CandidateCoverageConflict' -and $id -ceq 'MT.1068') {
-          'ConflictingSource'
-        } elseif ($Scenario -ceq 'CandidateCatalogConflict' -and $id -ceq 'MT.1068') {
-          $entry.Source.Insert(1, "`0")
-        } else { $entry.Source }
-        $skipped = $Scenario -ceq 'CandidateWorkloadSkipped' -and $id -ceq 'CIS.M365.8.1.1'
-        $projection.Tests += [pscustomobject]@{
-          Id = $id; Title = $entry.Title; Result = $(if ($skipped) { 'Skipped' } else { 'Passed' }); Format = 'Native'
-          ReasonCode = $(if ($skipped) { 'ServiceNotConnected' }); Source = $origin; ScriptBlockFile = $entry.File
-          Diagnostics = @(); ErrorRecord = @()
-        }
-        if ($skipped) { $projection.SkippedCount++ } else { $projection.PassedCount++ }
-        $projection.TotalCount++
-      }
-    }
-    ConvertTo-Json -InputObject $json -Depth 30 | Set-Content -LiteralPath $jsonPath
-    Maester\Get-MtHtmlReport -MaesterResults $assessment -RedactUserIdentity None |
-      Set-Content -LiteralPath "$OutputFolder/assessment.html"
-  }
   # Emit exactly one pipeline item even for an array or null root.
   return ,$assessment
 }
-Set-Alias Invoke-Maester Invoke-FixtureAssessment
+$lockedFixture = $Scenario -like 'Engine*' -or $Scenario -cin @(
+  'Finding', 'ReorderedJson', 'UploadFailure', 'CandidateArchiveFailure', 'CandidateAzureCoverage',
+  'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict'
+)
+if ($version -eq '2.2.0') {
+  Set-Alias Invoke-Maester Invoke-FixtureAssessment
+} else {
+  if ($lockedFixture) { . "$PSScriptRoot/LockedFunction300.ps1" }
+  function Invoke-FixtureEngine {
+    param($Parameters, $Capture)
+    $engineCapture = $Capture
+    Invoke-FixtureAssessment @Parameters
+  }
+  Set-Alias Invoke-Maester300Engine Invoke-FixtureEngine
+}
 
 $expectedFailure = if ($Scenario -match '^(Json|Typed)(.+)$') {
   $mutation = $Matches[2]
@@ -722,6 +683,15 @@ else {
     'CandidateArchiveFailure' { 'Synthetic archive upload failure.' }
     'BothOneRowPassedInsteadOfFailed' { 'Maester 3.0 pass-through PassedCount must be an integer matching the decoded rows (expected 0).' }
     'CandidateSubstitutedHtml' { 'assessment.reportBytesMismatch' }
+    'OneRow' { 'assessment.nativePlanMismatch' }
+    { $_ -cin 'EngineDropChild','EngineDropSingleton','EngineWrongFile' } { 'assessment.nativeMembershipMismatch' }
+    { $_ -cin 'EngineParent','EngineInstance','EngineEmpty' } { 'assessment.familyMembershipMismatch' }
+    { $_ -cin 'EngineCase','EngineCaseFailure','EnginePesterId' } { 'assessment.profileMismatch' }
+    'EngineManual' { 'assessment.unclassifiedFailure' }
+    'EngineRun' { 'assessment.nativeRunMismatch' }
+    'EngineOutcome' { 'assessment.nativeOutcomeMismatch' }
+    'EngineLicense' { 'assessment.nativePrerequisite:CIS.M365.3.2.1:LicenseNotFound' }
+    'EnginePrerequisite' { 'assessment.nativePrerequisite:CIS.M365.8.1.1:ServiceNotConnected' }
     'CandidateCoreMissing' { 'assessment.coreCoverageMissing' }
     { $_ -cin 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped' } { 'assessment.workloadCoverageMissing:Teams' }
     'CandidateCoverageConflict' { 'assessment.coverageEvidenceMismatch' }
@@ -754,6 +724,7 @@ catch {
   # The source and shape in the decoder error prove that malformed wrappers
   # survived serialization or pipeline output and reached the intended check.
   if (-not $expectedFailure -or -not $_.Exception.Message.Contains($expectedFailure, [StringComparison]::Ordinal)) { throw }
+  Write-Host "Rejected as expected ($expectedFailure)"
 }
 
 if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cne $ambientDriftFixture) {

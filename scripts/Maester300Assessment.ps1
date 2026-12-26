@@ -69,12 +69,11 @@ function ConvertFrom-Maester300Evidence {
     throw "Maester 3.0 $Source returned no executed controls."
   }
 
-  [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows }
+  [pscustomobject]@{ ExecutedAt = $Evidence.ExecutedAt; Rows = $rows; RunId = $Evidence.PSObject.Properties['RunMetadata']?.Value?.RunId }
 }
 
-function Get-Maester300Coverage {
-  param($Rows, [string[]]$EnabledWorkloads, [string]$ModuleBase)
-
+function Get-Maester300Catalog {
+  param([string]$ModuleBase)
   $catalogPath = Join-Path $ModuleBase 'Maester.TestCatalog.json'
   $catalogBytes = [IO.File]::ReadAllBytes($catalogPath)
   if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($catalogBytes)) -cne
@@ -82,8 +81,191 @@ function Get-Maester300Coverage {
     throw 'assessment.coverageCatalogMismatch'
   }
   $catalog = [Text.Encoding]::UTF8.GetString($catalogBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
+  return $catalog.Tests
+}
+
+function Get-Maester300Exclusions {
+  param($Catalog, [string[]]$EnabledWorkloads)
+  $disabled = @('Azure', 'ExchangeOnline', 'SecurityCompliance', 'Teams').Where({ $_ -cnotin $EnabledWorkloads })
+  foreach ($entry in $Catalog) {
+    if ($entry.Id -ceq 'MT.1060' -or @($entry.Service).Where({ $_ -cin $disabled }, 'First').Count) {
+      $entry.Id
+    }
+  }
+}
+
+# Observe the pinned engine only in this invocation's scope. Keep scalar
+# evidence before projection, never rerun instance providers or retain objects.
+function Invoke-Maester300Engine {
+  param($Parameters, $Capture)
+  $module = Get-Module Maester
+  & $module {
+    param($capture, $options)
+    $invokePlan = (Get-Command Invoke-MtNativePlan -CommandType Function).ScriptBlock
+    $expandFamily = (Get-Command Expand-MtTestFamily -CommandType Function).ScriptBlock
+    function Invoke-MtNativePlan {
+      param($Plan, $RunConfig, $Selection, $Verbosity)
+      if ($RunConfig.Metadata.RunId -cne $capture.RunId -or $capture.Controls.Count) { throw 'assessment.nativeRunMismatch' }
+      foreach ($item in $Plan) {
+        if ($capture.Excluded.Contains($item.Test.Id) -and
+            ($item.Disposition -cne 'NotRun' -or $item.ReasonCode -cne 'ExcludedById')) {
+          throw 'assessment.nativeExclusionMismatch'
+        }
+        if ($item.Test.BuiltIn) {
+          $capture.Controls.Add($item.Test.Id, @{
+            Source = $item.Test.Source
+            File = $item.Test.File
+            Disposition = $item.Disposition
+            Reason = $item.ReasonCode
+            ExactlyNamed = $item.ExactlyNamed
+            InstanceSource = $item.Test.InstanceSource
+          })
+        }
+      }
+      foreach ($result in (& $invokePlan @PSBoundParameters)) {
+        $capture.Outcomes.Add($result.Id, @{ Result = $result.Result; Reason = $result.ReasonCode })
+        $result
+      }
+    }
+    function Expand-MtTestFamily {
+      param($PlanRow, $Module, $RunConfig, $Selection)
+      $expanded = & $expandFamily @PSBoundParameters
+      if ($PlanRow.Test.BuiltIn) {
+        $parent = $PlanRow.Test.Id
+        $ids = [string[]]@(foreach ($instance in $expanded.Instances) { "$parent.$($instance.Id)" })
+        # An instance disabled by config, an error or a provider skip must
+        # never shrink membership, even if every remaining child passes.
+        $empty = $ids.Count -eq 0 -and $expanded.Rows.Count -eq 1 -and
+          $expanded.Rows[0].Id -ceq $parent -and $expanded.Rows[0].Result -ceq 'Skipped' -and
+          $expanded.Rows[0].ReasonCode -ceq 'NoInstances'
+        $capture.Families.Add($parent, @{
+          Ids = $ids
+          Empty = $empty
+          Complete = $empty -or ($ids.Count -gt 0 -and $expanded.Rows.Count -eq 0)
+        })
+      }
+      return $expanded
+    }
+    Invoke-Maester @options
+  } $Capture $Parameters
+}
+
+function Assert-Maester300Profile {
+  param($Root, $Rows, $File)
+  $suite = 'Function candidate package integrity'
+  $expected = @{
+    'FUNCTION.3001' = 'FUNCTION.3001: The packaged native catalog matches the reviewed Maester release'
+    'FUNCTION.3002' = 'FUNCTION.3002: The packaged HTML template matches the reviewed Maester release'
+  }
+  $ordinal = [StringComparer]::Ordinal
+  $assembly = $Root.SelectSingleNode('./test-suite[@type="Assembly"]')
+  $fixture = $Root.SelectSingleNode('./test-suite/test-suite[@type="TestFixture"]')
+  if ($Root.GetAttribute('result') -cne 'Passed' -or $Root.GetAttribute('testcasecount') -cne '2' -or
+      $Root.SelectNodes('.//test-suite').Count -ne 2 -or $Root.SelectNodes('.//test-case').Count -ne 2 -or
+      $Root.SelectSingleNode('.//failure | .//reason') -or -not $assembly -or -not $fixture -or
+      -not $ordinal.Equals($assembly.GetAttribute('fullname'), $File) -or
+      -not $ordinal.Equals($fixture.GetAttribute('fullname'), $suite)) { throw 'assessment.profileMismatch' }
+  foreach ($node in $assembly, $fixture) {
+    if ($node.GetAttribute('result') -cne 'Passed' -or $node.GetAttribute('passed') -cne '2' -or
+        $node.GetAttribute('total') -cne '2') { throw 'assessment.profileMismatch' }
+  }
+  foreach ($id in $expected.Keys) {
+    $name = $expected[$id]
+    $cases = @($fixture.SelectNodes('./test-case').Where({ $ordinal.Equals($_.GetAttribute('methodname'), $name) }))
+    $row = $Rows[$id]
+    if ($cases.Count -ne 1 -or $cases[0].GetAttribute('result') -cne 'Passed' -or
+        $cases[0].GetAttribute('runstate') -cne 'Runnable' -or
+        -not $ordinal.Equals($cases[0].GetAttribute('fullname'), "$suite.$name") -or
+        -not $ordinal.Equals($cases[0].GetAttribute('name'), "$suite.$name") -or
+        -not $row -or -not $ordinal.Equals($row.Id, $id) -or -not $ordinal.Equals($row.Name, $name) -or
+        $row.Format -cne 'Pester' -or $row.Result -cne 'Passed' -or $null -ne $row.ReasonCode -or
+        -not $ordinal.Equals($row.Source, 'Custom') -or -not $ordinal.Equals($row.ScriptBlockFile, $File)) {
+      throw 'assessment.profileMismatch'
+    }
+  }
+}
+
+function Assert-Maester300Plan {
+  param($Catalog, $Capture)
+  $ordinal = [StringComparer]::Ordinal
+  if ($Capture.Controls.Count -ne $Catalog.Count) { throw 'assessment.nativePlanMismatch' }
+  foreach ($entry in $Catalog) {
+    $decision = $Capture.Controls[$entry.Id]
+    if (-not $decision -or $decision.ExactlyNamed -or -not $ordinal.Equals($decision.Source, $entry.Source) -or
+        -not $ordinal.Equals($decision.File, $entry.File) -or
+        -not $ordinal.Equals([string]$decision.InstanceSource, [string]$entry.InstanceSource)) {
+      throw 'assessment.nativePlanMismatch'
+    }
+    $run = $decision.Disposition -ceq 'Run'
+    if ($Capture.Excluded.Contains($entry.Id)) {
+      if ($decision.Disposition -cne 'NotRun' -or $decision.Reason -cne 'ExcludedById') { throw 'assessment.nativeExclusionMismatch' }
+    } elseif ('ActiveDirectory' -cin $entry.Service) {
+      # The engine gates disconnected AD before evaluating LongRunning.
+      if ($decision.Disposition -cne 'NotRun' -or $decision.Reason -cne 'OptInServiceNotConnected') {
+        throw 'assessment.nativePlanMismatch'
+      }
+    } elseif ($entry.Lifecycle -ceq 'Preview' -or $entry.LongRunning) {
+      $reason = if ($entry.Lifecycle -ceq 'Preview') { 'Preview' } else { 'LongRunning' }
+      if ($decision.Disposition -cne 'NotRun' -or $decision.Reason -cne $reason) { throw 'assessment.nativeDefaultMismatch' }
+    } elseif (-not $run) {
+      # Services with no Function switch are outside this pilot. Never
+      # reclassify a selected service's missing license or connection as opt-out.
+      $outside = @($entry.Service).Where({ $_ -cin 'AzureDevOps','GitHub','SharePointOnline' }).Count
+      if (-not $outside -or $decision.Disposition -cne 'Skipped' -or $decision.Reason -cne 'ServiceNotConnected') {
+        throw "assessment.nativePrerequisite:$($entry.Id):$($decision.Reason)"
+      }
+    }
+  }
+}
+
+function Assert-Maester300Native {
+  param($Rows, $Catalog, $Capture, $RunId)
+  $ordinal = [StringComparer]::Ordinal
+  if (-not $ordinal.Equals($RunId, $Capture.RunId)) { throw 'assessment.nativeRunMismatch' }
+  $expected = [Collections.Generic.HashSet[string]]::new($ordinal)
+  $families = 0
+  foreach ($entry in $Catalog) {
+    $decision = $Capture.Controls[$entry.Id]
+    $ids = @($entry.Id)
+    $empty = $false
+    $run = $decision.Disposition -ceq 'Run'
+    if ($run -and $entry.InstanceSource) {
+      $families++
+      $family = $Capture.Families[$entry.Id]
+      if (-not $family -or -not $family.Complete) { throw 'assessment.familyExpansionInvalid' }
+      $empty = $family.Empty
+      if (-not $empty) { $ids = $family.Ids }
+    }
+    foreach ($id in $ids) {
+      $row = $Rows[$id]
+      $outcome = $Capture.Outcomes[$id]
+      if (-not $expected.Add($id) -or -not $row -or -not $ordinal.Equals($row.Id, $id) -or
+          $row.Format -cne 'Native' -or -not $ordinal.Equals($row.Source, $entry.Source) -or
+          -not $ordinal.Equals($row.ScriptBlockFile, $entry.File)) { throw 'assessment.nativeMembershipMismatch' }
+      $parent = if ($entry.InstanceSource) { $entry.Id }
+      $instance = if ($entry.InstanceSource -and $run -and -not $empty) { $id }
+      if (-not [object]::Equals($row.ParentId, $parent) -or -not [object]::Equals($row.InstanceId, $instance) -or
+          ($empty -and ($row.Result -cne 'Skipped' -or $row.ReasonCode -cne 'NoInstances'))) {
+        throw 'assessment.familyMembershipMismatch'
+      }
+      if (-not $outcome -or -not $ordinal.Equals($outcome.Result, $row.Result) -or
+          -not [object]::Equals($outcome.Reason, $row.ReasonCode) -or
+          (-not $run -and ($row.Result -cne $decision.Disposition -or $row.ReasonCode -cne $decision.Reason))) {
+        throw 'assessment.nativeOutcomeMismatch'
+      }
+      if ($run -and -not $empty -and $row.Result -cnotin 'Passed','Failed') {
+        throw "assessment.nativeNotExecuted:$id"
+      }
+    }
+  }
+  if ($families -ne $Capture.Families.Count -or $expected.Count -ne $Capture.Outcomes.Count -or
+      $Rows.Count -ne ($expected.Count + 2)) { throw 'assessment.nativeMembershipMismatch' }
+}
+
+function Get-Maester300Coverage {
+  param($Rows, [string[]]$EnabledWorkloads, $Catalog)
   $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-  foreach ($entry in $catalog.Tests) {
+  foreach ($entry in $Catalog) {
     if ($entry.Format -ceq 'Native' -and -not $entry.InstanceSource) { $entries.Add($entry.Id, $entry) }
   }
   $core = [ordered]@{}
@@ -126,17 +308,33 @@ function Invoke-Maester300Assessment {
     throw 'assessment.outputDirectoryNotEmpty'
   }
   $OutputDirectory = $outputRoot.FullName
-  $emptyTests = Join-Path $OutputDirectory 'no-custom-tests'
-  $null = New-Item -ItemType Directory -Path $emptyTests
+  $maester = @(Get-Module -Name Maester)
+  if ($maester.Count -ne 1 -or $maester[0].Version -ne [version]'3.0.0') { throw 'assessment.invalidModule' }
+  $catalog = @(Get-Maester300Catalog -ModuleBase $maester[0].ModuleBase)
+  $excluded = [string[]]@(Get-Maester300Exclusions -Catalog $catalog -EnabledWorkloads $EnabledWorkloads)
+  $capture = @{
+    RunId = [guid]::NewGuid().ToString('D')
+    Excluded = [Collections.Generic.HashSet[string]]::new($excluded, [StringComparer]::Ordinal)
+    Controls = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    Families = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    Outcomes = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+  }
+  $profile = Join-Path $PSScriptRoot 'Integrity/Custom'
+  $file = Join-Path $profile 'Integrity.Tests.ps1'
+  if ((Get-Item -LiteralPath (Split-Path $profile)).LinkType -or (Get-Item -LiteralPath $profile).LinkType -or
+      @(Get-ChildItem -LiteralPath $profile -Force).Count -ne 1 -or (Get-Item -LiteralPath $file).LinkType -or
+      (Get-FileHash -LiteralPath $file).Hash -cne 'E172D57D5C400C7FC29F83D9ABDD15F17BDE58BCDD3F59E6911DBA0038E8680F') {
+    throw 'assessment.profileDigestMismatch'
+  }
   # Maester 3.0 substitutes a merged file for JUnit. NUnit3 is passed through
   # to Pester and exposes container discovery and setup failures.
   $enginePath = Join-Path $OutputDirectory 'pester-engine.xml'
   $parameters = @{
-    Path                 = $emptyTests
-    Config               = @{}
+    Path                 = $profile
+    Config               = @{ Metadata = @{ RunId = $capture.RunId } }
     OutputFolder         = $OutputDirectory
     OutputFolderFileName = 'assessment'
-    ExcludeTestId        = @('MT.1060')
+    ExcludeTestId        = $excluded
     SkipPack             = $true
     SkipGraphConnect     = $true
     SkipVersionCheck     = $true
@@ -154,7 +352,7 @@ function Invoke-Maester300Assessment {
     $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
     try {
       [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [Management.Automation.Language.NullString]::Value, 'Process')
-      $output = @(Invoke-Maester @parameters 2>&1)
+      $output = @(Invoke-Maester300Engine -Parameters $parameters -Capture $capture 2>&1)
     }
     finally {
       $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
@@ -196,7 +394,7 @@ function Invoke-Maester300Assessment {
     }
   }
 
-  Assert-MaesterPesterEngineEvidence -Path $enginePath -Rows @($result.Rows.Values)
+  $witness = Assert-MaesterPesterEngineEvidence -PassThru -Path $enginePath -Rows @($result.Rows.Values)
 
   $reportPath = Join-Path $OutputDirectory 'assessment.html'
   foreach ($evidence in $output[0], $jsonEvidence) {
@@ -227,8 +425,14 @@ function Invoke-Maester300Assessment {
       if (-not $ordinal.Equals([string]$row.PSObject.Properties[$name]?.Value, [string]$jsonRow.PSObject.Properties[$name]?.Value)) { throw 'assessment.coverageEvidenceMismatch' }
     }
   }
-  $coverage = Get-Maester300Coverage -Rows $result.Rows -EnabledWorkloads $EnabledWorkloads -ModuleBase $maester[0].ModuleBase
-  $null = Get-Maester300Coverage -Rows $json.Rows -EnabledWorkloads $EnabledWorkloads -ModuleBase $maester[0].ModuleBase
+  Assert-Maester300Plan -Catalog $catalog -Capture $capture
+  $coverage = Get-Maester300Coverage -Rows $result.Rows -EnabledWorkloads $EnabledWorkloads -Catalog $catalog
+  $null = Get-Maester300Coverage -Rows $json.Rows -EnabledWorkloads $EnabledWorkloads -Catalog $catalog
+  foreach ($projection in $result, $json) {
+    $rows = $projection.Rows
+    Assert-Maester300Profile -Root $witness -Rows $rows -File $file
+    Assert-Maester300Native -Rows $rows -Catalog $catalog -Capture $capture -RunId $projection.RunId
+  }
   [pscustomobject]@{
     ReportBytes = $bytes
     ReportSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()

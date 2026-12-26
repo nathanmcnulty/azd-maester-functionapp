@@ -4,8 +4,8 @@ The normal azd deploy path uses Maester 2.2.0 and the Linux PowerShell
 7.6 settings for FC1 and B1. The offline ZIP builder additionally accepts
 an explicit 3.0.0 candidate built from local archives. Both builds use the same
 staging, module verification, dependency configuration, and ZIP code. The
-candidate ZIP adds the 3.0 assessment adapter and replaces only the Maester
-package. The deploy script always requests the default build.
+candidate ZIP adds the 3.0 assessment adapter and two package integrity
+checks. Maester is the only module that changes version. The deploy script always requests the default build.
 
 The published [Maester 3.0.0 Gallery package](https://www.powershellgallery.com/packages/Maester/3.0.0)
 is pinned to SHA-256
@@ -38,12 +38,16 @@ timer runner, in fresh processes. It checks loaded paths and versions for
 Az.Accounts, Graph Authentication, Maester, Pester, DNS, Exchange, Teams,
 PackageManagement, and PowerShellGet.
 
-The 3.0 adapter starts with built-ins and explicitly skips packs, ambient
-configuration, interactive Graph connection, version checks, telemetry, and
-mail. The fixture inventories the shipped Zero Trust pack and discovers native
-controls `MT.1068` and `MT.1069` offline. It swaps in small custom tests to
-exercise the real engine and check report handling. A policy finding publishes
-with a genuine single-row report, and reordering JSON rows preserves agreement.
+The 3.0 adapter skips packs, ambient configuration, interactive Graph
+connection, version checks, telemetry and mail. The selection probe checks all
+eight switch combinations and runs the pinned planner on five, including a
+subscription-visible storage context. The execution fixture first checks the
+full filter, then adds exclusions solely to bound synthetic execution. It
+supplies local service responses to the packaged engine. The positive path
+uses real native controls and real Pester discovery. It verifies readback
+with both core-only and optional service fixtures. The decoder rejection
+cases use small custom tests. A one-row custom result cannot satisfy the
+native plan. Reordering JSON rows preserves agreement.
 The fixture mutates each evidence source independently to exercise malformed
 object and array shapes, scalar types, protocol strings, missing reason codes,
 duplicate IDs, and assessments without executed rows. It also checks row and
@@ -153,14 +157,45 @@ before accepting success. A missing, redirected, malformed or conflicting
 readback fails validation. The 2.2 and approved-drift client paths retain
 their existing receipt contract.
 
-The current adapter still requires a fresh raw NUnit3 engine witness. The
-locked 3.0.0 Gallery archive has no shipped Pester test files, and the empty
-custom input with `SkipPack` can produce a native-only result without that
-witness. That case fails closed. The locked package replay uses synthetic
-provider-derived native rows and probes the real Pester engine. Hosted
-qualification still needs separately reviewed native execution evidence and
-private readback against the approved target. Any Pester path retains the raw
-witness requirement.
+### Candidate evidence contract pending independent review
+
+The candidate builds a single isolated Pester file from
+`scripts/Maester300Integrity.ps1`, SHA-256
+`e172d57d5c400c7fc29f83d9abdd15f17bde58bcdd3f59e6911dba0038e8680f`.
+The builder verifies source and staged bytes. The adapter checks the packaged
+file before discovery. Both checks must pass with the exact names, IDs and
+origin in the raw NUnit3 witness and both Maester projections.
+
+| ID | Package input | SHA-256 |
+| --- | --- | --- |
+| FUNCTION.3001 | Native catalog | `dc4546eecd832ca249893d7ff64211aa89ffcf7db6fef7194cb0300964aaed0a` |
+| FUNCTION.3002 | HTML template | `7adac152b617dede727dd268d45a887f13aaa21e410911febe2f09c109b05f22` |
+
+These cases attest only to package integrity. They contribute no tenant
+finding or workload coverage. Missing NUnit3, a missing case, an unexpected
+case or a failed integrity assertion prevents publication.
+
+The adapter excludes drift control `MT.1060` and every control needing any
+disabled service. Exchange includes Security & Compliance. It leaves
+`TestId` unset and retains the engine's Preview and LongRunning defaults.
+The pinned 3.0 module's invocation-local plan and family expansion functions
+are observed during that same execution. Any engine upgrade needs renewed
+review of those private interfaces. The adapter matches the catalog, run ID,
+plan decisions, exact singleton and child IDs, parent and instance metadata,
+source, file and native outcomes against both projections. An empty family
+requires an observed `NoInstances` result. Disconnected Active Directory,
+Azure DevOps, GitHub and SharePoint Online are outside the Function switches.
+A missing license, disabled configuration or missing service for a selected
+control blocks publication. The receipt still reports the minimums above.
+
+**Unbounded native acceptance remains on hold.** The pinned implementation
+of deprecated Graph control `CISA.MS.AAD.5.4` and manual control
+`CISA.MS.EXO.14.4` emits explicit skips with error records, even with the
+synthetic prerequisites satisfied. The packaged `EngineManual` case
+demonstrates rejection by the existing health check. No exception for those
+controls or policy for accepting incomplete native coverage is approved.
+The bounded fixture demonstrates the evidence contract only. It cannot
+authorize hosted publication or stand in for representative tenant results.
 
 ## Gates before promotion
 
