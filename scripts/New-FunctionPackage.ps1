@@ -6,7 +6,8 @@ param(
   [switch]$IncludeExchange,
   [switch]$IncludeTeams,
   [string]$PackageDirectory,
-  [switch]$Maester300Candidate
+  [switch]$Maester300Candidate,
+  [switch]$PassThru
 )
 
 Set-StrictMode -Version Latest
@@ -74,6 +75,8 @@ try {
   if ($IncludeExchange) { $moduleNames += @('ExchangeOnlineManagement', 'PackageManagement', 'PowerShellGet') }
   if ($IncludeTeams) { $moduleNames += 'MicrosoftTeams' }
 
+  # The inspectable builder retains the exact lock consumed by the installer.
+  if ($PassThru) { $lockBytes = [IO.File]::ReadAllBytes($lockPath) }
   $install = @{
     LockPath = $lockPath
     DestinationRoot = Join-Path $stagingPath 'Modules'
@@ -94,7 +97,8 @@ try {
   finally { $stream.Dispose() }
   [IO.File]::Move($temporaryZip, $zipFullPath)
   $ownsZip = $false
-  Write-Output "Deployment package created: $zipFullPath"
+  if ($PassThru) { [pscustomobject]@{ LockBytes = $lockBytes } }
+  else { Write-Output "Deployment package created: $zipFullPath" }
 }
 finally {
   if ($ownsZip) { Remove-Item -LiteralPath $temporaryZip -Force -ErrorAction SilentlyContinue }

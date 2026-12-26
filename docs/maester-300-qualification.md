@@ -93,6 +93,99 @@ PSScriptAnalyzer 1.25.0 on the three changed scripts (zero diagnostics).
 `bicep lint infra/main.bicep`, and `git diff --check` passed with Bicep
 0.46.1 for the infrastructure checks.
 
+## Inspect a candidate without deploying it
+
+Use an approved full commit ID, a private output parent and local pinned
+archives. Keep the output separate from the normal package. Pass the same
+plan, optional module switches and explicit candidate switch on both calls.
+
+```powershell
+$options = @{
+  SourceRevision = $reviewedCommit
+  PackageDirectory = './locked-archives'
+  OutputDirectory = './review-maester300'
+  Plan = 'B1'
+  Maester300Candidate = $true
+}
+./scripts/Build-FunctionPackage.ps1 @options
+./scripts/Build-FunctionPackage.ps1 @options -Verify
+```
+
+The candidate directory contains `function.zip`, `manifest.json` and the
+exact `runtime-packages.candidate.lock.json` used by the installer. In the
+candidate schema (2), `maester300Candidate` is true,
+`baseRuntimePackageLockSha256` identifies the committed lock and
+`runtimePackageLockSha256` identifies the effective lock. Only the Maester
+entry changes. Check the adapter and integrity profile in the member list.
+Verification regenerates all three files from Git objects and pinned archives.
+Use the same platform, PowerShell, .NET and file creation modes. Omitting
+the switch keeps the two-file schema (1) and Maester 2.2.0. The prepared
+deployer still verifies the default only. Neither a successful build nor
+verification authorizes submission, promotion or a timer change.
+
+Run `./tests/Invoke-FunctionCandidatePackageCompatibility.ps1 -ModulePackageDirectory ./locked-archives`
+offline with both Maester versions and the four other core archives. Its
+previous-deployment records are synthetic.
+
+## Verify local custody of a known-good ZIP
+
+Keep the exact previously submitted ordinary 2.2.0 ZIP in private immutable
+storage, separately from any trial ZIP. Retain its original submission
+digest and a protected prior-success record with an independently recorded
+SHA-256. The owner must establish which deployment was known good, including
+the matching validation and private report evidence. Obtain both digests,
+target and deployment ID independently of the files under test. If this
+history is unavailable, stop. A build manifest, a newly generated record
+or a new 2.2 build cannot establish that history. Identical bytes alone
+cannot distinguish a copy from a byte-identical rebuild.
+
+```powershell
+$custody = @{
+  ZipPath = $retainedZip
+  RecordPath = $priorRecord
+  ExpectedZipSha256 = $priorSubmissionDigest
+  ExpectedRecordSha256 = $protectedRecordDigest
+  ExpectedTenantId = $tenantId
+  ExpectedFunctionResourceId = $fullSiteResourceId
+  ExpectedPlan = $plan
+  ExpectedDeploymentId = $priorDeploymentId
+}
+./scripts/Test-FunctionRollbackCustody.ps1 @custody
+```
+
+The record is one strict UTF-8 JSON object (no BOM, at most 16 KiB). Use
+exactly these case-sensitive fields. All values are strings except the
+two integers.
+
+| Field | Required prior evidence |
+| --- | --- |
+| `schemaVersion`, `disposition`, `maesterVersion` | Integer `1`, `KnownGood`, `2.2.0` |
+| `tenantId`, `functionResourceId` | Nonempty GUID and full `/subscriptions/<guid>/resourceGroups/<group>/providers/Microsoft.Web/sites/<app>` matching the independent inputs exactly |
+| `plan`, `deploymentId` | `B1` or `FC1` and the exact prior deployment identifier (1–128 ASCII characters, alphanumeric first, then letters, digits, dot, underscore or hyphen) |
+| `zipSha256`, `zipLength` | Lowercase SHA-256 of the original ZIP and integer byte count |
+| `validationId`, `evidenceSha256` | Nonempty validation GUID and SHA-256 of the protected historical evidence packet covering deployment, configuration, identity, validation and private readback |
+
+The check reads only two explicit ordinary files. Use private local paths
+without links or concurrent writers. It compares the pinned record, scope,
+length and exact ZIP digest, then checks the standard legacy layout without
+extracting code. ZIPs over 1 GiB, custom and drift packages are outside this
+contract. There is no timestamp selection, automatic capture, baseline
+rotation or write. Keep the original and all prior evidence. Verify again
+at any separately authorized handoff.
+
+`LocalBytesVerified` reports a local observation. The verifier cannot
+authenticate the owner, validate the underlying historical evidence,
+detect superseded external pins or guarantee future file contents.
+`HostedBytesVerified` stays false on both plans. A mounted B1 package would
+require a fresh authorized read of the active selection and the exact ZIP
+bytes on the same deployment, with drift checks. Extracted B1 files cannot
+recover the original ZIP identity. FC1 has no qualified active-byte readback
+here. A successful upload, deployment ID, package name, settings snapshot
+or report alone cannot prove the active ZIP. Keep hosted change and rollback
+blocked without independent active-byte evidence and fresh post-restore
+validation. The six native decisions and all live gates remain open.
+#52 stays separate and #64 remains untouched.
+
 ## Rollback
 
 Before any hosted candidate deployment, retain the known-good ZIP and its
