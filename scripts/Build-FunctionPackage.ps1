@@ -41,6 +41,10 @@ function Export-PackageSource([string]$Destination, [string]$Inventory) {
     if ($relative -match '(?:\A|/)\.{0,2}(?:/|\z)|[ .](?:/|\z)' -or -not $paths.Add($relative)) {
       throw 'Function package source contains an ambiguous path.'
     }
+    # A pathspec naming a directory would also select all its descendants.
+    if ($relative.StartsWith('viewer/') -and $relative -cnotin $viewerPaths) {
+      throw 'Unexpected viewer input in Function package source.'
+    }
     $path = Join-Path $Destination $relative
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     if (Test-Path -LiteralPath $path) { throw 'Function package source paths overlap.' }
@@ -49,6 +53,17 @@ function Export-PackageSource([string]$Destination, [string]$Inventory) {
     if (-not $IsWindows -and $mode -ceq '100755') {
       $fileMode = [IO.File]::GetUnixFileMode($path)
       [IO.File]::SetUnixFileMode($path, ($fileMode -bor [IO.UnixFileMode]'UserExecute,GroupExecute,OtherExecute'))
+    }
+  }
+
+  $lock = Get-Content -LiteralPath (Join-Path $Destination 'azd-components.lock.json') -Raw | ConvertFrom-Json
+  $viewer = @($lock.components | Where-Object id -CEQ 'maester-caddy-viewer')
+  if ($viewer.Count -ne 1) { throw 'Expected one locked Caddy viewer component.' }
+  foreach ($relative in $viewerPaths) {
+    $pin = @($viewer[0].files | Where-Object target -CEQ $relative)
+    if (-not $paths.Contains($relative) -or $pin.Count -ne 1 -or $pin[0].sha256 -isnot [string] -or
+        (Get-FileSha256 (Join-Path $Destination $relative)) -ine $pin[0].sha256) {
+      throw "Missing or mismatched locked Function viewer module: $relative"
     }
   }
 }
@@ -115,7 +130,10 @@ if ($LASTEXITCODE -ne 0 -or $head -cne $SourceRevision) {
 }
 & $git --no-replace-objects -C $repo diff --quiet HEAD -- scripts/Build-FunctionPackage.ps1
 if ($LASTEXITCODE -ne 0) { throw 'Commit the exact offline package tool before using it.' }
-$sourcePaths = 'src', 'scripts', 'runtime-packages.lock.json', 'azd-components.lock.json'
+# Only the two modules consumed by the Function publisher belong in this export.
+$viewerPaths = 'viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerContent.psm1',
+  'viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerProjection.psm1'
+$sourcePaths = @('src', 'scripts', 'runtime-packages.lock.json', 'azd-components.lock.json') + $viewerPaths
 $packages = (Resolve-Path -LiteralPath $PackageDirectory).ProviderPath
 if (-not (Test-Path -LiteralPath $packages -PathType Container)) { throw 'A local package directory is required.' }
 
