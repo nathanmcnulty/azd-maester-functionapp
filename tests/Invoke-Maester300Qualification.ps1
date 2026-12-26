@@ -20,7 +20,7 @@ try {
     $zip = Join-Path $work "$version.zip"
     $app = Join-Path $work "app-$version"
     & "$repo/scripts/New-FunctionPackage.ps1" -ZipPath $zip -Plan B1 -PackageDirectory $PackageDirectory `
-      -IncludeExchange -IncludeTeams -Maester300Candidate:$candidate
+      -IncludeExchange -IncludeTeams -Maester300Candidate:$candidate -LegacyMaester:(-not $candidate)
     Write-Output "Maester $version ZIP SHA-256: $((Get-FileHash -LiteralPath $zip).Hash)"
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $app)
     $hostConfig = Get-Content -LiteralPath "$app/host.json" -Raw | ConvertFrom-Json

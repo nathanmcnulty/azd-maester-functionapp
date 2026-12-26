@@ -265,11 +265,11 @@ function Invoke-FixtureAssessment {
   $assessmentAttempts.Add($Scenario)
   $fixtureOutputFolders.Add($OutputFolder)
   $expectedModules = @{
-    'Az.Accounts' = '5.5.3'; 'Microsoft.Graph.Authentication' = '2.41.0'; Maester = $version
-    Pester = '6.2.0'; 'DnsClient-PS' = '1.2.1'
+    'Az.Accounts' = '5.5.5'; 'Microsoft.Graph.Authentication' = '2.42.0'; Maester = $version
+    Pester = '6.3.0'; 'DnsClient-PS' = '1.2.1'
   }
   if (-not $CoreModulesOnly) {
-    $expectedModules += @{ ExchangeOnlineManagement = '3.10.1'; PackageManagement = '1.4.8.1'; PowerShellGet = '2.2.5'; MicrosoftTeams = '8.0.0' }
+    $expectedModules += @{ ExchangeOnlineManagement = '3.11.1'; PackageManagement = '1.4.8.1'; PowerShellGet = '2.2.6'; MicrosoftTeams = '8.1.0' }
   }
   foreach ($name in $expectedModules.Keys) {
     $loaded = @(Get-Module -Name $name)

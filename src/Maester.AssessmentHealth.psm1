@@ -116,7 +116,7 @@ function Assert-MaesterPesterEngineEvidence {
 
 function Assert-MaesterAssessmentJUnitCounts {
   param([Parameter(Mandatory)]$JUnit, [Parameter(Mandatory)]$Counts)
-  # Pester 6.2.0 root errors = FailedContainersCount + FailedBlocksCount.
+  # Pester 6.3.0 root errors = FailedContainersCount + FailedBlocksCount.
   # Maester can reclassify Pester failures/skips as Investigate, so do not equate
   # every Pester failure with a policy finding or reject expected exclusions.
   if ($junit.tests -ne $counts.TotalCount -or
@@ -226,4 +226,114 @@ function Assert-Maester22EntitlementReads {
   }
 }
 
-Export-ModuleMember -Function Assert-MaesterAssessmentRowHealth, Assert-MaesterPesterEngineEvidence, Get-MaesterAssessmentEvidence, Assert-Maester22EntitlementReads
+function Invoke-MaesterHostedAssessment {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [Parameter(Mandatory)][string]$JUnitPath,
+    [switch]$IncludeAdditionalGraphChecks
+  )
+
+  $ErrorActionPreference = 'Stop'
+  $coreIds = @('MT.1068', 'MT.1069')
+  $testIds = $coreIds
+  if ($IncludeAdditionalGraphChecks) {
+    $testIds += @('CIS.M365.5.3.2', 'CIS.M365.5.3.3') + (1238..1251 | ForEach-Object { "MT.$_" })
+  }
+  Write-Host "Maester 3.0 selected Graph checks: $($testIds -join ', '). Other checks and packs are excluded."
+
+  $output = Get-Item -LiteralPath $OutputDirectory -Force
+  if ($output -isnot [IO.DirectoryInfo] -or $output.LinkType -or @(Get-ChildItem -LiteralPath $OutputDirectory -Force).Count) {
+    throw 'assessment.outputDirectoryInvalid'
+  }
+  $OutputDirectory = $output.FullName
+  $enginePath = Join-Path $OutputDirectory 'pester-engine.nunit3.xml'
+  $testRoot = (New-Item -ItemType Directory -Path (Join-Path $OutputDirectory 'no-custom-tests')).FullName
+  $parameters = @{
+    Path = $testRoot
+    Config = @{}
+    TestId = $testIds
+    OutputFolder = $OutputDirectory
+    OutputFolderFileName = 'assessment'
+    PesterConfiguration = @{ TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = $enginePath } }
+    SkipGraphConnect = $true
+    SkipPack = $true
+    SkipVersionCheck = $true
+    DisableTelemetry = $true
+    NonInteractive = $true
+    PassThru = $true
+    ErrorAction = 'Continue'
+  }
+  $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
+  try {
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [Management.Automation.Language.NullString]::Value, 'Process')
+    $run = @(Maester\Invoke-Maester @parameters 2>&1)
+  } finally {
+    $restoredDriftRoot = if ($null -eq $previousDriftRoot) { [Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
+    [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoredDriftRoot, 'Process')
+  }
+  if ($run.Count -ne 1 -or $run[0] -is [Management.Automation.ErrorRecord]) { throw 'assessment.invocationErrors' }
+  $result = $run[0]
+  if ($result.CatalogVersion -cne '3.0.0' -or $result.SchemaVersion -cne '2.1' -or
+      $result.EndOfJson -cne 'EndOfJson' -or $result.Selection.DryRun -ne $false) {
+    throw 'assessment.resultInvalid'
+  }
+
+  # The selected built-ins are native. Any Pester discovery must have an
+  # independent witness rather than relying on Maester's converted JUnit.
+  $rows = @($result.Tests)
+  if (Test-Path -LiteralPath $enginePath) {
+    $engine = [Xml.XmlDocument]::new()
+    $engine.XmlResolver = $null
+    $settings = [Xml.XmlReaderSettings]::new()
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $reader = [Xml.XmlReader]::Create($enginePath, $settings)
+    try { $engine.Load($reader) } finally { $reader.Dispose() }
+    if ($engine.DocumentElement.LocalName -cne 'test-run' -or
+        $engine.SelectSingleNode("//test-suite[failure or @runstate='NotRunnable' or @result='Error'] | //error")) {
+      throw 'assessment.pesterEngineFailure'
+    }
+  }
+  $counts = [ordered]@{ TotalCount = $rows.Count }
+  foreach ($state in 'Passed','Failed','Investigate','Skipped','NotRun','Error') {
+    $key = $state + 'Count'
+    $counts[$key] = @($rows | Where-Object Result -CEQ $state).Count
+    if ($result.$key -ne $counts[$key]) { throw 'assessment.countMismatch' }
+  }
+  if ($result.TotalCount -ne $rows.Count -or $counts.ErrorCount -or
+      ($counts.Values | Measure-Object -Sum).Sum -ne 2 * $rows.Count) {
+    throw 'assessment.executionErrors'
+  }
+  $selectedRows = @($rows | Where-Object Result -CNE 'NotRun')
+  if (@($selectedRows | Where-Object { $_.Format -cne 'Native' -or $_.Id -cnotin $testIds }).Count) {
+    throw 'assessment.selectionMismatch'
+  }
+  $core = [ordered]@{}
+  foreach ($id in $coreIds) {
+    $row = @($selectedRows | Where-Object Id -CEQ $id)
+    if ($row.Count -ne 1 -or $row[0].Result -cnotin @('Passed', 'Failed')) { throw 'assessment.coreNotExecuted' }
+    $core[$id] = $row[0].Result
+  }
+
+  $reportPath = Join-Path $OutputDirectory 'assessment.html'
+  $file = Get-Item -LiteralPath $reportPath -Force
+  if ($result.OutputFiles.OutputHtmlFile -cne $reportPath -or $file -isnot [IO.FileInfo] -or $file.LinkType -or !$file.Length) {
+    throw 'assessment.reportOutputInvalid'
+  }
+  $null = & (Get-Module Maester) {
+    param($Result, $Path)
+    Export-MtTestResultXml -MaesterResults $Result -Path $Path -Format JUnitXml -ErrorAction Stop
+  } $result $JUnitPath
+  [pscustomobject]@{
+    Result = $result
+    ReportPath = $reportPath
+    Evidence = [ordered]@{
+      Outcome = 'Completed'; Counts = $counts; CoreCases = $core
+      JunitErrors = 0; JunitTests = $selectedRows.Count
+      ReportSha256 = (Get-FileHash -LiteralPath $reportPath).Hash.ToLowerInvariant()
+      JunitSha256 = (Get-FileHash -LiteralPath $JUnitPath).Hash.ToLowerInvariant()
+    }
+  }
+}
+
+Export-ModuleMember -Function Invoke-MaesterHostedAssessment, Assert-MaesterAssessmentRowHealth, Assert-MaesterPesterEngineEvidence, Get-MaesterAssessmentEvidence, Assert-Maester22EntitlementReads

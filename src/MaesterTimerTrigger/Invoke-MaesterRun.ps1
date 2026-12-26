@@ -273,6 +273,8 @@ $ownsApprovedDriftRun = $false
 $functionPackageRoot = Split-Path $PSScriptRoot -Parent
 $candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
 $isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
+$isMaester300Hosted = -not $isMaester300Candidate -and
+  (Test-Path -LiteralPath (Join-Path $functionPackageRoot 'Modules/Maester/3.0.0/Maester.psd1') -PathType Leaf)
 $hasApprovedDriftPackage = Test-Path -LiteralPath (Join-Path $functionPackageRoot 'ApprovedDrift')
 if ($isMaester300Candidate -and ($ApprovedDrift -or $hasApprovedDriftPackage)) {
   throw 'drift.requiresMaester220'
@@ -338,10 +340,10 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 # ──────────────────────────────────────────────
 
 Write-Step 'Importing core modules'
-Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
-Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-Import-LockedModule -Name 'Pester' -Version '6.2.0'
-if ($isMaester300Candidate) {
+Import-LockedModule -Name 'Az.Accounts' -Version '5.5.5'
+Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.42.0'
+Import-LockedModule -Name 'Pester' -Version '6.3.0'
+if ($isMaester300Candidate -or $isMaester300Hosted) {
   Import-LockedModule -Name 'Maester' -Version '3.0.0'
 }
 else {
@@ -350,10 +352,10 @@ else {
 Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
 if ($includeExchange) {
   Import-LockedModule -Name 'PackageManagement' -Version '1.4.8.1'
-  Import-LockedModule -Name 'PowerShellGet' -Version '2.2.5'
-  Import-LockedModule -Name 'ExchangeOnlineManagement' -Version '3.10.1'
+  Import-LockedModule -Name 'PowerShellGet' -Version '2.2.6'
+  Import-LockedModule -Name 'ExchangeOnlineManagement' -Version '3.11.1'
 }
-if ($includeTeams) { Import-LockedModule -Name 'MicrosoftTeams' -Version '8.0.0' }
+if ($includeTeams) { Import-LockedModule -Name 'MicrosoftTeams' -Version '8.1.0' }
 Write-Step 'Core modules imported'
 
 # Ensure context autosave is disabled (profile.ps1 should do this, but guard against
@@ -533,7 +535,16 @@ if ($includeAzure) {
 # Run Maester tests
 # ──────────────────────────────────────────────
 
-if ($isMaester300Candidate) {
+if ($isMaester300Hosted) {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
+  $hostedAssessment = Invoke-MaesterHostedAssessment -OutputDirectory $tempRoot -JUnitPath (Join-Path $tempRoot 'junit.xml') `
+    -IncludeAdditionalGraphChecks:($env:MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS -ieq 'true')
+  $outputHtmlPath = $hostedAssessment.ReportPath
+  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+    $null = Send-MtMail -MaesterResults $hostedAssessment.Result -Recipient $MailRecipient -UserId $MailRecipient -ErrorAction Stop
+  }
+}
+elseif ($isMaester300Candidate) {
   $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
   Write-Step "Temp output folder: $tempRoot"
   . $candidateAdapter

@@ -7,6 +7,8 @@ Deploys a production-style Maester automation solution on Azure with:
 - Storage-backed report history (`archive`) and latest pointer (`latest/latest.html`)
 - Optional App Service + Easy Auth portal in WebApp mode
 
+The deployed assessment uses Maester **3.0.0** and defaults to two Entra authorization-policy checks. See the [coverage and permission changes](docs/maester-300-qualification.md).
+
 ## Quickstart (recommended)
 
 Requires PowerShell 7.6 or later. Offline repository tests use Pester 6.2 or later.
@@ -15,8 +17,8 @@ From the repository root in PowerShell 7.6+, install and explicitly select the
 same test dependency as CI:
 
 ```powershell
-Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
-Import-Module Pester -RequiredVersion 6.2.0 -Force
+Install-Module Pester -RequiredVersion 6.3.0 -Scope CurrentUser -Force
+Import-Module Pester -RequiredVersion 6.3.0 -Force
 Invoke-Pester -Path ./tests -CI
 ```
 
@@ -26,7 +28,7 @@ After `azd init -t nathanmcnulty/azd-maester-functionapp`, run from the template
 
 ## Versioning and shared components
 
-This template uses the stable Maester module `2.2.0`. Shared azd hooks,
+This template uses the stable Maester module `3.0.0`. Shared azd hooks,
 permission setup, and the optional report web app are vendored from
 `nathanmcnulty/azd-reference` and recorded in `azd-components.lock.json`.
 

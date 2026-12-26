@@ -141,7 +141,7 @@ Describe 'Drift' { It 'must not run' { $false | Should -BeTrue } }
         $harness = @'
 param([string]$TestsPath)
 $ErrorActionPreference = 'Stop'
-Import-Module Pester -RequiredVersion 6.2.0 -Force
+Import-Module Pester -RequiredVersion 6.3.0 -Force
 $junitPath = Join-Path $TestsPath 'pester-junit.xml'
 '@ + "`n" + $configuration + @'
 

@@ -346,6 +346,7 @@ Describe 'Function package approval and validation request binding' {
         $null = New-Item -ItemType Directory -Path $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'src') -Destination $src -Recurse
         Copy-Item -LiteralPath (Join-Path $repo 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
+        Copy-Item -LiteralPath (Join-Path $repo 'scripts/New-FunctionLegacyRuntimeLock.ps1') -Destination $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'runtime-packages.lock.json') -Destination $parameters.PackageRoot

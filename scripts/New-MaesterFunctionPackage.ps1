@@ -6,6 +6,7 @@ param(
   [ValidateSet('FC1', 'B1')][string]$Plan = 'FC1',
   [string]$ModulePackageDirectory,
   [switch]$EnableCustomTests,
+  [switch]$LegacyMaester,
   [string]$CustomPackageRoot,
   [string]$CustomManifestSha256,
   [string]$TemporaryRoot
@@ -79,6 +80,10 @@ try {
     LockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
     DestinationRoot = Join-Path $stagingPath 'Modules'
     PackageNames = $moduleNames
+  }
+  if ($custom -or $LegacyMaester) {
+    $moduleOptions.LockPath = Join-Path $workspace 'legacy-runtime.lock.json'
+    & (Join-Path $PSScriptRoot 'New-FunctionLegacyRuntimeLock.ps1') -OutputPath $moduleOptions.LockPath
   }
   if ($ModulePackageDirectory) { $moduleOptions.PackageDirectory = $ModulePackageDirectory }
   & (Join-Path $PSScriptRoot 'Install-LockedModules.ps1') @moduleOptions

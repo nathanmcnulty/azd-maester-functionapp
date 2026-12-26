@@ -1,11 +1,35 @@
 # Offline Maester 3.0.0 qualification for Azure Functions
 
-The normal azd deploy path uses Maester 2.2.0 and the Linux PowerShell
-7.6 settings for FC1 and B1. The offline ZIP builder additionally accepts
-an explicit 3.0.0 candidate built from local archives. Both builds use the same
-staging, module verification, dependency configuration, and ZIP code. The
-candidate ZIP adds the 3.0 assessment adapter and replaces only the Maester
-package. The deploy script always requests the default build.
+## Breaking change for administrators
+
+The deployable default uses Maester **3.0.0**. The scheduled assessment runs
+only MT.1068 and MT.1069 by default, using the existing `Policy.Read.All`
+application role. Other built-ins and packs appear as unselected coverage or
+are absent from the report. Exchange, Teams, Azure, entitlement, and other
+checks are outside this selection, even if their connectors are enabled.
+Approved custom-package and drift ZIPs retain Maester 2.2.0.
+
+Set the Bicep parameter `enableAdditionalGraphChecks` to `true` in the deployment parameters. This adds only
+the licensed checks below. Review and consent to their application roles
+through your existing administrator workflow before enabling them.
+
+| Checks when selected and licensed | Graph application permission |
+| --- | --- |
+| Guest and privileged-role access reviews (CIS.M365.5.3.2–5.3.3) | [AccessReview.Read.All](https://learn.microsoft.com/graph/api/resources/accessreviewsv2-overview?view=graph-rest-1.0) |
+| iOS and Android app protection (MT.1238–MT.1251) | [DeviceManagementApps.Read.All](https://learn.microsoft.com/en-us/graph/api/intune-shared-iosmanagedappprotection-list?view=graph-rest-beta) |
+
+These built-in checks can run with the applicable Graph connection and
+license. The pilot did not execute their real Graph requests. The top-level
+catalog scope list also covers checks outside the selected run, including
+license-dependent checks and optional packs such as ZTA. Evaluate grants
+against the endpoints used by the tests you enable. Additional grants are
+opt-in through an administrator's existing consent process. The template
+does not add them automatically.
+
+The normal azd deploy path packages Maester 3.0.0 for FC1 and B1.
+The offline builder also accepts `-Maester300Candidate` for mixed-engine
+qualification and `-LegacyMaester` for 2.2.0 comparison. All builds use
+the same exact-package verification and ZIP code.
 
 The published [Maester 3.0.0 Gallery package](https://www.powershellgallery.com/packages/Maester/3.0.0)
 is pinned to SHA-256
@@ -94,7 +118,7 @@ PSScriptAnalyzer 1.25.0 on the three changed scripts (zero diagnostics).
 Before any hosted candidate deployment, retain the known-good ZIP and its
 digest together with the host plan and worker settings, module lock,
 trigger settings, selected consent and identity, and report destinations.
-The offline rollback fixture builds the default 2.2.0 ZIP from the original
+The offline rollback fixture builds the explicit 2.2.0 ZIP from the original
 lock, starts a fresh PowerShell process, checks the legacy Pester discovery path, and
 uses a real legacy policy finding to verify report publication and the
 invocation-bound receipt. The earlier

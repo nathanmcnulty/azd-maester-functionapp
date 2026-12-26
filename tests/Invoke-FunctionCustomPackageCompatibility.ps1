@@ -28,7 +28,7 @@ Describe 'Inert reviewed package' {
   $subscription = [guid]'22222222-2222-4222-8222-222222222222'
   $approved = New-MaesterCustomPackage $source (Join-Path $work 'approved') FIXTURE https://example.org/synthetic ('a' * 40) $tenant $subscription
   $builder = Join-Path $repo 'scripts/New-MaesterFunctionPackage.ps1'
-  $baselineZip = & $builder -ModulePackageDirectory $ModulePackageDirectory
+  $baselineZip = & $builder -LegacyMaester -ModulePackageDirectory $ModulePackageDirectory
   $packages.Add($baselineZip)
   $customOptions = @{
     ModulePackageDirectory = $ModulePackageDirectory
@@ -101,8 +101,8 @@ Describe 'Inert reviewed package' {
     $prefix = Get-Content -LiteralPath (Join-Path $baselineRoot 'MaesterTimerTrigger/OfflineActivation.ps1') -Raw
     @(
       $prefix
-      "Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'"
-      "Import-LockedModule -Name 'Pester' -Version '6.2.0'"
+      "Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.42.0'"
+      "Import-LockedModule -Name 'Pester' -Version '6.3.0'"
       $import.Value
       $baselineTimer.Substring($selectionStart, $selectionEnd - $selectionStart)
       '$testsPath'
@@ -116,7 +116,7 @@ Describe 'Inert reviewed package' {
 
   Get-Module Maester | Where-Object ModuleBase -EQ (Join-Path $baselineRoot 'Modules/Maester/2.2.0') | Remove-Module
   $moduleRoot = Join-Path $customRoot 'Modules'
-  foreach ($module in 'Pester/6.2.0/Pester.psd1', 'Microsoft.Graph.Authentication/2.41.0/Microsoft.Graph.Authentication.psd1', 'Maester/2.2.0/Maester.psd1') {
+  foreach ($module in 'Pester/6.3.0/Pester.psd1', 'Microsoft.Graph.Authentication/2.42.0/Microsoft.Graph.Authentication.psd1', 'Maester/2.2.0/Maester.psd1') {
     Import-Module (Join-Path $moduleRoot $module) -Force
   }
   $runtimeMaester = (Get-Command Invoke-Maester -ErrorAction Stop).Module

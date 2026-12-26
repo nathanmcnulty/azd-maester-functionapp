@@ -227,7 +227,7 @@ Describe 'PowerShell worker validation metadata through the Function wrapper' {
     if ($Dispatch -eq 'normalized') { $metadata.InvocationId = ([guid]$invocation).ToString('B') }
 
     { & $trigger -ValidationRequest $request -TriggerMetadata $metadata } |
-      Should -Throw "*Required locked module 'Az.Accounts/5.5.3' is missing from the function package.*"
+      Should -Throw "*Required locked module 'Az.Accounts/5.5.5' is missing from the function package.*"
     $attempts.Auth | Should -Be 0
     $attempts.Token | Should -Be 0
     $attempts.Publication | Should -Be 0

@@ -6,7 +6,8 @@ param(
   [switch]$IncludeExchange,
   [switch]$IncludeTeams,
   [string]$PackageDirectory,
-  [switch]$Maester300Candidate
+  [switch]$Maester300Candidate,
+  [switch]$LegacyMaester
 )
 
 Set-StrictMode -Version Latest
@@ -25,6 +26,7 @@ foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'Maester.Asse
     throw "Required Function source file is missing: $file"
   }
 }
+if ($LegacyMaester -and $Maester300Candidate) { throw 'Choose one qualification mode.' }
 if ($Maester300Candidate -and -not $PackageDirectory) {
   throw 'The Maester 3.0.0 qualification build requires local package archives.'
 }
@@ -50,13 +52,11 @@ try {
   Set-Content -LiteralPath (Join-Path $stagingPath 'requirements.psd1') -Value '@{}' -Encoding utf8
 
   $lockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
-  if ($Maester300Candidate) {
-    $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
-    $maester = $lock.packages | Where-Object name -CEQ 'Maester'
-    $maester.version = '3.0.0'
-    $maester.sha256 = '56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10'
+  if ($LegacyMaester) {
     $lockPath = "$stagingPath.lock.json"
-    $lock | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $lockPath
+    & (Join-Path $PSScriptRoot 'New-FunctionLegacyRuntimeLock.ps1') -OutputPath $lockPath
+  }
+  if ($Maester300Candidate) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Maester300Assessment.ps1') -Destination (Join-Path $stagingPath 'MaesterTimerTrigger')
   }
 

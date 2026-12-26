@@ -9,8 +9,8 @@ foreach ($app in $BaselineApp, $CustomApp) {
     $lockedAdapters[$relative] = [IO.File]::ReadAllBytes((Join-Path $tests $relative))
   }
   $modules = @{
-    'Az.Accounts' = '5.5.3'; 'Microsoft.Graph.Authentication' = '2.41.0'
-    Maester = '2.2.0'; Pester = '6.2.0'; 'DnsClient-PS' = '1.2.1'
+    'Az.Accounts' = '5.5.5'; 'Microsoft.Graph.Authentication' = '2.42.0'
+    Maester = '2.2.0'; Pester = '6.3.0'; 'DnsClient-PS' = '1.2.1'
   }
   foreach ($name in $modules.Keys) {
     $version = $modules[$name]

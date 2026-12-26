@@ -8,8 +8,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $modules = (Resolve-Path -LiteralPath $ModulesPath).Path
 $env:PSModulePath = $modules + [IO.Path]::PathSeparator + (Join-Path $PSHOME 'Modules')
-Import-Module Pester -RequiredVersion 6.2.0
-Import-Module Microsoft.Graph.Authentication -RequiredVersion 2.41.0
+Import-Module Pester -RequiredVersion 6.3.0
+Import-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0
 Import-Module Maester -RequiredVersion 2.2.0
 Import-Module (Join-Path $PSScriptRoot '../src/Maester.AssessmentHealth.psm1') -Force
 $lockedModule = Get-Module Maester

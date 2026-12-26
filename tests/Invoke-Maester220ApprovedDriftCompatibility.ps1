@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param([string]$MaesterManifest, [Parameter(Mandatory)][string]$ModulePackageDirectory)
 $ErrorActionPreference = 'Stop'
-Import-Module Pester -RequiredVersion 6.2.0 -Force
+Import-Module Pester -RequiredVersion 6.3.0 -Force
 if ($MaesterManifest) { Import-Module $MaesterManifest -Force }
 else { Import-Module Maester -RequiredVersion 2.2.0 -Force }
 $module = Get-Module Maester

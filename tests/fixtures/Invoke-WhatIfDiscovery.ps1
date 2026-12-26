@@ -1,6 +1,6 @@
 param([string]$TestPath, [string]$ResultPath, [int]$MemberCount, [int]$EmergencyCount, [switch]$FilterMemberToOne, [string]$Failure)
 $ErrorActionPreference = 'Stop'
-Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop
+Import-Module Pester -RequiredVersion 6.3.0 -ErrorAction Stop
 $global:whatIfFixtureFailure = $Failure
 $global:whatIfFixtureUsers = @{
   Member = @(for ($i=0; $i -lt $MemberCount; $i++) { @{id="member-$i";userPrincipalName="member-$i@example.invalid"} })

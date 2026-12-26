@@ -51,14 +51,14 @@
     },
     {
       "id": "maester-report-webapp",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "79f0608c672639aae0f0ed96d160b1eb17cfc08f",
+      "sourceRevision": "7a9acb61881b9be057f17e8c39d97ca9f68c0679",
       "files": [
         {
           "source": "components/bicep/maester-report-webapp/maester-report-webapp.bicep",
           "target": "infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
-          "sha256": "4b12708c76489f3f20e031fdafc706a3062276ef4a83fda7f5109f4cbd902972"
+          "sha256": "2bd2e6b93d29dcc8fdf97df8e2ac0357b89559c2f09ed511fc945886cca474b1"
         }
       ]
     }
