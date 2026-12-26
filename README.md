@@ -115,6 +115,19 @@ Defaults:
 
 The generated setup summary in `outputs/<env>-setup-summary.md` includes tracked assignment IDs used for cleanup.
 
+Use the exact environment selected for teardown. The legacy hook stops if it
+cannot verify that selection or finds a managed ownership receipt, journal,
+sidecar, or output for the selected environment. Preserve those records and
+use the reviewed ownership workflow for that environment. Legacy cleanup uses
+the same verified environment values that the guard checked.
+
+If a tracked role deletion fails, predown finishes the remaining best-effort
+attempts, then returns an error so `azd down` stops. Use the warning and setup
+summary to verify the exact assignment in Azure or Entra and resolve any
+remaining assignment before continuing teardown. A failed deletion provides no proof of absence.
+See [predown recovery](docs/predown-recovery.md) for reconciling verified-absent
+IDs in the same azd environment after partial cleanup.
+
 ## Architecture
 
 ```
@@ -192,3 +205,52 @@ This solution is reasonably secure, but there are additional controls you may ch
 Configuration drift remains disabled: the runner isolates inherited drift input
 from the ordinary assessment. See [drift isolation and remaining gates](docs/drift-isolation.md)
 (MFUNC-009 and MFUNC-010).
+
+
+### Build and verify an offline Function package
+
+Use a checkout at the approved commit, a private output parent, and local
+PowerShell Gallery archives matching `runtime-packages.lock.json`. Choose the
+same plan and optional module switches when building and verifying.
+
+```powershell
+$revision = git rev-parse HEAD
+./scripts/Build-FunctionPackage.ps1 -Plan FC1 -SourceRevision $revision `
+  -PackageDirectory ./locked-archives -OutputDirectory ./review-package
+
+./scripts/Build-FunctionPackage.ps1 -Verify -Plan FC1 -SourceRevision $revision `
+  -PackageDirectory ./locked-archives -OutputDirectory ./review-package
+```
+
+The output directory contains `function.zip` and `manifest.json`. The manifest
+records the source commit, lock digests, build options, runtime versions, and
+each ZIP member's SHA-256 and attributes. Verification rebuilds from the
+approved Git commit and checksum-pinned archives, then compares both files.
+Use the same platform, PowerShell and .NET versions, and file creation modes
+for byte-for-byte comparison. The offline command has no deployment step.
+
+#### Submit an approved offline package
+
+For a separately authorized deployment, use the explicit prepared-package
+inputs. Set the digest and revision from the operator's approval record.
+Use the approved plan and module switches from the offline build, plus the
+expected tenant, subscription, Function app and system-assigned principal.
+
+```powershell
+./scripts/Deploy-FunctionCode.ps1 -SubscriptionId $subscriptionId -TenantId $tenantId `
+  -ResourceGroupName $resourceGroup -FunctionAppName $functionApp `
+  -ExpectedPrincipalId $principalId -Plan FC1 `
+  -PreparedPackageDirectory ./review-package -PreparedPackageSha256 $approvedSha256 `
+  -PreparedSourceRevision $approvedRevision -PreparedModulePackageDirectory ./locked-archives
+```
+
+The script verifies a private snapshot by independently rebuilding the ZIP
+and manifest. It checks the Linux Function identity and attached Linux plan before
+submission, then hashes the exact transport ZIP and records submission intent.
+The caller's original ZIP and manifest remain in place. A confirmed CLI result
+removes the temporary snapshot. An unconfirmed submission retains its private
+ZIP and intent for reconciliation before another attempt. The intent records
+what was prepared for submission. Verify the remote result separately.
+
+This opt-in accepts the standard locked package. Approved custom and drift
+packages use their own arguments and cannot be combined with these inputs.

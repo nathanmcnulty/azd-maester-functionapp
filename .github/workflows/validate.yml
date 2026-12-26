@@ -54,6 +54,31 @@ jobs:
               $result.InconclusiveCount -gt 0 -or $result.NotRunCount -gt 0) {
             throw 'Function App validation requires passing tests and no failed, inconclusive, or unexecuted tests.'
           }
+      - name: Verify predown caller behavior without provider connectivity
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Create a private network namespace, then run the offline fixtures as the runner user.
+          pwsh_path="$(command -v pwsh)"
+          pester_path="$("$pwsh_path" -NoProfile -Command '(Get-Module -ListAvailable Pester | Where-Object Version -eq "6.2.0" | Select-Object -First 1).Path')"
+          test -f "$pester_path"
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            "$pwsh_path" -NoProfile -CommandWithArgs '
+              Import-Module -Name $args[0] -ErrorAction Stop
+              $result = Invoke-Pester -Path tests/PreDownEvidence.Tests.ps1 -PassThru
+              if ($result.Result -ne "Passed" -or $result.PassedCount -le 0 -or $result.PassedCount -ne $result.TotalCount) {
+                throw "Every offline predown case must run and pass."
+              }
+              $recovery = @($result.Tests | Where-Object Name -CEQ "retries only remaining tracked IDs after manual reconciliation")
+              if ($recovery.Count -ne 1 -or $recovery[0].Result -ne "Passed") {
+                throw "The multi-invocation predown recovery case must run and pass offline."
+              }
+              $ownership = @($result.Tests | Where-Object { $_.Path -contains "Managed ownership evidence in the selected Function environment" })
+              $snapshot = @($ownership | Where-Object Name -CEQ "uses the guarded environment snapshot for cleanup")
+              if ($ownership.Count -lt 2 -or @($ownership | Where-Object Result -CNE "Passed").Count -or $snapshot.Count -ne 1) {
+                throw "The selected-environment ownership refusal and legacy controls must run and pass offline."
+              }
+            ' "$pester_path"
       - name: Verify locked Function assessment compatibility
         run: |
           $packageDirectory = [IO.Directory]::CreateTempSubdirectory('function-locked-modules-').FullName
@@ -68,6 +93,8 @@ jobs:
               Invoke-WebRequest -Uri "https://www.powershellgallery.com/api/v2/package/$name/$version" -OutFile $destination
             }
             # The harness verifies archive hashes before loading the locked modules and uses synthetic transport.
+            ./tests/Invoke-FunctionInspectablePackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
+            ./tests/Invoke-PreparedFunctionDeploymentCompatibility.ps1 -ModulePackageDirectory $packageDirectory
             ./tests/Invoke-FunctionCustomPackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
             # The first harness replaces module fixtures and removes its private package tree.
             & (Join-Path $PSHOME 'pwsh') -NoProfile -NonInteractive -File ./tests/Invoke-FunctionCaddyPublisherCompatibility.ps1 -ModulePackageDirectory $packageDirectory
@@ -105,17 +132,22 @@ jobs:
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $runtime
           $runtime | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      - name: Verify Windows ZIP dispatch and cleanup
+      - name: Verify Windows ZIP dispatch and cleanup evidence
         run: |
           if ($PSVersionTable.PSVersion -ne [version]'7.6.6' -or -not [Environment]::Is64BitProcess) {
             throw "Expected 64-bit PowerShell 7.6.6; observed $($PSVersionTable.PSVersion)."
           }
           Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force -SkipPublisherCheck
           Import-Module Pester -RequiredVersion 6.2.0 -Force
-          $result = Invoke-Pester -Path ./tests/PackageFailure.Tests.ps1 -PassThru
+          $result = Invoke-Pester -Path ./tests/PackageFailure.Tests.ps1, ./tests/FunctionPackageLinks.Tests.ps1, ./tests/PreDownEvidence.Tests.ps1 -PassThru
           if ($null -eq $result -or $result.Result -ne 'Passed' -or $result.PassedCount -le 0 -or
               $result.PassedCount -ne $result.TotalCount -or $result.FailedCount -ne 0 -or
               $result.FailedBlocksCount -ne 0 -or $result.FailedContainersCount -ne 0 -or
               $result.SkippedCount -ne 0 -or $result.InconclusiveCount -ne 0 -or $result.NotRunCount -ne 0) {
-            throw 'Every registered Windows ZIP case must pass without omissions.'
+            throw 'Every registered Windows ZIP and cleanup case must pass without omissions.'
+          }
+          $settings = Invoke-Pester -Path ./tests/TargetGuardEntrypoints.Tests.ps1 `
+            -FullNameFilter '*reconciles a single worker settings attempt*' -PassThru
+          if ($settings.Result -ne 'Passed' -or $settings.PassedCount -ne 7) {
+            throw 'Every Windows worker identity reconciliation control must run and pass.'
           }

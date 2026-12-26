@@ -45,3 +45,44 @@ Describe 'Function deployment ZIP portability' -Skip:$IsWindows {
     }
   }
 }
+
+Describe 'Function package source boundary' -Skip:$IsWindows {
+  It 'rejects a linked host file before copying, rewriting, or installing modules' {
+    $repo = Split-Path $PSScriptRoot -Parent
+    $root = Join-Path $TestDrive 'linked-source'
+    $scripts = Join-Path $root 'scripts'
+    $src = Join-Path $root 'src'
+    $null = New-Item -ItemType Directory -Path $scripts
+    Copy-Item -LiteralPath (Join-Path $repo 'src') -Destination $src -Recurse
+    foreach ($name in 'New-FunctionPackage.ps1', 'Write-FunctionPackageZip.ps1', 'Set-FunctionFlexArchivePermissions.ps1') {
+      Copy-Item -LiteralPath (Join-Path $repo "scripts/$name") -Destination $scripts
+    }
+    "throw 'Module installer should not be reached.'" | Set-Content (Join-Path $scripts 'Install-LockedModules.ps1')
+    $external = Join-Path $root 'outside.json'
+    $hostPath = Join-Path $src 'host.json'
+    Copy-Item $hostPath $external
+    $original = (Get-FileHash $external).Hash
+    Remove-Item -LiteralPath $hostPath
+    $null = New-Item -ItemType SymbolicLink -Path $hostPath -Target $external
+    $zip = Join-Path $root 'function.zip'
+
+    { & "$scripts/New-FunctionPackage.ps1" -ZipPath $zip -Plan B1 } | Should -Throw '*symbolic links or reparse points*'
+    (Get-FileHash $external).Hash | Should -Be $original
+    $zip | Should -Not -Exist
+  }
+
+  It 'rejects a link introduced in the staged module tree before writing ZIP bytes' {
+    $writer = Join-Path $PSScriptRoot '../scripts/Write-FunctionPackageZip.ps1'
+    $stage = Join-Path $TestDrive 'stage'
+    $null = New-Item -ItemType Directory -Path $stage
+    $external = Join-Path $TestDrive 'synthetic.txt'
+    Set-Content $external 'synthetic fixture'
+    $null = New-Item -ItemType SymbolicLink -Path (Join-Path $stage 'linked.txt') -Target $external
+    $stream = [IO.File]::OpenWrite((Join-Path $TestDrive 'staged.zip'))
+    try {
+      { & $writer -StagingPath $stage -Stream $stream -Plan B1 } | Should -Throw '*symbolic links or reparse points*'
+      $stream.Length | Should -Be 0
+    }
+    finally { $stream.Dispose() }
+  }
+}

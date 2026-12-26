@@ -37,7 +37,12 @@ param(
 
   [switch]$EnableCustomTests,
   [string]$CustomPackageRoot,
-  [string]$CustomManifestSha256
+  [string]$CustomManifestSha256,
+
+  [string]$PreparedPackageDirectory,
+  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$PreparedPackageSha256,
+  [ValidatePattern('\A[0-9a-f]{40}\z')][string]$PreparedSourceRevision,
+  [string]$PreparedModulePackageDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -45,6 +50,20 @@ $ErrorActionPreference = 'Stop'
 
 $driftParameters = @('ApprovedDriftApprovalPath','ApprovedDriftApprovalSha256','ApprovedDriftInputRoot','ApprovedDriftOutputPath','ApprovedDriftModulePackageDirectory')
 $buildApprovedDrift = @($driftParameters.Where({ $PSBoundParameters.ContainsKey($_) })).Count -gt 0
+$preparedParameters = 'PreparedPackageDirectory', 'PreparedPackageSha256', 'PreparedSourceRevision', 'PreparedModulePackageDirectory'
+$deployPrepared = @($preparedParameters.Where({ $PSBoundParameters.ContainsKey($_) })).Count -gt 0
+if ($deployPrepared) {
+  foreach ($parameter in $preparedParameters + @('TenantId', 'Plan', 'ExpectedPrincipalId')) {
+    if (-not $PSBoundParameters.ContainsKey($parameter) -or [string]::IsNullOrWhiteSpace($PSBoundParameters[$parameter])) {
+      throw 'Prepared deployment requires all package approval inputs and an explicit tenant, plan and principal.'
+    }
+  }
+  if ($ExpectedPrincipalId -eq [guid]::Empty) { throw 'Prepared deployment requires a nonzero expected principal.' }
+  if ($buildApprovedDrift -or $EnableCustomTests -or $PSBoundParameters.ContainsKey('CustomPackageRoot') -or
+      $PSBoundParameters.ContainsKey('CustomManifestSha256')) {
+    throw 'Prepared deployment cannot be combined with custom or approved drift package arguments.'
+  }
+}
 if ($buildApprovedDrift -and ($EnableCustomTests -or $PSBoundParameters.ContainsKey('CustomPackageRoot') -or
     $PSBoundParameters.ContainsKey('CustomManifestSha256'))) {
   throw 'Approved drift and custom test package arguments cannot be combined.'
@@ -77,13 +96,16 @@ else {
   $SubscriptionId = $target.id
   $TenantId = $target.tenantId
 
-  $temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
-  $temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
+  if (-not $deployPrepared) {
+    $temporaryPath = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
+    $temporaryRoot = (Resolve-Path -LiteralPath $temporaryPath -ErrorAction Stop).ProviderPath
+  }
 }
 
 if ($buildApprovedDrift) {
   $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
   $srcPath = Join-Path -Path $projectRoot -ChildPath 'src'
+  & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -SourcePath $srcPath
   if (-not (Test-Path -Path $srcPath -PathType Container)) {
     throw "Function app source directory was not found: $srcPath"
   }
@@ -203,27 +225,6 @@ if ($buildApprovedDrift) {
   }
 }
 
-$package = $null
-if ($EnableCustomTests -or $PSBoundParameters.ContainsKey('CustomPackageRoot') -or $PSBoundParameters.ContainsKey('CustomManifestSha256')) {
-  $packageOptions = @{
-    Plan = $Plan
-    IncludeExchange = $IncludeExchange
-    IncludeTeams = $IncludeTeams
-    TemporaryRoot = $temporaryRoot
-  }
-  foreach ($name in 'EnableCustomTests', 'CustomPackageRoot', 'CustomManifestSha256') {
-    if ($PSBoundParameters.ContainsKey($name)) { $packageOptions[$name] = $PSBoundParameters[$name] }
-  }
-  $package = & (Join-Path $PSScriptRoot 'New-MaesterFunctionPackage.ps1') @packageOptions
-  $zipPath = $package.Path
-  Write-Host "Deployment package SHA-256: $($package.Sha256)"
-}
-else {
-  $zipFileName = "function-app-deploy-$(Get-Date -Format 'yyyyMMddHHmmss')-$([guid]::NewGuid().ToString('N')).zip"
-  $zipPath = Join-Path -Path $temporaryRoot -ChildPath $zipFileName
-  & (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $zipPath
-}
-
 function ConvertTo-PowerShellLiteral {
   param([Parameter(Mandatory = $true)][string]$Value)
   "'" + $Value.Replace("'", "''") + "'"
@@ -306,6 +307,7 @@ function Invoke-BoundedAzDeployment {
       ExitCode = if ($exited) { $process.ExitCode } else { $null }
       TimedOut = $timedOut
       StreamsTimedOut = -not $streamsDrained
+      StandardOutput = $stdout
       Output = @($stdout -split "`r?`n", 0) + @($stderr -split "`r?`n", 0)
     }
   }
@@ -319,7 +321,10 @@ function Invoke-BoundedAzDeployment {
 }
 
 function Get-FunctionWorkerBinding {
-  $siteJson = & $azPath functionapp show @siteArguments --query '{id:id,kind:kind,identity:identity}' --output json --only-show-errors 2>$null
+  $query = if ($deployPrepared) {
+    '{id:id,kind:kind,identity:identity,planId:appServicePlanId}'
+  } else { '{id:id,kind:kind,identity:identity}' }
+  $siteJson = & $azPath functionapp show @siteArguments --query $query --output json --only-show-errors 2>$null
   if ($LASTEXITCODE -ne 0 -or -not $siteJson) { throw 'Could not verify the exact Function app identity before ZIP deployment.' }
   $site = ($siteJson -join "`n") | ConvertFrom-Json -AsHashtable -NoEnumerate
   $resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName"
@@ -334,87 +339,268 @@ function Get-FunctionWorkerBinding {
       ($hasExpectedPrincipal -and $sami -ne $ExpectedPrincipalId)) {
     throw 'The Function app system-assigned identity does not match the selected deployment.'
   }
-  "$($FunctionAppName.ToLowerInvariant()):${SubscriptionId}:${TenantId}:$($sami.ToString('D'))"
+  if ($deployPrepared) {
+    if ('linux' -notin ($site['kind'] -split ',\s*')) {
+      throw 'Prepared deployment requires a Linux Function app.'
+    }
+    $planId = $site['planId']
+    $scope = [regex]::Escape("/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName")
+    if ($planId -isnot [string] -or $planId -notmatch "\A$scope/providers/Microsoft\.Web/serverfarms/[A-Za-z0-9-]+\z") {
+      throw 'The prepared deployment hosting plan is outside the selected scope or missing.'
+    }
+    $planJson = & $azPath appservice plan show --ids $planId --subscription $SubscriptionId `
+      --query '{id:id,sku:sku.name,linux:reserved}' --output json --only-show-errors 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $planJson) { throw 'Could not verify the prepared deployment hosting plan.' }
+    $actualPlan = ($planJson -join "`n") | ConvertFrom-Json -AsHashtable -NoEnumerate
+    if ($actualPlan -isnot [Collections.IDictionary] -or $actualPlan['id'] -isnot [string] -or $actualPlan['id'] -ine $planId -or
+        $actualPlan['sku'] -isnot [string] -or $actualPlan['sku'] -ine $Plan) {
+      throw 'The Function hosting plan differs from the approved package plan.'
+    }
+    if ($actualPlan['linux'] -isnot [bool] -or -not $actualPlan['linux']) {
+      throw 'Prepared deployment requires a Linux hosting plan.'
+    }
+  }
+  [pscustomobject]@{
+    Setting = "$($FunctionAppName.ToLowerInvariant()):${SubscriptionId}:${TenantId}:$($sami.ToString('D'))"
+    PlanId = if ($deployPrepared) { $planId }
+  }
+}
+
+function Write-FunctionDeploymentIntent {
+  param([string]$Path, [System.Collections.IDictionary]$Record)
+
+  if ($IsWindows) {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetOwner($sid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+    $intentStream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($Path), 'CreateNew', 'FullControl', 'None', 4096, 'None', $acl)
+  }
+  else {
+    $options = [IO.FileStreamOptions]::new()
+    $options.Mode = [IO.FileMode]::CreateNew
+    $options.Access = [IO.FileAccess]::Write
+    $options.UnixCreateMode = [IO.UnixFileMode]'UserRead,UserWrite'
+    $intentStream = [IO.File]::Open($Path, $options)
+  }
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Record | ConvertTo-Json -Compress) + "`n")
+    $intentStream.Write($bytes, 0, $bytes.Length)
+    $intentStream.Flush($true)
+  }
+  finally { $intentStream.Dispose() }
 }
 
 function Get-StagedFunctionWorkerBinding {
-  $result = & $azPath functionapp config appsettings list @siteArguments `
-    --query "[?name=='MAESTER_WORKER_IDENTITY'].value" --output json --only-show-errors 2>$null
-  if ($LASTEXITCODE -ne 0 -or -not $result) { throw 'Could not read the Function app identity binding before ZIP deployment.' }
-  $values = ($result -join "`n") | ConvertFrom-Json -NoEnumerate
+  $result = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments (@(
+    'functionapp', 'config', 'appsettings', 'list'
+  ) + $siteArguments + @(
+    '--query', "[?name=='MAESTER_WORKER_IDENTITY'].value", '--output', 'json', '--only-show-errors'
+  )) -TimeoutSeconds $bindingTimeoutSeconds
+  if ($result.TimedOut -or $result.StreamsTimedOut -or $result.ExitCode -ne 0 -or
+      [string]::IsNullOrWhiteSpace($result.StandardOutput)) {
+    throw 'Could not read the Function app identity binding before ZIP deployment.'
+  }
+  try { $values = $result.StandardOutput | ConvertFrom-Json -NoEnumerate }
+  catch { throw 'The Function app identity binding returned an unexpected response.' }
   if ($values -isnot [array] -or $values.Count -gt 1 -or ($values.Count -eq 1 -and $values[0] -isnot [string])) {
     throw 'The Function app identity binding returned an unexpected shape.'
   }
   if ($values.Count -eq 1) { return $values[0] }
 }
 
-Write-Host "Deploying function code to '$FunctionAppName'..."
-$azCommand = Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1
-$azPath = [IO.Path]::GetFullPath([string]$azCommand.Source)
-# Packaging can take time. Re-read ARM immediately before the ZIP mutation.
-$null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
-$siteArguments = @('--subscription', $SubscriptionId, '--resource-group', $ResourceGroupName, '--name', $FunctionAppName)
-$hasExpectedPrincipal = $PSBoundParameters.ContainsKey('ExpectedPrincipalId')
-$binding = Get-FunctionWorkerBinding
-if ((Get-StagedFunctionWorkerBinding) -cne $binding) {
-  $null = & $azPath functionapp config appsettings set @siteArguments `
-    --settings "MAESTER_WORKER_IDENTITY=$binding" --output none --only-show-errors 2>$null
-  if ($LASTEXITCODE -ne 0) { throw 'Could not stage the Function app identity binding. Verify its setting before retrying ZIP deployment.' }
-}
-if ((Get-FunctionWorkerBinding) -cne $binding) { throw 'The Function app identity changed before ZIP deployment.' }
-if ((Get-StagedFunctionWorkerBinding) -cne $binding) { throw 'The Function app identity binding was not confirmed before ZIP deployment.' }
-$deployResult = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments @(
-  'functionapp', 'deployment', 'source', 'config-zip',
-  '--subscription', $SubscriptionId,
-  '--resource-group', $ResourceGroupName,
-  '--name', $FunctionAppName,
-  '--src', $zipPath,
-  '--timeout', '300',
-  '--output', 'none',
-  '--only-show-errors'
-) -TimeoutSeconds $DeploymentTimeoutSeconds
-$deployOutput = $deployResult.Output
-$deployExitCode = $deployResult.ExitCode
-foreach ($line in $deployOutput) {
-  $text = "$line"
-  if ($text -match '^WARNING:\s*(.+)') {
-    Write-Host "Deployment status: $($Matches[1])"
-  } elseif ($text) {
-    Write-Host $text
-  }
-}
-if ($deployResult.TimedOut -or $deployResult.StreamsTimedOut -or $null -eq $deployExitCode) {
-  throw "Function app ZIP deployment did not confirm completion before the local deadline. The remote deployment may still be active. Inspect its existing deployment before submitting another package. Preserved package: $zipPath"
-}
-if ($deployExitCode -ne 0) {
-  # A CLI timeout can leave an active server deployment. Never upload another
-  # package until that operation's actual result has been established.
-  throw "Function app ZIP deployment did not confirm completion for '$FunctionAppName'. Inspect its existing deployment before submitting another package. Preserved package: $zipPath"
-}
-
-Write-Host "Function code deployed successfully to '$FunctionAppName'."
-
-# Preserve the private workspace on an unconfirmed submission and remove it only after success.
+$preparedRoot = $null
+$preparedStream = $null
+$retainPreparedRoot = $false
 try {
-  if ($package) {
-    $workspace = [IO.Path]::GetFullPath($package.Workspace)
-    $parent = [IO.Path]::GetDirectoryName($workspace)
-    $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-    if (-not [string]::Equals($parent, [IO.Path]::TrimEndingDirectorySeparator($temporaryRoot), $comparison) -or
-        -not [string]::Equals([IO.Path]::GetFullPath($zipPath), (Join-Path $workspace 'function-app.zip'), $comparison)) {
-      throw 'Temporary artifact cleanup target is outside the selected package workspace.'
+  $package = $null
+  if ($deployPrepared) {
+    Import-Module (Join-Path $PSScriptRoot '../src/MaesterDrift/Maester.DriftRun.psm1') -Force
+    $preparedRoot = New-MaesterDriftRunRoot
+    $inputDirectory = Get-Item -LiteralPath $PreparedPackageDirectory -Force
+    if ($inputDirectory -isnot [IO.DirectoryInfo] -or $inputDirectory.LinkType) {
+      throw 'The prepared package directory must be an ordinary directory.'
     }
-    Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction Stop
+    foreach ($name in 'function.zip', 'manifest.json') {
+      $inputFile = Get-Item -LiteralPath (Join-Path $inputDirectory.FullName $name) -Force
+      if ($inputFile -isnot [IO.FileInfo] -or $inputFile.LinkType) {
+        throw 'The prepared ZIP and manifest must be ordinary files.'
+      }
+      [IO.File]::Copy($inputFile.FullName, (Join-Path $preparedRoot.StagingParent $name), $false)
+    }
+    $zipPath = Join-Path $preparedRoot.StagingParent 'function.zip'
+    if ((Get-FileHash -LiteralPath $zipPath).Hash -ine $PreparedPackageSha256) {
+      throw 'The prepared ZIP does not match the approved SHA-256.'
+    }
+    $verifiedPackage = & (Join-Path $PSScriptRoot 'Build-FunctionPackage.ps1') -Verify `
+      -OutputDirectory $preparedRoot.StagingParent -SourceRevision $PreparedSourceRevision `
+      -PackageDirectory $PreparedModulePackageDirectory -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams
+    if (-not $verifiedPackage.Verified -or $verifiedPackage.ZipSha256 -ine $PreparedPackageSha256) {
+      throw 'The independently verified ZIP does not match the approved SHA-256.'
+    }
+  }
+  elseif ($EnableCustomTests -or $PSBoundParameters.ContainsKey('CustomPackageRoot') -or $PSBoundParameters.ContainsKey('CustomManifestSha256')) {
+    $packageOptions = @{
+      Plan = $Plan
+      IncludeExchange = $IncludeExchange
+      IncludeTeams = $IncludeTeams
+      TemporaryRoot = $temporaryRoot
+    }
+    foreach ($name in 'EnableCustomTests', 'CustomPackageRoot', 'CustomManifestSha256') {
+      if ($PSBoundParameters.ContainsKey($name)) { $packageOptions[$name] = $PSBoundParameters[$name] }
+    }
+    $package = & (Join-Path $PSScriptRoot 'New-MaesterFunctionPackage.ps1') @packageOptions
+    $zipPath = $package.Path
+    Write-Host "Deployment package SHA-256: $($package.Sha256)"
   }
   else {
-    $temporaryPrefix = $temporaryRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
-    $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-    if (-not [IO.Path]::GetFullPath($zipPath).StartsWith($temporaryPrefix, $comparison)) {
-      throw 'Temporary artifact cleanup target is outside the selected temporary directory.'
+    $zipFileName = "function-app-deploy-$(Get-Date -Format 'yyyyMMddHHmmss')-$([guid]::NewGuid().ToString('N')).zip"
+    $zipPath = Join-Path -Path $temporaryRoot -ChildPath $zipFileName
+    & (Join-Path $PSScriptRoot 'New-FunctionPackage.ps1') -Plan $Plan -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams -ZipPath $zipPath
+  }
+
+  Write-Host "Deploying function code to '$FunctionAppName'..."
+  $azCommand = Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1
+  $azPath = [IO.Path]::GetFullPath([string]$azCommand.Source)
+  # Packaging can take time. Re-read ARM immediately before the ZIP mutation.
+  $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+  $siteArguments = @('--subscription', $SubscriptionId, '--resource-group', $ResourceGroupName, '--name', $FunctionAppName)
+  $hasExpectedPrincipal = $PSBoundParameters.ContainsKey('ExpectedPrincipalId')
+  $targetBinding = Get-FunctionWorkerBinding
+  $binding = $targetBinding.Setting
+  $bindingTimeoutSeconds = [Math]::Min(30, $DeploymentTimeoutSeconds)
+  $bindingIntentPath = $null
+  $bindingWriteAcknowledged = $true
+  if (-not [string]::Equals((Get-StagedFunctionWorkerBinding), $binding, [StringComparison]::Ordinal)) {
+    $bindingIntentPath = "$zipPath.worker-identity-intent.json"
+    Write-FunctionDeploymentIntent -Path $bindingIntentPath -Record ([ordered]@{
+      schemaVersion = 1
+      operation = 'FunctionWorkerIdentitySettingIntent'
+      preparedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+      resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName"
+      settingName = 'MAESTER_WORKER_IDENTITY'
+      valueSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($binding))).ToLowerInvariant()
+    })
+    Write-Host "Local worker identity setting intent: $bindingIntentPath"
+    $retainPreparedRoot = $deployPrepared
+    try {
+      $bindingWrite = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments (@(
+        'functionapp', 'config', 'appsettings', 'set'
+      ) + $siteArguments + @(
+        '--settings', "MAESTER_WORKER_IDENTITY=$binding", '--output', 'none', '--only-show-errors'
+      )) -TimeoutSeconds $bindingTimeoutSeconds
+      $bindingWriteAcknowledged = -not $bindingWrite.TimedOut -and -not $bindingWrite.StreamsTimedOut -and $bindingWrite.ExitCode -eq 0
     }
-    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+    catch { $bindingWriteAcknowledged = $false }
+  }
+  $currentBinding = Get-FunctionWorkerBinding
+  if ($currentBinding.Setting -cne $binding -or $currentBinding.PlanId -ine $targetBinding.PlanId) {
+    throw 'The Function app identity or hosting plan changed before ZIP deployment.'
+  }
+  try { $readBackBinding = Get-StagedFunctionWorkerBinding }
+  catch { throw 'The Function app identity binding was not confirmed before ZIP deployment. Verify its setting before retrying.' }
+  if (-not [string]::Equals($readBackBinding, $binding, [StringComparison]::Ordinal)) {
+    throw 'The Function app identity binding was not confirmed before ZIP deployment. Verify its setting before retrying.'
+  }
+  if (-not $bindingWriteAcknowledged) {
+    Write-Host 'Exact readback confirmed the worker identity setting after an unconfirmed write.'
+  }
+  if ($deployPrepared) {
+    $preparedStream = [IO.File]::Open($zipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $submissionHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($preparedStream)).ToLowerInvariant()
+    if ($submissionHash -ine $PreparedPackageSha256) { throw 'The verified prepared ZIP changed before submission.' }
+  }
+  else { $submissionHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+  # Preserve local intent before starting the CLI. It grants no authority and says
+  # nothing about whether the request reached Azure.
+  $intentPath = "$zipPath.submission-intent.json"
+  $intent = [ordered]@{
+    schemaVersion = 1
+    operation = 'FunctionZipSubmissionIntent'
+    preparedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+    tenantId = $TenantId
+    resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName"
+    principalId = ($binding -split ':')[-1]
+    plan = $Plan
+    sha256 = $submissionHash
+  }
+  if ($deployPrepared) {
+    $intent.sourceRevision = $PreparedSourceRevision
+    $intent.manifestSha256 = $verifiedPackage.ManifestSha256
+  }
+  Write-FunctionDeploymentIntent -Path $intentPath -Record $intent
+  Write-Host "Local ZIP submission intent: $intentPath"
+
+  $retainPreparedRoot = $deployPrepared
+  $deployResult = Invoke-BoundedAzDeployment -AzPath $azPath -Arguments @(
+    'functionapp', 'deployment', 'source', 'config-zip',
+    '--subscription', $SubscriptionId,
+    '--resource-group', $ResourceGroupName,
+    '--name', $FunctionAppName,
+    '--src', $zipPath,
+    '--timeout', '300',
+    '--output', 'none',
+    '--only-show-errors'
+  ) -TimeoutSeconds $DeploymentTimeoutSeconds
+  $deployOutput = $deployResult.Output
+  $deployExitCode = $deployResult.ExitCode
+  foreach ($line in $deployOutput) {
+    $text = "$line"
+    if ($text -match '^WARNING:\s*(.+)') {
+      Write-Host "Deployment status: $($Matches[1])"
+    } elseif ($text) {
+      Write-Host $text
+    }
+  }
+  if ($deployResult.TimedOut -or $deployResult.StreamsTimedOut -or $null -eq $deployExitCode) {
+    throw "Function app ZIP deployment did not confirm completion before the local deadline. The remote deployment may still be active. Inspect its existing deployment before submitting another package. Preserved package: $zipPath"
+  }
+  if ($deployExitCode -ne 0) {
+    # A CLI timeout can leave an active server deployment. Never upload another
+    # package until that operation's actual result has been established.
+    throw "Function app ZIP deployment did not confirm completion for '$FunctionAppName'. Inspect its existing deployment before submitting another package. Preserved package: $zipPath"
+  }
+
+  $retainPreparedRoot = $false
+  Write-Host "Function code deployed successfully to '$FunctionAppName'."
+
+  if ($deployPrepared) { return }
+
+  # Preserve the private workspace on an unconfirmed submission and remove it only after success.
+  try {
+    if ($package) {
+      $workspace = [IO.Path]::GetFullPath($package.Workspace)
+      $parent = [IO.Path]::GetDirectoryName($workspace)
+      $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+      if (-not [string]::Equals($parent, [IO.Path]::TrimEndingDirectorySeparator($temporaryRoot), $comparison) -or
+          -not [string]::Equals([IO.Path]::GetFullPath($zipPath), (Join-Path $workspace 'function-app.zip'), $comparison)) {
+        throw 'Temporary artifact cleanup target is outside the selected package workspace.'
+      }
+      Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction Stop
+    }
+    else {
+      $temporaryPrefix = $temporaryRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+      $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+      if (-not [IO.Path]::GetFullPath($zipPath).StartsWith($temporaryPrefix, $comparison)) {
+        throw 'Temporary artifact cleanup target is outside the selected temporary directory.'
+      }
+      Remove-Item -LiteralPath $zipPath -Force -ErrorAction Stop
+      Remove-Item -LiteralPath $intentPath -Force -ErrorAction Stop
+      if ($bindingIntentPath) { Remove-Item -LiteralPath $bindingIntentPath -Force -ErrorAction Stop }
+    }
+  }
+  catch {
+    Write-Verbose 'Could not remove temporary deployment artifacts.'
   }
 }
-catch {
-  Write-Verbose 'Could not remove temporary deployment artifacts.'
+finally {
+  if ($preparedStream) { $preparedStream.Dispose() }
+  if ($preparedRoot -and -not $retainPreparedRoot) {
+    try {
+      Remove-DriftOwnedDirectory -Path $preparedRoot.Root -Parent $preparedRoot.Parent `
+        -LeafPattern ('^' + [regex]::Escape($preparedRoot.Leaf) + '\z')
+    }
+    catch { Write-Warning "Could not remove temporary prepared deployment artifacts: $($preparedRoot.Root)" }
+  }
 }

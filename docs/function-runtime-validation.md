@@ -30,13 +30,44 @@ two storage-scoped role assignments and two managed-identity service principals
 were verified absent. Failed probe and deployment diagnostics remain preserved
 privately; B1 execution and the broader MFUNC-002 lifecycle gates remain open.
 
+## Unconfirmed worker identity setting
+
+If deployment needs to change `MAESTER_WORKER_IDENTITY`, it writes a private
+`<package>.worker-identity-intent.json` before making one settings attempt.
+The record contains the target resource ID, UTC time, setting name and the
+desired value's SHA-256. The CLI's settings output stays out of the log.
+
+The settings attempt and each read use the shorter of 30 seconds or the
+configured deployment timeout. Readback must match the freshly verified
+Function identity exactly before ZIP submission. This also reconciles a missing acknowledgement.
+If readback fails or differs, stop and keep the settings intent and package
+for private reconciliation. Verify the exact target and setting before retrying.
+Updating the setting can restart the Function. The settings intent and ZIP
+submission intent describe separate operations.
+
 ## Unconfirmed package deployment
 
 `Deploy-FunctionCode.ps1` submits a package once. A nonzero CLI result can leave
 an active server deployment, so it does not automatically re-upload the ZIP.
-The error identifies the preserved package. Inspect the existing deployment's
-actual result before submitting another package; a client timeout is not a
-terminal service result. Confirmed success retains normal temporary-file cleanup.
+The error identifies the preserved package. Before starting the ZIP submission
+command, the script creates a private `<package>.submission-intent.json` alongside the ZIP.
+It records UTC time, the verified tenant, Function resource and system-assigned
+principal IDs, the plan and the prepared ZIP SHA-256. Retain both files privately
+if the result is uncertain because the temporary directory can be cleared.
+
+Use the target and time to locate the existing deployment in Azure and compare the
+retained ZIP with its recorded digest. Establish the remote result before another
+submission. The local record describes intent only. It provides no Azure receipt,
+resource ownership, cleanup authorization or proof of absence. A confirmed CLI
+success removes the temporary artifacts through the usual cleanup path.
+
+The legacy `azd down` predown hook attempts its existing cleanup steps
+best-effort. A failed tracked role deletion surfaces the assignment warning
+and returns an error after the attempted cleanup. Keep its warnings and verify
+the exact assignment against authoritative Azure or Entra reads before
+continuing. Other best-effort warnings can accompany a normal return. Verify
+absence separately. An unverified environment or managed ownership evidence
+blocks legacy cleanup before the pinned helper runs.
 
 ## Fresh B1 isolation attempt
 
