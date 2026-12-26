@@ -8,6 +8,14 @@ const lock = require('./swa-source.json');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+// Both local commands run on the publisher, independently of the managed SWA API.
+function checkViewerNode() {
+  if (process.versions.node.startsWith('26.') && process.release.lts === 'Lithium') return true;
+  process.stderr.write('The local SWA viewer tools require Node.js 26 LTS.\n');
+  process.exitCode = 1;
+  return false;
+}
+
 function readBounded(filename, maximum) {
   const endpoint = fs.lstatSync(filename);
   if (!endpoint.isFile() || endpoint.size === 0 || endpoint.size > maximum) throw new Error('Invalid preparation input.');
@@ -98,7 +106,7 @@ function main(args) {
   return { state: 'prepared-not-published', manifestSha256: bundle.manifestSha256 };
 }
 
-if (require.main === module) {
+if (require.main === module && checkViewerNode()) {
   try {
     process.stdout.write(JSON.stringify(main(process.argv.slice(2))) + '\n');
   } catch (error) {
@@ -109,4 +117,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { loadSwaContract, readBounded, sha256 };
+module.exports = { checkViewerNode, loadSwaContract, readBounded, sha256 };

@@ -9,7 +9,11 @@ Deploys a production-style Maester automation solution on Azure with:
 
 ## Quickstart (recommended)
 
-Requires PowerShell 7.6 or later. Offline repository tests use Pester 6.2 or later.
+Requires PowerShell 7.6 or later. Offline repository tests use Pester 6.2.0.
+For the Linux test suite, select Node.js 26 LTS on `PATH` before starting
+PowerShell. With nvm, run `nvm install` and `nvm use` at the repository root.
+CI reads the same [major version](.nvmrc) for the [SWA viewer tools](viewer/swa-publisher.md).
+The FC1 and B1 assessment workers continue to run PowerShell.
 
 From the repository root in PowerShell 7.6+, install and explicitly select the
 same test dependency as CI:
