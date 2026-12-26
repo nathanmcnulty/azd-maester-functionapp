@@ -1,7 +1,10 @@
-# Backlog
+# Work tracking
 
-Use [the task list](docs/backlog.md) and its [canonical JSON](docs/backlog.json).
+Use [GitHub Issues](https://github.com/nathanmcnulty/azd-maester-functionapp/issues) to track work.
 
-The Markdown view is generated. Edit the JSON, then regenerate the view using the reference tooling. Existing TODO, roadmap and execution files retain design and historical evidence; their remaining work is reconciled through this backlog.
+## Existing issues
 
-Before claiming work, read applicable instructions, check current source, active worktree owners and dependencies. `proposed` is an idea awaiting selection; `ready` is bounded local work. A backlog status never authorizes live deployment, tenant writes, delivery, publication, merges, cleanup or required-check changes.
+- **MFUNC-002** — Qualify Function App execution and optional report-webapp lifecycle. [#34](https://github.com/nathanmcnulty/azd-maester-functionapp/issues/34)
+- **MFUNC-007** — Implement optional Caddy Container App report viewer. [#36](https://github.com/nathanmcnulty/azd-maester-functionapp/issues/36) · [#39](https://github.com/nathanmcnulty/azd-maester-functionapp/issues/39)
+- **MFUNC-008** — Implement optional Static Web Apps Standard report viewer. [#40](https://github.com/nathanmcnulty/azd-maester-functionapp/issues/40) · [azd-maester#4](https://github.com/nathanmcnulty/azd-maester/issues/4)
+- **MFUNC-010** — Qualify approved data-only configuration drift. [Native qualification #42](https://github.com/nathanmcnulty/azd-maester-functionapp/issues/42) · [Source implementation #38](https://github.com/nathanmcnulty/azd-maester-functionapp/issues/38)
