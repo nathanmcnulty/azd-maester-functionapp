@@ -97,6 +97,11 @@ esac
     @'
 #!/bin/sh
 set -eu
+if test "$*" = 'env get-values --output json'; then
+  echo 'azd env get-values' >> "$SWA_TEST_CALLS"
+  echo "$SWA_TEST_VALUES"
+  exit 0
+fi
 test "$*" = 'version'
 printf '%s\n' 'azd version' >> "$SWA_TEST_CALLS"
 printf '%s\n' 'azd version 1.23.5'
@@ -489,6 +494,8 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
     $isolated = @{
       PATH = "$($bin.FullName):$env:PATH"
       SWA_TEST_CALLS = $calls
+      AZURE_ENV_NAME = 'fixture'
+      SWA_TEST_VALUES = '{"AZURE_ENV_NAME":"fixture"}'
       SWA_TEST_PREPROVISION = 'true'
       INCLUDE_STATIC_WEB_APP = $Swa
       INCLUDE_WEB_APP = $Legacy
@@ -507,7 +514,7 @@ printf '%s\n' "$SWA_CLI_DEPLOYMENT_TOKEN"
       $trace = @(Get-Content -LiteralPath $calls -ErrorAction Ignore)
       if ($ReachesArm) {
         ($result -join "`n") | Should -Match 'pauses the weekly timer for new and existing deployments'
-        ($trace -join ', ') | Should -Be 'azd version, rest --method get'
+        ($trace -join ', ') | Should -Be 'azd env get-values, azd version, rest --method get'
       }
       else {
         $trace.Count | Should -Be 0

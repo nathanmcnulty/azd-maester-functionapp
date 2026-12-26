@@ -15,7 +15,10 @@ The source supports `INCLUDE_CONTAINER_WEB_APP=true` with
 `INCLUDE_WEB_APP` and `INCLUDE_STATIC_WEB_APP` disabled. Keep the
 opt-in off pending the approved signed image pair and an authorized
 deployment. The provisioning hooks reject conflicts and preserve the separate
-trusted SWA publisher.
+trusted SWA publisher. Both hooks check the active azd environment and the
+process flags before running the shared hooks. When Caddy is selected,
+answer **No** to **Include Web App?**. Choosing **Yes** stops the wizard
+before it saves any settings. The other interactive choices remain available.
 
 On an explicitly enabled deployment, the Function identity receives
 contributor access scoped to the dedicated, key-disabled
