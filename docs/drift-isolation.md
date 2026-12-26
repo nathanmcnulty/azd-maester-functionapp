@@ -1,35 +1,7 @@
-# Default-disabled configuration drift
+# Drift isolation
 
-This host does not yet accept approved drift baseline/current artifacts.
-It excludes the locked Maester 2.2.0 `Maester/Drift/MT1060Drift.tests.ps1`
-before Pester discovery, clears `MAESTER_FOLDER_DRIFT` during the invocation,
-and restores its previous process value on success or failure. Existing ordinary
-assessment, genuine findings, report/publication and failure behavior remain
-host-owned. No collector, permission or enabled drift feature is added.
+Maester 3.0.0 runs native drift check `MT.1060`. Ordinary runs exclude the family and its instances and clear inherited `MAESTER_FOLDER_DRIFT` during invocation. The Function holds its assessment process lock through Graph connection, assessment and mail. The explicit approval flow passes the private stage as `-DriftRoot` and restores the inherited process value on exit.
 
-The [reviewed integration design](https://github.com/nathanmcnulty/azd-maester/blob/090001c61660d6522d2c5d4df6581af297015b35/docs/drift-analysis-design.md)
-records actual upstream suite/report behavior and limits. Scalar roots and
-malformed settings need validation before execution; inherited input and zero-case
-discovery failures cannot establish approved assessment. Supplied configuration
-values can appear in report details and require reviewed normalization/privacy.
+Fresh approval binds the two versioned manifests independently. The evidence gate checks four native results per approved case, with exact Maester provenance and IDs. Input validity must pass. The two comparison checks can report findings. The host destroys the input stage before publishing a create-only report in the private archive.
 
-`tests/DriftIsolation.Tests.ps1` exercises the production blocks and uses a child
-Pester 6.2 process to prove exclusion before a drift BeforeDiscovery marker runs,
-while one ordinary test executes. Environment restoration is covered on success,
-failure and an initially unset variable. The inherited-root and discovery tests
-fail against the previous runner and pass with the fix.
-
-Separate local qualification ran the real locked Invoke-Maester with this host's
-production configuration/invocation blocks, a hash-identical upstream drift suite
-copy, an inherited unapproved input folder and one ordinary synthetic test.
-Exactly that one ordinary test passed and the prior variable was restored.
-Offline connection/telemetry/version flags were supplied for the qualification;
-HTTP/authentication tripwires recorded no attempts. This does not execute the
-complete deployed runner or prove native runtime, workload identity, Blob/report
-publication, access, rollback or resource cleanup.
-
-MFUNC-009 records this isolation fix. MFUNC-010 retains explicitly approved,
-bounded, data-only baseline/current inputs with tenant/run/source/hash/freshness
-binding, schemas, reviewed exclusions/normalization, privacy, positive expected
-case counts and failure handling. Native execution/report access/rollback/owned
-cleanup remain separate gates; existing runtime-validation tasks stay open.
+See the [approved input and invocation contract](approved-drift-validation.md).

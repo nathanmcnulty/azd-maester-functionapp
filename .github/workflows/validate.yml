@@ -92,12 +92,10 @@ jobs:
               $destination = Join-Path $packageDirectory "$name.$version.nupkg"
               Invoke-WebRequest -Uri "https://www.powershellgallery.com/api/v2/package/$name/$version" -OutFile $destination
             }
-            Invoke-WebRequest -Uri 'https://www.powershellgallery.com/api/v2/package/Maester/2.2.0' `
-              -OutFile (Join-Path $packageDirectory 'Maester.2.2.0.nupkg')
             # The harness verifies archive hashes before loading the locked modules and uses synthetic transport.
             ./tests/Invoke-FunctionInspectablePackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
             ./tests/Invoke-PreparedFunctionDeploymentCompatibility.ps1 -ModulePackageDirectory $packageDirectory
-            ./tests/Invoke-FunctionCustomPackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
+            ./tests/Invoke-Maester300ApprovedPaths.ps1 -ModulePackageDirectory $packageDirectory
           }
           finally { Remove-Item -LiteralPath $packageDirectory -Recurse -Force }
       - name: Parse PowerShell

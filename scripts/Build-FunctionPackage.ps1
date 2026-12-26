@@ -140,6 +140,14 @@ try {
   $source = Join-Path $work.FullName 'source'
   Export-PackageSource $source (Join-Path $work.FullName 'tree.bin')
 
+  $lockPath = Join-Path $source 'runtime-packages.lock.json'
+  $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
+  $maester = @($lock.packages | Where-Object name -CEQ 'Maester')
+  if ($maester.Count -ne 1 -or $maester[0].version -cne '3.0.0' -or
+      $maester[0].sha256 -cne '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10') {
+    throw 'Prepared Function packages require the locked Maester 3.0.0 archive.'
+  }
+
   $rawZip = Join-Path $work.FullName 'raw.zip'
   & (Join-Path $source 'scripts/New-FunctionPackage.ps1') -ZipPath $rawZip -Plan $Plan -PackageDirectory $packages `
     -IncludeExchange:$IncludeExchange -IncludeTeams:$IncludeTeams | Out-Null
@@ -149,12 +157,13 @@ try {
   Write-ReproducibleZip $rawZip $zip
   $zipHash = Get-FileSha256 $zip
   $manifest = [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
+    maesterVersion = '3.0.0'
     sourceRevision = $SourceRevision
     plan = $Plan.ToUpperInvariant()
     includeExchange = [bool]$IncludeExchange
     includeTeams = [bool]$IncludeTeams
-    runtimePackageLockSha256 = Get-FileSha256 (Join-Path $source 'runtime-packages.lock.json')
+    runtimePackageLockSha256 = Get-FileSha256 $lockPath
     componentLockSha256 = Get-FileSha256 (Join-Path $source 'azd-components.lock.json')
     runtime = [Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
     powershell = $PSVersionTable.PSVersion.ToString()

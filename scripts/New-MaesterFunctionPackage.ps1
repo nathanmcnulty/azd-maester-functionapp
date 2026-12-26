@@ -6,7 +6,6 @@ param(
   [ValidateSet('FC1', 'B1')][string]$Plan = 'FC1',
   [string]$ModulePackageDirectory,
   [switch]$EnableCustomTests,
-  [switch]$LegacyMaester,
   [string]$CustomPackageRoot,
   [string]$CustomManifestSha256,
   [string]$TemporaryRoot
@@ -27,9 +26,7 @@ $srcPath = Join-Path $projectRoot 'src'
 & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -SourcePath $srcPath
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1', 'MaesterTimerTrigger/Invoke-MaesterRun.ps1',
-    'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1', 'Maester.AssessmentHealth.psm1',
-    'MaesterTimerTrigger/Repair-Maester22MdiDiscovery.ps1',
-    'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1', 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1') {
+    'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1', 'Maester.AssessmentHealth.psm1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
     throw "Required function app file is missing: $file"
   }
@@ -80,10 +77,6 @@ try {
     LockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
     DestinationRoot = Join-Path $stagingPath 'Modules'
     PackageNames = $moduleNames
-  }
-  if ($custom -or $LegacyMaester) {
-    $moduleOptions.LockPath = Join-Path $workspace 'legacy-runtime.lock.json'
-    & (Join-Path $PSScriptRoot 'New-FunctionLegacyRuntimeLock.ps1') -OutputPath $moduleOptions.LockPath
   }
   if ($ModulePackageDirectory) { $moduleOptions.PackageDirectory = $ModulePackageDirectory }
   & (Join-Path $PSScriptRoot 'Install-LockedModules.ps1') @moduleOptions

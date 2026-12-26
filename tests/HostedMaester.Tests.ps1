@@ -1,5 +1,6 @@
 Describe 'Deployable Maester 3.0 assessments' {
   BeforeAll {
+    Get-Module Maester.AssessmentHealth -All | Remove-Module -Force
     $repo = Split-Path $PSScriptRoot -Parent
     Import-Module (Join-Path $repo 'src/Maester.AssessmentHealth.psm1') -Force
     $catalogPath = Join-Path $TestDrive 'Maester.TestCatalog.json'
@@ -19,7 +20,7 @@ Describe 'Deployable Maester 3.0 assessments' {
       function Invoke-Maester {
         [CmdletBinding()]
         param(
-          $Path, $Config, [string[]]$TestId, [string[]]$ExcludeTestId, $OutputFolder, $OutputFolderFileName, $PesterConfiguration,
+          $Path, $Config, [string[]]$TestId, [string[]]$ExcludeTestId, $OutputFolder, $OutputFolderFileName, $PesterConfiguration, $DriftRoot,
           [switch]$SkipGraphConnect, [switch]$SkipPack, [switch]$SkipVersionCheck,
           [switch]$DisableTelemetry, [switch]$NonInteractive, [switch]$PassThru
         )
@@ -29,6 +30,9 @@ Describe 'Deployable Maester 3.0 assessments' {
         }
         if ($TestId.Count) { throw 'Hosted assessment narrowed the catalog with TestId.' }
         $global:HostedMaesterFixture.Excluded = $ExcludeTestId
+        $global:HostedMaesterFixture.Ambient = $env:MAESTER_FOLDER_DRIFT
+        $global:HostedMaesterFixture.DriftRoot = $DriftRoot
+        if ($global:HostedMaesterFixture.InvocationFails) { throw 'fixture failure' }
         $report = Join-Path $OutputFolder "$OutputFolderFileName.html"
         '<html>fixture</html>' | Set-Content -LiteralPath $report
         if ($global:HostedMaesterFixture.Incomplete) {
@@ -36,14 +40,14 @@ Describe 'Deployable Maester 3.0 assessments' {
             Set-Content -LiteralPath $PesterConfiguration.TestResult.OutputPath
         }
         [pscustomobject]@{
-          CatalogVersion = '3.0.0'; SchemaVersion = '2.1'; EndOfJson = 'EndOfJson'
+          CurrentVersion = '3.0.0'; CatalogVersion = '3.0.0'; SchemaVersion = '2.1'; EndOfJson = 'EndOfJson'
           Selection = [pscustomobject]@{ DryRun = $false }
           OutputFiles = [pscustomobject]@{ OutputHtmlFile = $report }
           Tests = @(
-            [pscustomobject]@{ Id = 'MT.1068'; Format = 'Native'; Result = 'Passed' }
-            [pscustomobject]@{ Id = 'MT.1069'; Format = 'Native'; Result = 'Failed' }
-            [pscustomobject]@{ Id = 'MT.1024.fixture'; Format = 'Native'; Result = 'Passed' }
-            [pscustomobject]@{ Id = 'MT.1238'; Format = 'Native'; Result = 'NotRun' }
+            [pscustomobject]@{ Id = 'MT.1068'; Format = 'Native'; ErrorRecord = @(); Diagnostics = @(); ReasonCode = $null; Result = 'Passed' }
+            [pscustomobject]@{ Id = 'MT.1069'; Format = 'Native'; ErrorRecord = @(); Diagnostics = @(); ReasonCode = $null; Result = 'Failed' }
+            [pscustomobject]@{ Id = 'MT.1024.fixture'; Format = 'Native'; ErrorRecord = @(); Diagnostics = @(); ReasonCode = $null; Result = 'Passed' }
+            [pscustomobject]@{ Id = 'MT.1238'; Format = 'Native'; ErrorRecord = @(); Diagnostics = @(); ReasonCode = $null; Result = 'NotRun' }
           )
           TotalCount = 4; PassedCount = 2; FailedCount = 1; InvestigateCount = 0
           SkippedCount = 0; NotRunCount = 1; ErrorCount = 0
@@ -58,6 +62,7 @@ Describe 'Deployable Maester 3.0 assessments' {
     } | Import-Module -PassThru
   }
   BeforeEach {
+    Mock -ModuleName Maester.AssessmentHealth Get-MaesterDiscoveryWitness { [ordered]@{} }
     $global:HostedMaesterFixture = @{ Incomplete = $false; Excluded = @() }
     $output = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid()))).FullName
     $junit = Join-Path $output 'test-results.xml'
@@ -96,5 +101,26 @@ Describe 'Deployable Maester 3.0 assessments' {
     { Invoke-MaesterHostedAssessment -OutputDirectory $output -JUnitPath $junit -CatalogPath $catalogPath } |
       Should -Throw '*assessment.pesterEngineFailure*'
     $junit | Should -Not -Exist
+  }
+
+  It 'isolates inherited drift even when invocation fails (<_>)' -ForEach @($false, $true) {
+    $prior = $env:MAESTER_FOLDER_DRIFT
+    try {
+      $env:MAESTER_FOLDER_DRIFT = 'unapproved'
+      $global:HostedMaesterFixture.InvocationFails = $_
+      $options = @{ OutputDirectory = $output; JUnitPath = $junit; CatalogPath = $catalogPath }
+      if ($_) { { Invoke-MaesterHostedAssessment @options } | Should -Throw '*fixture failure*' }
+      else { $null = Invoke-MaesterHostedAssessment @options }
+      $global:HostedMaesterFixture.Ambient | Should -BeNullOrEmpty
+      $global:HostedMaesterFixture.DriftRoot | Should -BeNullOrEmpty
+      $env:MAESTER_FOLDER_DRIFT | Should -BeExactly 'unapproved'
+    } finally { $env:MAESTER_FOLDER_DRIFT = $prior }
+  }
+
+  It 'supplies only the approved staged root without narrowing the rest of the assessment' {
+    $null = Invoke-MaesterHostedAssessment -OutputDirectory $output -JUnitPath $junit -CatalogPath $catalogPath -ApprovedDrift @{ StageRoot = 'approved-private-root' }
+    $global:HostedMaesterFixture.DriftRoot | Should -BeExactly 'approved-private-root'
+    $global:HostedMaesterFixture.Excluded | Should -Not -Contain 'MT.1060'
+    $global:HostedMaesterFixture.Excluded | Should -Not -Contain 'MT.1060.*'
   }
 }

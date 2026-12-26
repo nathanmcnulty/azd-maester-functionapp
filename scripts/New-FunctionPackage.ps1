@@ -6,8 +6,7 @@ param(
   [switch]$IncludeExchange,
   [switch]$IncludeTeams,
   [string]$PackageDirectory,
-  [switch]$Maester300Candidate,
-  [switch]$LegacyMaester
+  [switch]$Maester300Candidate
 )
 
 Set-StrictMode -Version Latest
@@ -18,15 +17,11 @@ $srcPath = Join-Path $projectRoot 'src'
 & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -SourcePath $srcPath
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'Maester.AssessmentHealth.psm1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1', 'MaesterTimerTrigger/Invoke-MaesterRun.ps1',
-    'MaesterTimerTrigger/Repair-Maester22MdiDiscovery.ps1',
-    'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1',
-    'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1',
     'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
     throw "Required Function source file is missing: $file"
   }
 }
-if ($LegacyMaester -and $Maester300Candidate) { throw 'Choose one qualification mode.' }
 if ($Maester300Candidate -and -not $PackageDirectory) {
   throw 'The Maester 3.0.0 qualification build requires local package archives.'
 }
@@ -52,10 +47,6 @@ try {
   Set-Content -LiteralPath (Join-Path $stagingPath 'requirements.psd1') -Value '@{}' -Encoding utf8
 
   $lockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
-  if ($LegacyMaester) {
-    $lockPath = "$stagingPath.lock.json"
-    & (Join-Path $PSScriptRoot 'New-FunctionLegacyRuntimeLock.ps1') -OutputPath $lockPath
-  }
   if ($Maester300Candidate) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Maester300Assessment.ps1') -Destination (Join-Path $stagingPath 'MaesterTimerTrigger')
   }
@@ -88,7 +79,5 @@ try {
 }
 finally {
   if ($ownsZip) { Remove-Item -LiteralPath $temporaryZip -Force -ErrorAction SilentlyContinue }
-  foreach ($path in $stagingPath, "$stagingPath.lock.json") {
-    Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
-  }
+  Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction SilentlyContinue
 }

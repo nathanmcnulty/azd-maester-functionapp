@@ -16,8 +16,8 @@ BeforeAll {
         $parent = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType Directory -Path $root,$parent
         $args = @{InputRoot=$root;StagingParent=$parent;ExpectedBaselineManifestSha256=('0'*64);TenantId='00000000-0000-0000-0000-000000000001';Environment='fixture';RunId='00000000-0000-0000-0000-000000000002';ProducerId='fixture-export';ProducerRevision=('a'*40);Now=[datetimeoffset]'2026-10-16T12:00:00Z'}
-        $b = @{schemaVersion='1.0';tenantId=$args.TenantId;environment='fixture';host='functionapp';revision=('b'*40);approvalReference='fixture-only';normalizationRevision='identity.v1';cases=@()}
-        $c = @{schemaVersion='1.0';tenantId=$args.TenantId;environment='fixture';host='functionapp';runId=$args.RunId;baselineManifestSha256=('0'*64);producerId='fixture-export';producerRevision=('a'*40);normalizationRevision='identity.v1';capturedAt='2026-10-16T11:59:00Z';cases=@()}
+        $b = @{schemaVersion='2.0';maesterVersion='3.0.0';tenantId=$args.TenantId;environment='fixture';host='functionapp';revision=('b'*40);approvalReference='fixture-only';normalizationRevision='identity.v1';cases=@()}
+        $c = @{schemaVersion='2.0';maesterVersion='3.0.0';tenantId=$args.TenantId;environment='fixture';host='functionapp';runId=$args.RunId;baselineManifestSha256=('0'*64);producerId='fixture-export';producerRevision=('a'*40);normalizationRevision='identity.v1';capturedAt='2026-10-16T11:59:00Z';cases=@()}
         foreach ($index in 1..$Count) {
             $id = "case-$index"
             foreach ($side in 'baseline','current') { Write-FixtureJson (Join-Path $root "$id.$side.json") $Data }
@@ -285,7 +285,8 @@ Describe 'Function package approval and validation request binding' {
             $packageRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $packageRoot | Out-Null
             Write-FixtureJson $approvalPath @{
-                schemaVersion = '1.0'
+                schemaVersion = '2.0'
+                maesterVersion = '3.0.0'
                 tenantId = $fixture.Args.TenantId
                 environment = $fixture.Args.Environment
                 runId = $fixture.Args.RunId
@@ -346,7 +347,6 @@ Describe 'Function package approval and validation request binding' {
         $null = New-Item -ItemType Directory -Path $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'src') -Destination $src -Recurse
         Copy-Item -LiteralPath (Join-Path $repo 'scripts/Deploy-FunctionCode.ps1') -Destination $scripts
-        Copy-Item -LiteralPath (Join-Path $repo 'scripts/New-FunctionLegacyRuntimeLock.ps1') -Destination $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'scripts/Write-FunctionPackageZip.ps1') -Destination $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'scripts/Set-FunctionFlexArchivePermissions.ps1') -Destination $scripts
         Copy-Item -LiteralPath (Join-Path $repo 'runtime-packages.lock.json') -Destination $parameters.PackageRoot

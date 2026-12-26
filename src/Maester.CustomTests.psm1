@@ -59,6 +59,7 @@ function Assert-CustomPath {
     throw 'custom.invalidPath'
   }
   $parts = $Path.Split('/')
+  if ($parts[-1] -like 'Test.*.ps1') { throw 'custom.nativeTestUnsupported' }
   $prefix = ''
   foreach ($part in $parts) {
     if ($part -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)') { throw 'custom.invalidPath' }
@@ -105,12 +106,12 @@ function Read-CustomManifest {
   foreach ($key in 'PackageId','SourceRepository','SourceRevision','Host','TenantId','SubscriptionId','Maester','Pester','PowerShellMinimum','ArchiveSha256') {
     if ($manifest[$key] -isnot [string]) { throw 'custom.manifestShape' }
   }
-  if ($manifest.SchemaVersion -isnot [long] -or $manifest.SchemaVersion -ne 1 -or
+  if ($manifest.SchemaVersion -isnot [long] -or $manifest.SchemaVersion -ne 2 -or
       $manifest.PackageId -cnotmatch '^[A-Z][A-Z0-9-]{0,31}\z' -or
       $manifest.SourceRepository -cnotmatch '^https://[a-z0-9][a-z0-9.-]+/[A-Za-z0-9_-][A-Za-z0-9_./-]{0,190}\z' -or
       $manifest.SourceRepository.Substring(8) -match '/\.{1,2}(?:/|$)|//' -or
       $manifest.SourceRevision -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})\z' -or $manifest.SourceRevision -match '^0+$' -or
-      $manifest.Host -cne 'function-app' -or $manifest.Maester -cne '2.2.0' -or $manifest.Pester -cne '6.3.0' -or $manifest.PowerShellMinimum -cne '7.6' -or
+      $manifest.Host -cne 'function-app' -or $manifest.Maester -cne '3.0.0' -or $manifest.Pester -cne '6.3.0' -or $manifest.PowerShellMinimum -cne '7.6' -or
       $manifest.ArchiveSha256 -cnotmatch '^[0-9a-f]{64}\z' -or $manifest.ArchiveLength -isnot [long] -or
       $manifest.ArchiveLength -lt 1 -or $manifest.ArchiveLength -gt $script:MaxArchive) { throw 'custom.invalidManifest' }
   foreach ($key in 'TenantId','SubscriptionId') {
@@ -244,9 +245,9 @@ function New-MaesterCustomPackage {
     } finally { $zip.Dispose() }
     $archive = Read-CustomLocalFile $archivePath $script:MaxArchive
     $manifest = [ordered]@{
-      SchemaVersion = 1; PackageId = $PackageId; SourceRepository = $SourceRepository; SourceRevision = $SourceRevision
+      SchemaVersion = 2; PackageId = $PackageId; SourceRepository = $SourceRepository; SourceRevision = $SourceRevision
       Host = 'function-app'; TenantId = $TenantId.ToString(); SubscriptionId = $SubscriptionId.ToString()
-      Maester = '2.2.0'; Pester = '6.3.0'; PowerShellMinimum = '7.6'
+      Maester = '3.0.0'; Pester = '6.3.0'; PowerShellMinimum = '7.6'
       ArchiveSha256 = Get-CustomHash $archive; ArchiveLength = $archive.Length; Files = $files.ToArray()
       PermissionRequirements = $PermissionRequirements; PermissionGaps = $PermissionGaps
     }
@@ -346,29 +347,6 @@ function Assert-MaesterCustomComposite {
   }
 }
 
-function Repair-FunctionCustomBuiltInTests {
-  param([string]$TestsPath, $Inventory)
-  . (Join-Path $PSScriptRoot 'MaesterTimerTrigger/Repair-Maester22MdiDiscovery.ps1')
-  Repair-Maester22MdiDiscovery -TestsPath $TestsPath
-  . (Join-Path $PSScriptRoot 'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1')
-  . (Join-Path $PSScriptRoot 'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1')
-  Repair-Maester22RecommendationDiscovery -TestsPath $TestsPath
-  Repair-Maester22WhatIfDiscovery -TestsPath $TestsPath
-  foreach ($relative in 'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1', 'Maester/Entra/Test-EntraRecommendations.Tests.ps1', 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1') {
-    $Inventory[$relative] = (Get-FileHash -LiteralPath (Join-Path $TestsPath $relative) -Algorithm SHA256).Hash
-  }
-  Assert-MaesterCustomComposite $TestsPath $Inventory
-}
-
-function Copy-MaesterFunctionBuiltInTests {
-  param([string]$SourcePath, [string]$DestinationPath, [switch]$UseLockedTestCompatibility)
-  if (Test-Path -LiteralPath $DestinationPath) { throw 'custom.compositeDestinationExists' }
-  $inventory = Get-CustomCompositeInventory $SourcePath
-  Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Recurse -Force
-  Assert-MaesterCustomComposite $DestinationPath $inventory
-  if ($UseLockedTestCompatibility) { Repair-FunctionCustomBuiltInTests $DestinationPath $inventory }
-}
-
 function Assert-MaesterCustomTarget {
   param($Package, [string]$GraphTenantId, [string]$AzureTenantId, [string]$AzureSubscriptionId)
   if ($GraphTenantId -ine $Package.Manifest.TenantId -or $AzureTenantId -ine $GraphTenantId -or
@@ -380,6 +358,9 @@ function Get-MaesterCustomEvidence {
   $results = @($Output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] })
   if ($results.Count -ne 1) { throw 'custom.resultMissingOrAmbiguous' }
   $result = $results[0]
+  if ([string]$result.CurrentVersion -cne '3.0.0' -or $result.CatalogVersion -cne '3.0.0' -or $result.SchemaVersion -cne '2.1') {
+    throw 'custom.resultVersionMismatch'
+  }
   $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
   $packagePaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
   foreach ($file in $Package.Manifest.Files) {
@@ -392,11 +373,14 @@ function Get-MaesterCustomEvidence {
     $id = [string]$test.Id
     $path = if ($test.ScriptBlockFile) { [IO.Path]::GetFullPath($test.ScriptBlockFile) } else { '' }
     $fromPackage = $packagePaths.Contains($path)
-    if (-not $fromPackage -and -not $expected.ContainsKey($id)) { continue }
-    if (-not $expected.ContainsKey($id) -or $expected[$id] -cne $path -or $cases.Contains($id)) {
+    if ($test -is [Collections.IDictionary]) { $source = $test['Source']; $format = $test['Format'] }
+    else { $source = $test.PSObject.Properties['Source']?.Value; $format = $test.PSObject.Properties['Format']?.Value }
+    if (-not $fromPackage -and -not $expected.ContainsKey($id) -and $source -cne 'Custom') { continue }
+    if ($format -cne 'Pester' -or $source -cne 'Custom' -or
+        -not $expected.ContainsKey($id) -or $expected[$id] -cne $path -or $cases.Contains($id)) {
       throw 'custom.resultInventoryMismatch'
     }
-    $cases.Add($test.Id, $test.Result)
+    $cases.Add($id, $test.Result)
   }
   if ($cases.Count -ne $expected.Count -or @($cases.Keys | Where-Object { $_ -cnotin $expected.Keys }).Count) {
     throw 'custom.resultInventoryMismatch'
@@ -413,162 +397,4 @@ function Get-MaesterCustomEvidence {
   }
 }
 
-function Write-FunctionCustomJunitErrors {
-  param([Xml.XmlElement]$Root, [string]$TestsPath)
-  $value = $Root.GetAttribute('errors')
-  [int]$count = 0
-  if (-not $Root.HasAttribute('errors')) {
-    Write-Host 'custom.junitDiagnostic state=missing'
-    return
-  }
-  if ($value -cnotmatch '\A[1-9][0-9]{0,9}\z' -or -not [int]::TryParse($value, [ref]$count)) {
-    Write-Host 'custom.junitDiagnostic state=invalid'
-    return
-  }
-
-  # Pester 6.3.0 writes a synthetic testcase/error only for failed discovery.
-  # The root also counts execution errors on blocks and file containers.
-  $discovery = $Root.SelectNodes('./testsuite/testcase/error')
-  if ($discovery.Count -gt $count) {
-    Write-Host ('custom.junitDiagnostic state=inconsistent errors={0} discoveryCases={1}' -f $count, $discovery.Count)
-    return
-  }
-  $families = [ordered]@{
-    eidsca = 0; caWhatIf = 0; entraRecommendations = 0; entraConnect = 0
-    defenderMdi = 0; aiAgent = 0; xspm = 0; custom = 0; other = 0
-  }
-  foreach ($errorNode in $discovery) {
-    $relative = ''
-    $suitePath = $errorNode.ParentNode.ParentNode.GetAttribute('name')
-    try {
-      if ($TestsPath -and [IO.Path]::IsPathFullyQualified($suitePath)) {
-        $relative = [IO.Path]::GetRelativePath($TestsPath, $suitePath).Replace([IO.Path]::DirectorySeparatorChar, '/')
-      }
-    } catch {
-      # Diagnostic classification is best effort. Never write the path or exception.
-    }
-    $family = switch -CaseSensitive ($relative) {
-      'EIDSCA/Test-EIDSCA.Generated.Tests.ps1'             { 'eidsca' }
-      'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1' { 'caWhatIf' }
-      'Maester/Entra/Test-EntraRecommendations.Tests.ps1'   { 'entraRecommendations' }
-      'Maester/Entra/Test-MtEntraIDConnect.Tests.ps1'        { 'entraConnect' }
-      'Maester/Defender/Test-MtMdiHealthIssues.Tests.ps1'    { 'defenderMdi' }
-      'Maester/AIAgent/Test-AIAgentSecurity.Tests.ps1'       { 'aiAgent' }
-      'XSPM/Test-XspmCriticalAssetManagement.Tests.ps1'      { 'xspm' }
-      'XSPM/Test-XspmDevices.Tests.ps1'                      { 'xspm' }
-      'XSPM/Test-XspmPrivilegedIdentities.Tests.ps1'         { 'xspm' }
-      default {
-        if ($relative.StartsWith('Custom/', [StringComparison]::Ordinal)) { 'custom' } else { 'other' }
-      }
-    }
-    $families[$family]++
-  }
-  $summary = 'custom.junitDiagnostic state=positive errors={0} discoveryCases={1} nonDiscoveryErrors={2}' -f
-    $count, $discovery.Count, ($count - $discovery.Count)
-  $familyCounts = foreach ($family in $families.Keys) { '{0}={1}' -f $family, $families[$family] }
-  Write-Host ($summary + ' ' + ($familyCounts -join ' '))
-}
-
-function Assert-FunctionCustomAssessment {
-  param([object[]]$Output, [string]$JunitPath, [string]$OutputFolder, [string]$TestsPath)
-  $results = @($Output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] })
-  if ($results.Count -ne 1) { throw 'custom.resultMissingOrAmbiguous' }
-  $result = $results[0]
-  $tests = @($result.Tests)
-  # These identifiers survive the runner's message-only wrapper. Keep them
-  # literal so they never include assessment or JUnit contents.
-  if ([string]$result.CurrentVersion -cne '2.2.0') { throw 'custom.assessmentInvalid.currentVersion' }
-  if ($result.EndOfJson -cne 'EndOfJson') { throw 'custom.assessmentInvalid.endOfJson' }
-  if ($tests.Count -eq 0) { throw 'custom.assessmentInvalid.testsEmpty' }
-  if ($result.TotalCount -ne $tests.Count) { throw 'custom.assessmentInvalid.totalCount' }
-  if ($result.ErrorCount -ne 0) { throw 'custom.assessmentInvalid.errorCount' }
-  foreach ($test in $tests) {
-    if ($test.Result -cnotin @('Passed','Failed','Skipped','NotRun','Investigate')) { throw 'custom.assessmentInvalid.rowStatus' }
-    $records = @($test.ErrorRecord | Where-Object { $null -ne $_ })
-    $allowed = switch -CaseSensitive ($test.Result) {
-      'Failed' { 'PesterAssertionFailed' }
-      'Skipped' { 'PesterTestSkipped' }
-      'Investigate' { 'PesterAssertionFailed'; 'PesterTestSkipped'; 'PesterTestInconclusive' }
-    }
-    if (($test.Result -ceq 'Failed' -and -not $records.Count) -or
-        @($records | Where-Object { $_.FullyQualifiedErrorId -cnotin $allowed }).Count) {
-      throw 'custom.assessmentExecutionFailed'
-    }
-  }
-  $settings = [Xml.XmlReaderSettings]::new()
-  $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
-  $settings.XmlResolver = $null
-  $settings.MaxCharactersInDocument = 16MB
-  $reader = [Xml.XmlReader]::Create($JunitPath, $settings)
-  try {
-    $xml = [Xml.XmlDocument]::new()
-    $xml.XmlResolver = $null
-    $xml.Load($reader)
-  } finally { $reader.Dispose() }
-  if ($xml.DocumentElement.get_Name() -cne 'testsuites') { throw 'custom.assessmentInvalid.junitRoot' }
-  if ($xml.DocumentElement.GetAttribute('errors') -cne '0') {
-    Write-FunctionCustomJunitErrors $xml.DocumentElement $TestsPath
-    throw 'custom.assessmentInvalid.junitErrors'
-  }
-  if ($xml.DocumentElement.GetAttribute('tests') -cne [string]$tests.Count) { throw 'custom.assessmentInvalid.junitTestCount' }
-
-  $report = Get-Item -LiteralPath $result.OutputFiles.OutputHtmlFile -ErrorAction Stop
-  if ($report.PSIsContainer -or $report.Length -le 0 -or
-      $report.Directory.FullName -cne [IO.Path]::GetFullPath($OutputFolder)) { throw 'custom.reportInvalid' }
-  $report.FullName
-}
-
-function Invoke-MaesterFunctionCustomAssessment {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)]$Package,
-    [Parameter(Mandatory)][string]$BuiltInTestsPath,
-    [Parameter(Mandatory)][hashtable]$InvokeParameters,
-    [switch]$UseLockedTestCompatibility
-  )
-  $ErrorActionPreference = 'Stop'
-  if ($env:MAESTER_FOLDER_DRIFT) { throw 'custom.ambientDriftNotAllowed' }
-  if ($InvokeParameters['MailRecipient'] -or $InvokeParameters['TeamId'] -or $InvokeParameters['TeamChannelWebhookUri']) {
-    throw 'custom.upstreamNotificationsNotAllowed'
-  }
-  $workspace = [IO.Directory]::CreateTempSubdirectory('maester-function-custom-').FullName
-  try {
-    $testsPath = Join-Path $workspace 'tests'
-    Copy-MaesterFunctionBuiltInTests $BuiltInTestsPath $testsPath -UseLockedTestCompatibility:$UseLockedTestCompatibility
-    $inventory = Add-MaesterCustomTests $Package $testsPath
-    $junit = Join-Path $workspace 'pester.xml'
-    $parameters = $InvokeParameters.Clone()
-    $parameters.Path = $testsPath
-    $parameters.PassThru = $true
-    $parameters.SkipVersionCheck = $true
-    $parameters.DisableTelemetry = $true
-    # The built-in suite now lives in the composite tree. Exclude drift there
-    # as well as in the ordinary assessment's original test directory.
-    $parameters.PesterConfiguration.Run.ExcludePath = @($parameters.PesterConfiguration.Run.ExcludePath.Value) +
-      (Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1')
-    $parameters.PesterConfiguration.TestResult.Enabled = $true
-    $parameters.PesterConfiguration.TestResult.OutputFormat = 'JUnitXml'
-    $parameters.PesterConfiguration.TestResult.OutputPath = $junit
-    Assert-MaesterCustomComposite $testsPath $inventory
-    $assessmentInvocationErrors = @()
-    $output = @(Invoke-Maester @parameters -ErrorAction Stop -ErrorVariable assessmentInvocationErrors 2>&1)
-    if ($UseLockedTestCompatibility) {
-      Import-Module (Join-Path $PSScriptRoot 'Maester.AssessmentHealth.psm1') -ErrorAction Stop
-      Assert-Maester22EntitlementReads -TestsPath $testsPath -InvocationErrors $assessmentInvocationErrors
-    }
-    if ($output.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
-      throw 'custom.assessmentExecutionFailed'
-    }
-    $report = Assert-FunctionCustomAssessment $output $junit $parameters.OutputFolder $testsPath
-    if ($UseLockedTestCompatibility) {
-      $expectedReport = Join-Path $parameters.OutputFolder 'assessment.html'
-      $null = Get-MaesterAssessmentEvidence -Output $output -JunitPath $junit -TestsPath $testsPath -ReportPath $expectedReport
-    }
-    [pscustomobject]@{
-      ReportPath = $report
-      Evidence = Get-MaesterCustomEvidence $Package $output $testsPath
-    }
-  } finally { [IO.Directory]::Delete($workspace, $true) }
-}
-
-Export-ModuleMember -Function New-MaesterCustomPackage, Read-MaesterCustomPackage, Add-MaesterCustomTests, Assert-MaesterCustomComposite, Assert-MaesterCustomTarget, Get-MaesterCustomEvidence, Invoke-MaesterFunctionCustomAssessment, Copy-MaesterFunctionBuiltInTests
+Export-ModuleMember -Function New-MaesterCustomPackage, Read-MaesterCustomPackage, Add-MaesterCustomTests, Assert-MaesterCustomComposite, Assert-MaesterCustomTarget, Get-MaesterCustomEvidence

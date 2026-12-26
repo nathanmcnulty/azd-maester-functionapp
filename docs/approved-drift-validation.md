@@ -1,6 +1,6 @@
 # Approved drift validation on the Function App
 
-The scheduled Function excludes the upstream MT1060 drift suite. Neither an app setting nor a process value can enable it. Approved drift requires an explicitly prepared Function ZIP and a dedicated validation request with the same one-use ID. The approved ZIP uses locked Maester 2.2.0. The separate Maester 3.0.0 qualification build excludes MT.1060 and rejects approved drift requests or packaged drift inputs.
+The scheduled Function excludes native Maester `MT.1060`. Approved drift requires a Maester 3.0.0 ZIP and a dedicated validation request with the same one-use ID. Prepare fresh approvals against schema 2.0 for the baseline manifest, current manifest and Function approval record. Each record includes `maesterVersion` set to `3.0.0`.
 
 ## Prepare the package offline
 
@@ -10,7 +10,7 @@ Have the reviewer approve the exact UTF-8 `approval.json` bytes and communicate 
 
 | Field | Expected value |
 | --- | --- |
-| `schemaVersion` | String `1.0` |
+| `schemaVersion`, `maesterVersion` | Strings `2.0` and `3.0.0` |
 | `tenantId`, `runId` | Canonical lowercase GUIDs for the expected tenant and one validation request |
 | `environment`, `functionAppName` | Exact azd environment and lowercase Function App name |
 | `baselineManifestSha256`, `currentManifestSha256` | Lowercase SHA-256 of each approved manifest |
@@ -37,4 +37,4 @@ After those gates are met, the authorized operator uses the maintained validatio
 
 The operator's signed-in Azure identity needs existing Blob data read access to the private validation receipts. Azure Resource Manager access to the Function App alone does not provide this access. The validation command checks for an unused receipt before requesting the host key and stops on HTTP 403. Verification of the private report also requires read access to the archive container.
 
-The worker checks the app and azd environment, then the connected ARM and Graph tenants. It reserves the request once in the private validation container before assessment. Concurrent or repeated deliveries cannot replace that claim or complete another invocation. It verifies and stages both manifests and the case data, runs the locked upstream suite and checks the expected comparison counts. It restores process state, rejects comparison errors, and removes input staging before publication. Output goes to the existing private archive as `maester-approved-drift-<runId>.html.gz`, with a create-only write. A successful validation receipt follows only after the report upload and owned scratch cleanup. The shared dashboard and mail routing are bypassed for this assessment.
+The worker checks the app and azd environment, then the connected ARM and Graph tenants. It reserves the request once in the private validation container before assessment. Concurrent or repeated deliveries cannot replace that claim or complete another invocation. It verifies and stages both manifests and the case data, runs the locked native suite and verifies four expected native rows per case. It restores process state, rejects comparison errors, and removes input staging before publication. Output goes to the existing private archive as `maester-approved-drift-<runId>.html.gz`, with a create-only write. A successful validation receipt follows only after the report upload and owned scratch cleanup. The shared dashboard and mail routing are bypassed for this assessment.

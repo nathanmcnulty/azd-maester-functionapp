@@ -149,10 +149,10 @@ function Read-FunctionDriftApproval {
             if ($record.Hash -cne $ExpectedSha256) { throw 'drift.approvalHashMismatch' }
         }
         $approval = $record.Value
-        $fields = @('schemaVersion','tenantId','environment','runId','baselineManifestSha256','currentManifestSha256','producerId','producerRevision','functionAppName','maxAgeMinutes')
+        $fields = @('schemaVersion','maesterVersion','tenantId','environment','runId','baselineManifestSha256','currentManifestSha256','producerId','producerRevision','functionAppName','maxAgeMinutes')
         Assert-DriftShape $approval $fields
-        Assert-DriftTextFields $approval $fields[0..8]
-        if ($approval.schemaVersion -cne '1.0') { throw 'drift.approvalVersion' }
+        Assert-DriftTextFields $approval $fields[0..9]
+        if ($approval.schemaVersion -cne '2.0' -or $approval.maesterVersion -cne '3.0.0') { throw 'drift.approvalVersion' }
         Assert-DriftGuid $approval.tenantId
         Assert-DriftGuid $approval.runId
         Assert-DriftLabel $approval.environment
@@ -227,12 +227,12 @@ function Initialize-MaesterDriftInput {
             if ($current.Hash -cne $ExpectedCurrentManifestSha256) { throw 'drift.currentApprovalMismatch' }
         }
         $b = $baseline.Value; $c = $current.Value
-        Assert-DriftShape $b @('schemaVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision','cases')
-        Assert-DriftShape $c @('schemaVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt','cases')
-        Assert-DriftTextFields $b @('schemaVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision')
-        Assert-DriftTextFields $c @('schemaVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt')
-        Assert-DriftBinding $b @{schemaVersion='1.0';host='functionapp';tenantId=$TenantId;environment=$Environment}
-        Assert-DriftBinding $c @{schemaVersion='1.0';host='functionapp';tenantId=$TenantId;environment=$Environment;runId=$RunId;producerId=$ProducerId;producerRevision=$ProducerRevision;baselineManifestSha256=$baseline.Hash;normalizationRevision=$b.normalizationRevision}
+        Assert-DriftShape $b @('schemaVersion','maesterVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision','cases')
+        Assert-DriftShape $c @('schemaVersion','maesterVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt','cases')
+        Assert-DriftTextFields $b @('schemaVersion','maesterVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision')
+        Assert-DriftTextFields $c @('schemaVersion','maesterVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt')
+        Assert-DriftBinding $b @{schemaVersion='2.0';maesterVersion='3.0.0';host='functionapp';tenantId=$TenantId;environment=$Environment}
+        Assert-DriftBinding $c @{schemaVersion='2.0';maesterVersion='3.0.0';host='functionapp';tenantId=$TenantId;environment=$Environment;runId=$RunId;producerId=$ProducerId;producerRevision=$ProducerRevision;baselineManifestSha256=$baseline.Hash;normalizationRevision=$b.normalizationRevision}
         if ($b.revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'drift.baselineRevision' }
         Assert-DriftLabel $b.approvalReference; Assert-DriftLabel $b.normalizationRevision
         $captured = [datetimeoffset]::MinValue
