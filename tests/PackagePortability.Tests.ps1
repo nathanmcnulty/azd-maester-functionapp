@@ -1,7 +1,7 @@
 Describe 'Function deployment ZIP portability' -Skip:$IsWindows {
   It 'preserves <Plan> archive permissions and executable bits in a private workspace' -ForEach @(
     @{ Plan = 'FC1'; FileMode = 0x1A4; ExecutableMode = 0x1ED }
-    @{ Plan = 'B1'; FileMode = 0x180; ExecutableMode = 0x1C0 }
+    @{ Plan = 'B1'; FileMode = 0x1A4; ExecutableMode = 0x1ED }
   ) {
     $repo = Split-Path $PSScriptRoot -Parent
     $caseRoot = Join-Path $TestDrive $Plan
@@ -84,5 +84,33 @@ Describe 'Function package source boundary' -Skip:$IsWindows {
       $stream.Length | Should -Be 0
     }
     finally { $stream.Dispose() }
+  }
+}
+
+Describe 'Function ZIP mode normalization' -Skip:$IsWindows {
+  It 'removes special and shared write bits without changing staging on <_>' -ForEach @('FC1','B1') {
+    $plan = $_
+    $stage = Join-Path $TestDrive "$plan-modes"
+    $null = New-Item -ItemType Directory -Path "$stage/empty" -Force
+    Set-Content "$stage/plain" 'plain'
+    Set-Content "$stage/run" 'run'
+    [IO.File]::SetUnixFileMode("$stage/plain", [IO.UnixFileMode]0x1BF) # 0677, no owner execute
+    [IO.File]::SetUnixFileMode("$stage/run", [IO.UnixFileMode]0x3FF) # 01777
+    $stream = [IO.File]::Open("$TestDrive/$plan-modes.zip", 'CreateNew', 'ReadWrite')
+    try {
+      & "$PSScriptRoot/../scripts/Write-FunctionPackageZip.ps1" -StagingPath $stage -Stream $stream -Plan $plan
+      $stream.Position = 0
+      $archive = [IO.Compression.ZipArchive]::new($stream, 'Read', $true)
+      try {
+        foreach ($name in 'plain','run','empty/') {
+          $expected = if ($name -eq 'plain') { 0x81A4 } elseif ($name -eq 'run') { 0x81ED } else { 0x41ED }
+          (($archive.GetEntry($name).ExternalAttributes -shr 16) -band 0xffff) | Should -Be $expected
+        }
+      }
+      finally { $archive.Dispose() }
+    }
+    finally { $stream.Dispose() }
+    [int][IO.File]::GetUnixFileMode("$stage/plain") | Should -Be 0x1BF
+    [int][IO.File]::GetUnixFileMode("$stage/run") | Should -Be 0x3FF
   }
 }

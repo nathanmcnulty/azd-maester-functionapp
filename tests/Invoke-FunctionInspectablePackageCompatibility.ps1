@@ -8,11 +8,38 @@ $builder = Join-Path $repo 'scripts/Build-FunctionPackage.ps1'
 $revision = & git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Could not identify checkout revision.' }
 $work = [IO.Directory]::CreateTempSubdirectory('inspectable-function-test-').FullName
+function New-TestBuild([string]$Output, [string]$Mask) {
+  if ($IsWindows) { return & $builder @inputArguments -OutputDirectory $Output }
+
+  # Set umask only in the child and compare the published bytes across builds.
+  & /bin/sh -c 'umask "$1" && shift && exec "$@"' sh $Mask (Join-Path $PSHOME 'pwsh') `
+    -NoProfile -NonInteractive -File $builder -SourceRevision $revision -PackageDirectory $ModulePackageDirectory `
+    -Plan $plan -OutputDirectory $Output | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "$plan build failed under umask $Mask." }
+  $zip = Join-Path $Output 'function.zip'
+  $manifest = Join-Path $Output 'manifest.json'
+  if ([int][IO.File]::GetUnixFileMode($Output) -ne 0x1C0 -or
+      [int][IO.File]::GetUnixFileMode($zip) -ne 0x180 -or [int][IO.File]::GetUnixFileMode($manifest) -ne 0x180) {
+    throw "Expected private $plan package output under umask $Mask."
+  }
+  [pscustomobject]@{
+    OutputDirectory = $Output
+    ZipSha256 = (Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant()
+    ManifestSha256 = (Get-FileHash -LiteralPath $manifest).Hash.ToLowerInvariant()
+  }
+}
+
 function Assert-ViewerMembers([string]$ZipPath) {
   $lock = Get-Content -LiteralPath (Join-Path $repo 'azd-components.lock.json') -Raw | ConvertFrom-Json
   $viewer = $lock.components | Where-Object id -CEQ 'maester-caddy-viewer'
   $zip = [IO.Compression.ZipFile]::OpenRead($ZipPath)
   try {
+    if (-not $IsWindows) {
+      foreach ($entry in $zip.Entries) {
+        $mode = ($entry.ExternalAttributes -shr 16) -band 0xFFF
+        if ($mode -notin 0x1A4,0x1ED) { throw "Unexpected ZIP mode for $($entry.FullName)." }
+      }
+    }
     $members = @($zip.Entries | Where-Object FullName -Like 'MaesterViewer/vendor/*')
     if ($members.Count -ne 2) { throw 'Expected only the two publisher dependencies.' }
     foreach ($name in 'Maester.ViewerContent.psm1', 'Maester.ViewerProjection.psm1') {
@@ -29,9 +56,9 @@ function Assert-ViewerMembers([string]$ZipPath) {
 try {
   foreach ($plan in 'FC1', 'B1') {
     $inputArguments = @{ SourceRevision = $revision; PackageDirectory = $ModulePackageDirectory; Plan = $plan }
-    $first = & $builder @inputArguments -OutputDirectory (Join-Path $work "$plan-first")
+    $first = New-TestBuild (Join-Path $work "$plan-first") '022'
     Start-Sleep -Seconds 2
-    $second = & $builder @inputArguments -OutputDirectory (Join-Path $work "$plan-second")
+    $second = New-TestBuild (Join-Path $work "$plan-second") '077'
     if ($first.ZipSha256 -cne $second.ZipSha256 -or $first.ManifestSha256 -cne $second.ManifestSha256) {
       throw "$plan package or manifest was not reproducible across independent builds."
     }

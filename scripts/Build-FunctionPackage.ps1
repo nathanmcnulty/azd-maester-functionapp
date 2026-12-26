@@ -183,6 +183,7 @@ try {
   }
   $manifestPath = Join-Path $resultDir.FullName 'manifest.json'
   [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 6).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
+  if (-not $IsWindows) { [IO.File]::SetUnixFileMode($manifestPath, [IO.UnixFileMode]'UserRead,UserWrite') }
   $manifestHash = Get-FileSha256 $manifestPath
 
   if ($Verify) {
