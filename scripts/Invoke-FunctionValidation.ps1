@@ -11,8 +11,9 @@ param(
   [switch]$PassThru,
   [switch]$SingleAttempt,
   [switch]$VerifyMaester300Report,
-  [string]$CandidateWebAppName,
-  [string[]]$CandidateWorkloads = @()
+  $CandidateWebAppName = '',
+  [string[]]$CandidateWorkloads = @(),
+  $ExpectedSecurityGroupId
 )
 
 Set-StrictMode -Version Latest
@@ -21,10 +22,27 @@ $ErrorActionPreference = 'Stop'
 $approvedDrift = $PSBoundParameters.ContainsKey('ApprovedDriftRunId')
 if (($VerifyMaester300Report -and ($approvedDrift -or -not $SingleAttempt)) -or
     ($CandidateWorkloads.Count -gt 0 -and -not $VerifyMaester300Report) -or
-    ($CandidateWebAppName -and (-not $VerifyMaester300Report -or $CandidateWebAppName -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9-]{0,59}$'))) {
+    ($CandidateWebAppName -and (-not $VerifyMaester300Report -or $CandidateWebAppName -isnot [string] -or
+      $CandidateWebAppName -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9-]{0,59}\z'))) {
   throw 'Candidate report verification requires a single-attempt ordinary validation and an exact optional Web App name.'
 }
 
+$groupBound = $PSBoundParameters.ContainsKey('ExpectedSecurityGroupId')
+if ($groupBound -and (-not $VerifyMaester300Report -or -not $CandidateWebAppName)) {
+  throw 'assessment.unexpectedViewerGroup'
+}
+if ($VerifyMaester300Report) {
+  $groupId = [guid]::Empty
+  if ($CandidateWebAppName -isnot [string]) { throw 'assessment.invalidReadbackTarget' }
+  if ($CandidateWebAppName -and ($ExpectedSecurityGroupId -isnot [string] -or
+      -not [guid]::TryParseExact($ExpectedSecurityGroupId,'D',[ref]$groupId) -or $groupId -eq [guid]::Empty -or
+      -not [StringComparer]::OrdinalIgnoreCase.Equals($ExpectedSecurityGroupId,$groupId.ToString('D')))) {
+    throw 'assessment.expectedViewerGroup'
+  }
+  if ($ResourceGroupName -cnotmatch '\A[a-zA-Z0-9_.()-]{1,90}\z' -or $ResourceGroupName.EndsWith('.')) {
+    throw 'assessment.invalidReadbackTarget'
+  }
+}
 if ($approvedDrift -and ($PSVersionTable.PSVersion -lt [version]'7.6' -or $ApprovedDriftRunId -eq [guid]::Empty -or [string]::IsNullOrWhiteSpace($TenantId))) {
   throw 'Approved drift validation requires PowerShell 7.6+, a nonempty approved request ID, and the expected tenant.'
 }
@@ -49,38 +67,75 @@ $armToken = & az account get-access-token --subscription $SubscriptionId --resou
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($armToken)) { throw 'Could not acquire ARM token for validation.' }
 $armHeaders = @{ Authorization = "Bearer $armToken" }
 
-# Exact target GETs prevent a stale environment setting from silently choosing a
-# different resource in a group with multiple apps or storage accounts.
-$sitePath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/${FunctionAppName}?api-version=2023-12-01"
-$site = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$sitePath" -Headers $armHeaders -ErrorAction Stop
-if ($site.name -ne $FunctionAppName -or $site.kind -notlike '*functionapp*') {
-  throw "The selected resource '$FunctionAppName' is not the expected Function App."
-}
-$storagePath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Storage/storageAccounts/$StorageAccountName" + '?api-version=2023-05-01'
-$storage = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$storagePath" -Headers $armHeaders -ErrorAction Stop
-if ($storage.name -ne $StorageAccountName) { throw "The selected storage account '$StorageAccountName' was not found." }
-
-if ($VerifyMaester300Report) {
-  if ($site.name -isnot [string] -or $site.kind -isnot [string] -or 'functionapp' -notin $site.kind.Split(',') -or
-      $storage.name -isnot [string] -or $site.id -isnot [string] -or -not [string]::Equals($site.id, $sitePath.Split('?')[0], [StringComparison]::OrdinalIgnoreCase) -or
-      $storage.id -isnot [string] -or -not [string]::Equals($storage.id, $storagePath.Split('?')[0], [StringComparison]::OrdinalIgnoreCase)) {
+# The candidate verifier reads only explicitly selected resources. Raw JSON
+# preserves ambiguous members until validation. Never emit the app settings.
+function Read-CandidateArmResource($Id, $Version, [switch]$ListSettings) {
+  $suffix = if ($ListSettings) { '/list' } else { '' }
+  $request = @{
+    Uri = "https://management.azure.com$Id$suffix" + "?api-version=$Version"
+    Method = if ($ListSettings) { 'POST' } else { 'GET' }
+    Headers = $armHeaders; MaximumRedirection = 0; MaximumRetryCount = 0
+    ConnectionTimeoutSeconds = 60; OperationTimeoutSeconds = 60; ErrorAction = 'Stop'
+  }
+  $response = Invoke-WebRequest @request
+  if (-not [object]::Equals($response.StatusCode,200) -or $response.Content -isnot [string]) { throw 'assessment.invalidReadbackTarget' }
+  $options = [Text.Json.JsonDocumentOptions]@{ AllowDuplicateProperties = $false }
+  $document = [Text.Json.JsonDocument]::Parse($response.Content, $options)
+  $document.Dispose()
+  $resource = ConvertFrom-Json -InputObject $response.Content -NoEnumerate -DateKind String
+  if ($null -eq $resource -or $resource.GetType() -ne [Management.Automation.PSCustomObject] -or
+      $resource.id -isnot [string] -or -not [StringComparer]::OrdinalIgnoreCase.Equals($resource.id,$Id)) {
     throw 'assessment.invalidReadbackTarget'
   }
+  return $resource
+}
+
+function Confirm-CandidateDestinations {
+  $failure = 'assessment.invalidReadbackTarget'
+  try {
+    $siteId = $sitePath.Split('?')[0]
+    $site = Read-CandidateArmResource $siteId '2023-12-01'
+    $storage = Read-CandidateArmResource $storagePath.Split('?')[0] '2023-05-01'
+    if (-not [object]::Equals($site.name,$FunctionAppName) -or $site.kind -isnot [string] -or
+        [array]::IndexOf($site.kind.Split(','),'functionapp') -lt 0 -or
+        -not [object]::Equals($storage.name,$StorageAccountName) -or
+        $storage.properties.GetType() -ne [Management.Automation.PSCustomObject] -or
+        -not [object]::Equals($storage.properties.allowBlobPublicAccess,$false) -or
+        -not [object]::Equals($storage.properties.supportsHttpsTrafficOnly,$true)) { throw $failure }
+    if ($CandidateWebAppName) {
+      $webId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$CandidateWebAppName"
+      $web = Read-CandidateArmResource $webId '2023-12-01'
+      if (-not [object]::Equals($web.name,$CandidateWebAppName) -or $web.kind -isnot [string] -or
+          [array]::IndexOf($web.kind.Split(','),'app') -lt 0 -or 'functionapp' -in $web.kind.Split(',')) { throw $failure }
+      $failure = 'assessment.candidateViewerPrivacy'
+      $auth = Read-CandidateArmResource "$webId/config/authsettingsV2" '2023-12-01'
+      Assert-MaesterCandidateViewer $web $auth $ExpectedSecurityGroupId $TenantId $CandidateWebAppName
+    }
+    $failure = 'assessment.candidateDestinations'
+    $settings = Read-CandidateArmResource "$siteId/config/appsettings" '2023-12-01' -ListSettings
+    Assert-MaesterCandidateDestinations $settings.properties $StorageAccountName $CandidateWebAppName $ResourceGroupName
+  } catch { throw $failure }
+}
+
+$sitePath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/${FunctionAppName}?api-version=2023-12-01"
+$storagePath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Storage/storageAccounts/$StorageAccountName" + '?api-version=2023-05-01'
+if ($VerifyMaester300Report) {
+  if ($FunctionAppName -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9-]{0,59}\z' -or
+      $StorageAccountName -cnotmatch '\A[a-z0-9]{3,24}\z') { throw 'assessment.invalidReadbackTarget' }
   $seenWorkloads = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
   foreach ($workload in $CandidateWorkloads) {
     if ([Array]::IndexOf(@('ExchangeOnline', 'SecurityCompliance', 'Teams', 'Azure'), $workload) -lt 0 -or -not $seenWorkloads.Add($workload)) {
       throw 'assessment.invalidExpectedWorkloads'
     }
   }
-}
-if ($CandidateWebAppName) {
-  $webPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/${CandidateWebAppName}?api-version=2023-12-01"
-  $web = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$webPath" -Headers $armHeaders -MaximumRedirection 0 -ErrorAction Stop
-  if ($web.name -isnot [string] -or $web.name -cne $CandidateWebAppName -or
-      $web.id -isnot [string] -or -not [string]::Equals($web.id, $webPath.Split('?')[0], [StringComparison]::OrdinalIgnoreCase) -or
-      $web.kind -isnot [string] -or 'app' -notin $web.kind.Split(',') -or 'functionapp' -in $web.kind.Split(',')) {
-    throw 'assessment.invalidReadbackTarget'
+  Confirm-CandidateDestinations
+} else {
+  $site = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$sitePath" -Headers $armHeaders -ErrorAction Stop
+  if ($site.name -ne $FunctionAppName -or $site.kind -notlike '*functionapp*') {
+    throw "The selected resource '$FunctionAppName' is not the expected Function App."
   }
+  $storage = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$storagePath" -Headers $armHeaders -ErrorAction Stop
+  if ($storage.name -ne $StorageAccountName) { throw "The selected storage account '$StorageAccountName' was not found." }
 }
 
 $storageToken = & az account get-access-token --subscription $SubscriptionId --resource https://storage.azure.com/ --query accessToken -o tsv
@@ -116,7 +171,8 @@ catch {
 
 # Request the host key only after the caller has checked the receipt through Blob Storage.
 $keysPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Web/sites/$FunctionAppName/host/default/listkeys?api-version=2023-12-01"
-$keys = Invoke-RestMethod -Method POST -Uri "https://management.azure.com$keysPath" -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
+$armOptions = if ($VerifyMaester300Report) { @{ MaximumRedirection = 0; MaximumRetryCount = 0 } } else { @{} }
+$keys = Invoke-RestMethod @armOptions -Method POST -Uri "https://management.azure.com$keysPath" -Headers $armHeaders -Body '{}' -ContentType 'application/json' -ErrorAction Stop
 $masterKey = $keys.masterKey
 if ([string]::IsNullOrWhiteSpace($masterKey)) { throw 'Function App master key was not returned.' }
 
@@ -130,12 +186,20 @@ while ((Get-Date) -lt $triggerDeadline) {
   $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
   if ($approvedDrift -or $SingleAttempt) {
     $subscriptionUri = "https://management.azure.com/subscriptions/${SubscriptionId}?api-version=2022-12-01"
-    $selected = Invoke-RestMethod -Method GET -Uri $subscriptionUri -Headers $armHeaders -ErrorAction Stop
+    $selected = Invoke-RestMethod @armOptions -Method GET -Uri $subscriptionUri -Headers $armHeaders -ErrorAction Stop
     if (-not $selected -or -not $selected.PSObject.Properties['subscriptionId'] -or
         -not $selected.PSObject.Properties['tenantId'] -or -not $selected.PSObject.Properties['state'] -or
         $selected.subscriptionId -ne $SubscriptionId -or $selected.tenantId -ne $TenantId -or $selected.state -cne 'Enabled') {
       throw 'The selected ARM subscription must match the approved tenant and be Enabled.'
     }
+  }
+  if ($VerifyMaester300Report) {
+    if ($selected.subscriptionId -isnot [string] -or $selected.tenantId -isnot [string] -or
+        $selected.state -isnot [string] -or -not [object]::Equals($selected.state,'Enabled') -or
+        -not [StringComparer]::OrdinalIgnoreCase.Equals($selected.subscriptionId,$SubscriptionId) -or
+        -not [StringComparer]::OrdinalIgnoreCase.Equals($selected.tenantId,$TenantId)) { throw 'assessment.invalidReadbackTarget' }
+    # Re-read after receipt probing and host-key acquisition. Never retry a failed preflight.
+    Confirm-CandidateDestinations
   }
   $requestOptions = @{}
   if ($SingleAttempt) {

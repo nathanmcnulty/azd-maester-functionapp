@@ -137,4 +137,72 @@ function Assert-MaesterCandidateReportReadback {
   return $report.sha256
 }
 
-Export-ModuleMember -Function Assert-MaesterValidationReceipt, Assert-MaesterCandidateReportReadback, ConvertFrom-MaesterCandidateReceipt
+function Assert-MaesterCandidateViewer {
+  param($Web, $Auth, $ExpectedSecurityGroupId, $TenantId, $WebAppName)
+  $fail = 'assessment.candidateViewerPrivacy'
+  $config = $Auth.properties
+  $validation = $config.globalValidation
+  $providers = $config.identityProviders
+  $aad = $providers.azureActiveDirectory
+  $policy = $aad.validation.defaultAuthorizationPolicy
+  $principals = $policy.allowedPrincipals
+  foreach ($node in $Web.properties,$config,$config.platform,$config.httpSettings,$validation,$providers,
+      $aad,$aad.registration,$aad.validation,$policy,$principals) {
+    if ($null -eq $node -or $node.GetType() -ne [Management.Automation.PSCustomObject]) { throw $fail }
+  }
+  foreach ($flag in $Web.properties.httpsOnly,$config.platform.enabled,$config.httpSettings.requireHttps,
+      $validation.requireAuthentication,$aad.enabled) {
+    if (-not [object]::Equals($flag, $true)) { throw $fail }
+  }
+  # The inline policy cannot establish the contents of an external auth file.
+  $external = $config.platform.PSObject.Properties['configFilePath']
+  if ($external -and $null -ne $external.Value -and -not [object]::Equals($external.Value,'')) { throw $fail }
+  $action = $validation.unauthenticatedClientAction
+  if ($action -isnot [string] -or [array]::IndexOf(@('RedirectToLoginPage','Return401','Return403'),$action) -lt 0) {
+    throw $fail
+  }
+  $redirect = $validation.PSObject.Properties['redirectToProvider']
+  if ($redirect -and ($redirect.Value -isnot [string] -or
+      -not [StringComparer]::OrdinalIgnoreCase.Equals($redirect.Value,'azureactivedirectory'))) { throw $fail }
+  foreach ($property in $validation.PSObject.Properties['excludedPaths'],$principals.PSObject.Properties['identities'],
+      $policy.PSObject.Properties['allowedApplications']) {
+    if ($property -and ($property.Value -isnot [array] -or $property.Value.Count -ne 0)) { throw $fail }
+  }
+  foreach ($provider in $providers.PSObject.Properties) {
+    if ([object]::Equals($provider.Name,'azureActiveDirectory')) { continue }
+    $value = $provider.Value
+    if ($null -eq $value -or $value.GetType() -ne [Management.Automation.PSCustomObject]) { throw $fail }
+    if ($provider.Name -ceq 'customOpenIdConnectProviders') {
+      if (@($value.PSObject.Properties).Count) { throw $fail }
+    } elseif (-not [object]::Equals($value.enabled,$false)) { throw $fail }
+  }
+  $groups = $principals.groups
+  $audiences = $aad.validation.allowedAudiences
+  $hostName = "$WebAppName.azurewebsites.net"
+  $client = $aad.registration.clientId
+  $guid = [guid]::Empty
+  if ($client -isnot [string] -or -not [guid]::TryParseExact($client,'D',[ref]$guid) -or $guid -eq [guid]::Empty -or
+      -not [object]::Equals($client.ToLowerInvariant(),$guid.ToString('D')) -or
+      -not [object]::Equals($Web.properties.defaultHostName,$hostName) -or
+      -not [object]::Equals($aad.registration.openIdIssuer,"https://login.microsoftonline.com/$TenantId/v2.0") -or
+      $audiences -isnot [array] -or $audiences.Count -ne 1 -or -not [object]::Equals($audiences[0],"https://$hostName") -or
+      $groups -isnot [array] -or $groups.Count -ne 1 -or $groups[0] -isnot [string] -or
+      -not [StringComparer]::OrdinalIgnoreCase.Equals($groups[0],$ExpectedSecurityGroupId)) { throw $fail }
+}
+
+function Assert-MaesterCandidateDestinations {
+  param($Settings, $StorageAccountName, $WebAppName, $ResourceGroupName)
+  $fail = 'assessment.candidateDestinations'
+  if ($null -eq $Settings -or $Settings.GetType() -ne [Management.Automation.PSCustomObject] -or
+      -not [object]::Equals($Settings.STORAGE_ACCOUNT_NAME,$StorageAccountName)) { throw $fail }
+  if (-not [object]::Equals($Settings.PSObject.Properties['STORAGE_ACCOUNT_NAME'].Name,'STORAGE_ACCOUNT_NAME')) { throw $fail }
+  $web = $Settings.PSObject.Properties['WEB_APP_NAME']
+  $group = $Settings.PSObject.Properties['WEB_APP_RESOURCE_GROUP_NAME']
+  if (-not $WebAppName -and -not $web -and -not $group) { return }
+  $expectedGroup = if ($WebAppName) { $ResourceGroupName } else { '' }
+  if (-not $web -or -not $group -or -not [object]::Equals($web.Name,'WEB_APP_NAME') -or
+      -not [object]::Equals($group.Name,'WEB_APP_RESOURCE_GROUP_NAME') -or -not [object]::Equals($web.Value,$WebAppName) -or
+      -not [object]::Equals($group.Value,$expectedGroup)) { throw $fail }
+}
+
+Export-ModuleMember -Function Assert-MaesterValidationReceipt, Assert-MaesterCandidateReportReadback, ConvertFrom-MaesterCandidateReceipt, Assert-MaesterCandidateViewer, Assert-MaesterCandidateDestinations

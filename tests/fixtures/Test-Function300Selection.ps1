@@ -88,7 +88,7 @@ foreach ($mask in 0..7) {
   })
   $folder = New-Item -ItemType Directory -Path "$Workspace/plan-$mask"
   try {
-    Invoke-Maester300Assessment -OutputDirectory $folder.FullName -EnabledWorkloads $enabled
+    Invoke-Maester300Assessment -OutputDirectory $folder.FullName -EnabledWorkloads $enabled -ExpectedTenantId '11111111-1111-4111-8111-111111111111'
     throw 'Probe unexpectedly returned.'
   } catch {
     if ($_.Exception.Message -cne 'fixture.selectionVerified') { throw }

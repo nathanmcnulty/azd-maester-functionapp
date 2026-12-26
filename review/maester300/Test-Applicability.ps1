@@ -72,7 +72,7 @@ $plan = New-ApplicabilityReviewPlan @options -OptIn
 Write-Host "Locked native plan $($plan.Controls.Count), exclusions $($plan.ExcludeTestId.Count)"
 
 function New-Projection($Rows) {
-  $result = [ordered]@{ SchemaVersion = '2.1'; CatalogVersion = '3.0.0'; Selection = [pscustomobject]@{ DryRun = $false }
+  $result = [ordered]@{ TenantId = '11111111-1111-4111-8111-111111111111'; SchemaVersion = '2.1'; CatalogVersion = '3.0.0'; Selection = [pscustomobject]@{ DryRun = $false }
     ExecutedAt = [datetime]'2026-01-01Z'; RunMetadata = [pscustomobject]@{ RunId = $run }
     Tests = $Rows; TotalCount = $Rows.Count }
   foreach ($status in 'Passed','Failed','Investigate','Skipped','NotRun','Error') {
@@ -129,7 +129,7 @@ $plan.Decisions | ForEach-Object { Write-Host "Synthetic $($_.Id) $($_.Dispositi
 function Test-Drift($Name, [scriptblock]$Mutate, $Pattern) {
   $sample = New-Observation $plan
   & $Mutate
-  Assert-Blocked $Name { Assert-ReviewObservation $plan $catalog $sample } $Pattern
+  Assert-Blocked $Name { Assert-ReviewObservation $plan $catalog $sample '11111111-1111-4111-8111-111111111111' } $Pattern
 }
 Test-Drift 'plan control removed' { $sample.Capture.Controls.Remove('MT.1068') } 'review.membership'
 Test-Drift 'extra exclusion' { $null = $sample.Capture.Excluded.Add('MT.1068') } 'review.membership'
@@ -240,6 +240,6 @@ foreach ($mask in 1..7) {
   Set-FixturePacket (New-Fixture "function90-mask$mask")
   $workloadPlan = New-ApplicabilityReviewPlan @options -OptIn
   Assert-Positive $workloadPlan ($counts[$mask] + 6)
-  Assert-ReviewObservation $workloadPlan $catalog (New-Observation $workloadPlan)
+  Assert-ReviewObservation $workloadPlan $catalog (New-Observation $workloadPlan) '11111111-1111-4111-8111-111111111111'
 }
 Write-Host 'PASS offline review only. No approval or coverage claim.'

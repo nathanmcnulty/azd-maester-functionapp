@@ -1,6 +1,16 @@
 #Requires -Version 7.6
+function Assert-Maester300Tenant {
+  param($ExpectedTenantId, $ReportedTenantId, [string]$Source)
+  $expected = [guid]::Empty
+  if ($ExpectedTenantId -isnot [string] -or -not [guid]::TryParseExact($ExpectedTenantId, 'D', [ref]$expected) -or
+      $expected -eq [guid]::Empty -or -not [StringComparer]::OrdinalIgnoreCase.Equals($ExpectedTenantId, $expected.ToString('D')) -or
+      $ReportedTenantId -isnot [string] -or -not [StringComparer]::OrdinalIgnoreCase.Equals($ReportedTenantId, $ExpectedTenantId)) {
+    throw "assessment.tenantMismatch:$Source"
+  }
+}
+
 function ConvertFrom-Maester300Evidence {
-  param($Evidence, [string]$Source)
+  param($Evidence, [string]$Source, [Parameter(Mandatory)]$ExpectedTenantId)
 
   if ($null -eq $Evidence -or $Evidence.GetType() -ne [System.Management.Automation.PSCustomObject]) {
     throw "Maester 3.0 $Source evidence root must be a PSCustomObject."
@@ -21,6 +31,10 @@ function ConvertFrom-Maester300Evidence {
       $Evidence.ExecutedAt -isnot [datetime]) {
     throw "Maester 3.0 $Source returned invalid or failed assessment metadata."
   }
+
+  $tenant = $Evidence.PSObject.Properties['TenantId']
+  if (-not $ordinal.Equals(${tenant}?.Name, 'TenantId')) { throw "assessment.tenantMismatch:$Source" }
+  Assert-Maester300Tenant $ExpectedTenantId $tenant.Value $Source
 
   $formats = [Collections.Generic.HashSet[string]]::new([string[]]@('Native', 'Pester'), $ordinal)
   $executedResults = [Collections.Generic.HashSet[string]]::new([string[]]@('Passed', 'Failed', 'Investigate'), $ordinal)
@@ -296,10 +310,12 @@ function Get-Maester300Coverage {
 
 function Invoke-Maester300Assessment {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$OutputDirectory, [string[]]$EnabledWorkloads = @())
+  param([Parameter(Mandatory)][string]$OutputDirectory, [Parameter(Mandatory)]$ExpectedTenantId,
+        [string[]]$EnabledWorkloads = @())
 
   Set-StrictMode -Version Latest
   $ErrorActionPreference = 'Stop'
+  Assert-Maester300Tenant $ExpectedTenantId $ExpectedTenantId 'worker'
   $outputRoot = Get-Item -LiteralPath $OutputDirectory -Force
   if ($outputRoot -isnot [IO.DirectoryInfo] -or ($outputRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'assessment.outputDirectoryInvalid'
@@ -366,10 +382,15 @@ function Invoke-Maester300Assessment {
     throw 'Maester 3.0 returned unexpected output or a PowerShell error.'
   }
   # JUnit can represent native runtime errors as skips. Validate both typed sources.
-  $result = ConvertFrom-Maester300Evidence -Evidence $output[0] -Source 'pass-through'
+  $result = ConvertFrom-Maester300Evidence -Evidence $output[0] -Source 'pass-through' -ExpectedTenantId $ExpectedTenantId
   $jsonPath = Join-Path $OutputDirectory 'assessment.json'
-  $jsonEvidence = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $jsonPath -Raw) -NoEnumerate
-  $json = ConvertFrom-Maester300Evidence -Evidence $jsonEvidence -Source 'JSON'
+  $jsonText = Get-Content -LiteralPath $jsonPath -Raw
+  # Reject duplicate members before PowerShell can silently collapse a tenant assertion.
+  $options = [Text.Json.JsonDocumentOptions]@{ AllowDuplicateProperties = $false }
+  $document = [Text.Json.JsonDocument]::Parse($jsonText, $options)
+  $document.Dispose()
+  $jsonEvidence = ConvertFrom-Json -InputObject $jsonText -NoEnumerate
+  $json = ConvertFrom-Maester300Evidence -Evidence $jsonEvidence -Source 'JSON' -ExpectedTenantId $ExpectedTenantId
   if ($result.Rows.Count -ne $json.Rows.Count -or $result.ExecutedAt -ne $json.ExecutedAt) {
     throw 'Maester 3.0 pass-through and JSON run metadata disagree.'
   }

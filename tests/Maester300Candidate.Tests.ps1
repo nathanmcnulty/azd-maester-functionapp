@@ -58,3 +58,38 @@ Describe 'Candidate package integrity boundary' {
     Test-Path -LiteralPath "$TestDrive/offline.zip" | Should -BeFalse
   }
 }
+
+Describe 'Worker tenant evidence for the explicit 3.0 candidate' {
+  BeforeAll {
+    . (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts/Maester300Assessment.ps1')
+    $expected = 'abcd1234-abcd-4321-abcd-123456789abc'
+  }
+  It 'requires the worker ID independently on both projections for <Case>' -ForEach @(
+    @{ Case = 'foreign'; Value = '11111111-1111-4111-8111-111111111111' }
+    @{ Case = 'disconnected'; Value = 'TenantId (not connected to Graph)' }
+    @{ Case = 'empty GUID'; Value = [guid]::Empty.ToString() }
+    @{ Case = 'missing'; Value = $null }
+    @{ Case = 'array'; Value = @('abcd1234-abcd-4321-abcd-123456789abc') }
+    @{ Case = 'boolean'; Value = $true }
+    @{ Case = 'whitespace'; Value = 'abcd1234-abcd-4321-abcd-123456789abc ' }
+    @{ Case = 'mis-cased key'; Value = 'abcd1234-abcd-4321-abcd-123456789abc' }
+    @{ Case = 'null'; Value = $null }
+  ) {
+    $evidence = [pscustomobject]@{
+      Selection = [pscustomobject]@{ DryRun = $false }; Tests = @()
+      SchemaVersion = '2.1'; CatalogVersion = '3.0.0'; ExecutedAt = [datetime]::UtcNow
+    }
+    if ($Case -eq 'mis-cased key') { $evidence | Add-Member tenantId $Value }
+    elseif ($Case -ne 'missing') { $evidence | Add-Member TenantId $Value }
+    foreach ($source in 'pass-through','JSON') {
+      { ConvertFrom-Maester300Evidence $evidence $source -ExpectedTenantId $expected } |
+        Should -Throw "*assessment.tenantMismatch:$source*"
+    }
+  }
+  It 'permits GUID case only and rejects a malformed trusted identity even when repeated' {
+    { Assert-Maester300Tenant $expected $expected.ToUpperInvariant() 'JSON' } | Should -Not -Throw
+    foreach ($bad in [guid]::Empty.ToString(), 'TenantId (not connected to Graph)', "$expected ") {
+      { Assert-Maester300Tenant $bad $bad 'worker' } | Should -Throw '*assessment.tenantMismatch:worker*'
+    }
+  }
+}

@@ -150,8 +150,32 @@ The candidate success receipt binds the exact request and invocation to the
 report SHA-256, request-bound archive name, selected storage account, optional
 Web App, and coverage summaries. Use `-SingleAttempt -VerifyMaester300Report`
 on a separately authorized client invocation and pass the exact
-`-CandidateWebAppName` when configured. Pass the independently reviewed set of
-enabled workloads via `-CandidateWorkloads` (empty when none is enabled). The verifier checks private archive
+`-CandidateWebAppName` and `-ExpectedSecurityGroupId` together when a viewer
+is configured. Obtain the single nonempty group object GUID from an independent
+owner-approved source. The verifier has no group fallback to hosted settings or
+environment variables. Omit both viewer arguments for storage-only validation.
+Pass the independently reviewed set of enabled workloads via
+`-CandidateWorkloads` (empty when none is enabled).
+
+Before requesting a host key and again immediately before the single trigger
+POST, the explicit candidate client reads the exact Function, private HTTPS
+storage account and hosted destination settings. Its read-only app-settings
+list operation uses POST and is separate from trigger submission. The client
+checks storage, viewer and resource group against the selected targets. With
+a viewer it also verifies the same-group site, HTTPS, effective inline Easy
+Auth settings, required authentication, tenant issuer, audience and exact
+group. Anonymous access, excluded routes, extra identities or providers,
+external policy files, unreadable settings and unexpected targets block dispatch.
+These reads depend on existing access. No roles or configuration are changed.
+The checks are snapshots and cannot eliminate changes after the last read or
+prove allowed and denied viewer sessions. Those live checks stay on hold.
+
+The worker passes its verified tenant to the 3.0 adapter. Both the typed and
+decoded JSON TenantId must independently match it as canonical nonempty GUID
+strings (case-insensitive). Disconnected placeholders and malformed or
+contradictory evidence block report publication even if both views agree.
+
+The verifier checks private archive
 (decompressing it when needed), latest and optional same-group Web App bytes
 before accepting success. A missing, redirected, malformed or conflicting
 readback fails validation. The 2.2 and approved-drift client paths retain

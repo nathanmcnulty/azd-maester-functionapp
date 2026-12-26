@@ -176,13 +176,13 @@ function New-ApplicabilityReviewPlan {
     EnabledWorkloads = $enabled; ExcludeTestId = $exclude; Controls = $after.Controls
   }
   if ($PSBoundParameters.ContainsKey('Observation')) {
-    Assert-ReviewObservation $plan $catalog $Observation
+    Assert-ReviewObservation $plan $catalog $Observation '11111111-1111-4111-8111-111111111111'
   }
   return $plan
 }
 
 # Internal check against the freshly planned set. Never infer applicability from a skip.
-function Assert-ReviewObservation($Plan, $Catalog, $Observation) {
+function Assert-ReviewObservation($Plan, $Catalog, $Observation, $ExpectedTenantId) {
   $capture = $Observation.Capture
   $exclusions = [Collections.Generic.HashSet[string]]::new([string[]]$Plan.ExcludeTestId, [StringComparer]::Ordinal)
   if (-not [object]::Equals($capture.RunId, $Plan.RunId) -or
@@ -206,7 +206,7 @@ function Assert-ReviewObservation($Plan, $Catalog, $Observation) {
     }
   }
   foreach ($view in 'PassThru','Json') {
-    $decoded = ConvertFrom-Maester300Evidence $Observation[$view] $view
+    $decoded = ConvertFrom-Maester300Evidence $Observation[$view] $view -ExpectedTenantId $ExpectedTenantId
     Assert-Maester300Native $decoded.Rows $Catalog $capture $decoded.RunId
     foreach ($id in $Plan.Controls.Keys) {
       $decision = $Plan.Controls[$id]

@@ -85,7 +85,7 @@ function New-RehearsalPlan($Scope, $Files, $Pin, $Catalog) {
   return $full
 }
 
-function Invoke-RehearsalAdapter($Plan, $Folder, $Trace, $Authority) {
+function Invoke-RehearsalAdapter($Plan, $Folder, $Trace, $Authority, $ExpectedTenantId) {
   # The fixture installs in-module synthetic responses, then calls the original
   # packaged Invoke-Maester300Engine. Keep both aliases local to this invocation.
   . "$PSScriptRoot/../../tests/fixtures/LockedFunction300.ps1"
@@ -113,7 +113,7 @@ function Invoke-RehearsalAdapter($Plan, $Folder, $Trace, $Authority) {
   }
   Set-Alias Get-Maester300Exclusions Get-ReservedExclusions
   Set-Alias Invoke-Maester300Engine Invoke-ReservedEngine
-  Invoke-Maester300Assessment -OutputDirectory $Folder -EnabledWorkloads $Plan.EnabledWorkloads
+  Invoke-Maester300Assessment -OutputDirectory $Folder -EnabledWorkloads $Plan.EnabledWorkloads -ExpectedTenantId $ExpectedTenantId
 }
 
 function Get-RehearsalWitness($Folder) {
@@ -180,7 +180,7 @@ function Assert-RehearsalExecution($Scope, $Files, $Plan, $Trace, $Result, $Cata
   foreach ($view in $Trace.PassThru, $Trace.Json) {
     if (-not [object]::Equals($view.RunMetadata.RehearsalSha256, $authority)) { throw 'rehearsal.metadata' }
   }
-  Assert-ReviewObservation $Plan $Catalog $Trace
+  Assert-ReviewObservation $Plan $Catalog $Trace $Scope.tenantId
 }
 
 function Invoke-ReservedAssessment($Scope, $Files, $Catalog, $Ledger) {
@@ -194,7 +194,7 @@ function Invoke-ReservedAssessment($Scope, $Files, $Catalog, $Ledger) {
   $reservation.Exclusions = Get-RehearsalHash $plan.ExcludeTestId
   $null = Assert-ReservedPlan $Scope $Files $plan $reservation
   $trace = @{}
-  $result = Invoke-RehearsalAdapter $plan $Files.Folder $trace $reservation.Authority
+  $result = Invoke-RehearsalAdapter $plan $Files.Folder $trace $reservation.Authority $Scope.tenantId
   $trace.Json = Get-Content -Raw -LiteralPath "$($Files.Folder)/assessment.json" | ConvertFrom-Json
   $trace.ProfileSha256 = $plan.ProfileSha256
   $trace.PacketSha256 = $plan.PacketSha256

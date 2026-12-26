@@ -132,7 +132,7 @@ $ledger[$run].Archive = Get-RehearsalFileHash $Archive
 if ($ledger[$run].Archive -cne $profile.packageSha256 -or
     (Get-RehearsalFileHash "$app/Modules/Maester/3.0.0/Maester.psm1") -cne $profile.engineSha256 -or
     (Get-RehearsalFileHash "$app/MaesterTimerTrigger/Maester300Assessment.ps1") -cne
-      '5408704ed5963e9410055ca41d56be9122f8219f87635fa7b9171fb12735f2c0') { throw 'rehearsal.package' }
+      '7c4ba2d48a8e0c4ddc13e97f5d82d8a84f0ee8bffd33b67b97464c28e528dfc2') { throw 'rehearsal.package' }
 $env:PSModulePath = "$app/Modules" + [IO.Path]::PathSeparator + "$PSHOME/Modules"
 $env:MAESTER_DISABLE_TELEMETRY = '1'
 $env:MAESTER_PACK_HOME = "$Workspace/packs"

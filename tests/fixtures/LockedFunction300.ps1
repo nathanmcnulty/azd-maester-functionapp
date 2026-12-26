@@ -115,6 +115,14 @@ function Invoke-LockedFixture {
       }
       return $rows
     }
+    'EngineTenantTyped' { $rows.TenantId = '22222222-2222-4222-8222-222222222222'; return $rows }
+    'EngineTenantJson' {
+      $json = Get-Content -Raw -LiteralPath $jsonPath | ConvertFrom-Json
+      $json.TenantId = '22222222-2222-4222-8222-222222222222'
+      $json | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+      return $rows
+    }
+    'EngineTenantBoth' { $rows.TenantId = '22222222-2222-4222-8222-222222222222' }
     'EngineParent' { $child.ParentId = 'MT.1059' }
     'EngineInstance' { $child.InstanceId = 'MT.1024.one' }
     'EngineWrongFile' { $child.ScriptBlockFile = 'other.ps1' }

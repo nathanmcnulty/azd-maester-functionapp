@@ -569,7 +569,7 @@ if ($isMaester300Candidate) {
     if ($includeTeams) { 'Teams' }
     if ($includeAzure) { 'Azure' }
   )
-  $candidateReport = Invoke-Maester300Assessment -OutputDirectory $tempRoot -EnabledWorkloads $enabledWorkloads
+  $candidateReport = Invoke-Maester300Assessment -OutputDirectory $tempRoot -EnabledWorkloads $enabledWorkloads -ExpectedTenantId $workerIdentity['tenantId']
 }
 else {
 if (-not $maesterModule) {

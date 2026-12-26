@@ -39,6 +39,7 @@ try {
     $scenarios = if ($candidate) {
       'EngineManual','EngineDropChild','EngineParent','EngineInstance','EngineEmpty','EngineDropSingleton','EngineWrongFile'
       'EngineCase','EngineCaseFailure','EnginePesterId','EngineRun','EngineOutcome','EngineLicense','EnginePrerequisite'
+      'EngineTenantTyped', 'EngineTenantJson', 'EngineTenantBoth'
       'Finding', 'CandidateCoreMissing', 'CandidateWorkloadMissing', 'CandidateWorkloadSkipped', 'CandidateCoverageConflict', 'CandidateCatalogConflict', 'CandidateAzureCoverage'
       'CandidateAuthorizationLabelledFailed', 'CandidateEmittedError', 'CandidateIncompleteJUnit', 'CandidateJUnitErrorNode', 'CandidateDiscoveryFailure', 'CandidateNativeDiagnostic', 'CandidateArchiveFailure', 'CandidateSubstitutedHtml'
       'CandidateExchangeConnectionFailure', 'CandidateComplianceConnectionFailure', 'CandidateTeamsConnectionFailure'
