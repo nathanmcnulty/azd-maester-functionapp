@@ -24,7 +24,7 @@ Invoke-Pester -Path ./tests -CI
 
 After `azd init -t nathanmcnulty/azd-maester-functionapp`, run from the template root:
 
-`azd up`
+Follow the [administrator sign-in steps](docs/operator-authentication.md), then run `azd up`.
 
 ## Versioning and shared components
 

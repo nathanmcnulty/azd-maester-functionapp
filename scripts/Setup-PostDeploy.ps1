@@ -176,6 +176,13 @@ $graphReviewParameters = @{
   FunctionAppResourceId = $functionApp.id
   IncludeMailSend = $mailConfigured
 }
+$setupScopes = if ($GraphPermissionReviewOnly) {
+  @('Application.Read.All', 'Directory.Read.All')
+} else {
+  @(Get-MaesterSetupScopes -IncludeTeams:$IncludeTeams -IncludeWebApp:($null -ne $webApp))
+}
+$interactiveGraph = $env:CI -ne 'true' -and $env:AZD_NON_INTERACTIVE -ne 'true' -and -not [Console]::IsInputRedirected
+Assert-GraphAccess -TenantId $TenantId -SubscriptionId $SubscriptionId -Scopes $setupScopes -AllowInteractive:$interactiveGraph
 $graphReview = & (Join-Path $PSScriptRoot 'Get-FunctionGraphPermissionReview.ps1') @graphReviewParameters
 if ($GraphPermissionReviewOnly) { return $graphReview }
 if ($graphReview.RequestedRoles.Count -gt 0) {
@@ -206,6 +213,7 @@ if ($graphReview.RequestedRoles.Count -gt 0) {
   }
   $grant = @{
     TenantId = $TenantId
+    SubscriptionId = $SubscriptionId
     PrincipalObjectId = $principalId
     AppRoleValues = @($graphReview.RequestedRoles.ApplicationRole)
   }
@@ -235,7 +243,7 @@ $storageBlobDataReaderRoleId = "/subscriptions/$SubscriptionId/providers/Microso
 
 $signedInUser = $null
 try {
-  $signedInUser = Invoke-GraphRestRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/me?$select=id,userPrincipalName,displayName' -TenantId $TenantId
+  $signedInUser = Invoke-GraphRestRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/me?$select=id,userPrincipalName' -TenantId $TenantId
 }
 catch {
   Write-Warning ("Could not resolve signed-in user from Azure CLI for Storage Blob Data Reader assignment. Error: {0}" -f $_.Exception.Message)
@@ -296,14 +304,8 @@ if ($IncludeExchange -or $IncludeTeams) {
   # are configured to skip. Recheck before any advanced-workload role writes.
   $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
   try {
-    $scopes = @(
-      'Application.Read.All',
-      'AppRoleAssignment.ReadWrite.All',
-      'Directory.Read.All',
-      'Directory.AccessAsUser.All',
-      'RoleManagement.ReadWrite.Directory'
-    )
-    Connect-MgGraphSilent -TenantId $TenantId -Scopes $scopes
+    $scopes = @(Get-MaesterSetupScopes -IncludeTeams:$IncludeTeams)
+    Connect-MgGraphSilent -TenantId $TenantId -SubscriptionId $SubscriptionId -Scopes $scopes
   }
   catch {
     $action = Resolve-StepFailureAction -StepName 'Microsoft Graph connection for advanced setup' -Message $_.Exception.Message
@@ -321,7 +323,7 @@ if ($IncludeExchange -and $exchangeSetupStatus -eq 'pending') {
 
 
   try {
-    $miSp = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/${principalId}?`$select=id,appId,displayName"
+    $miSp = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/${principalId}?`$select=id,appId,displayName"
     if (-not $miSp -or -not $miSp.appId) {
       throw 'Could not resolve managed identity service principal appId for Exchange setup.'
     }
@@ -335,7 +337,7 @@ if ($IncludeExchange -and $exchangeSetupStatus -eq 'pending') {
 
     $exoOrganization = $null
     try {
-      $orgResponse = Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/organization?$select=verifiedDomains'
+      $orgResponse = Invoke-GraphRestRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/organization?$select=verifiedDomains'
       if ($orgResponse.value -and $orgResponse.value.Count -gt 0) {
         $initialDomain = @($orgResponse.value[0].verifiedDomains | Where-Object { $_.isInitial -eq $true }) | Select-Object -First 1
         if ($initialDomain) {
@@ -506,10 +508,10 @@ if ($IncludeTeams) {
 
 if ($webApp) {
   if (-not $SecurityGroupObjectId -and -not [string]::IsNullOrWhiteSpace($SecurityGroupDisplayName)) {
-    Connect-MgGraphSilent -TenantId $TenantId -Scopes 'Group.Read.All','Directory.Read.All'
+    Connect-MgGraphSilent -TenantId $TenantId -SubscriptionId $SubscriptionId -Scopes 'Group.Read.All','Directory.Read.All'
 
     $escapedDisplayName = [System.Uri]::EscapeDataString("'$SecurityGroupDisplayName'")
-    $groupsResponse = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/groups?`$filter=displayName eq $escapedDisplayName&`$select=id,displayName,description&`$top=25"
+    $groupsResponse = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/groups?`$filter=displayName eq $escapedDisplayName&`$select=id,displayName,description&`$top=25"
     $groupMatches = @($groupsResponse.value)
 
     if ($groupMatches.Count -eq 0) {
@@ -577,7 +579,7 @@ if ($webApp) {
     throw 'SecurityGroupObjectId is required to configure Easy Auth when includeWebApp=true. Provide -SecurityGroupObjectId, set SECURITY_GROUP_OBJECT_ID, or set EASY_AUTH_SECURITY_GROUP_OBJECT_ID.'
   }
 
-  Connect-MgGraphSilent -TenantId $TenantId -Scopes 'Application.ReadWrite.All','Directory.Read.All','DelegatedPermissionGrant.ReadWrite.All'
+  Connect-MgGraphSilent -TenantId $TenantId -SubscriptionId $SubscriptionId -Scopes 'Application.ReadWrite.All','Directory.Read.All','DelegatedPermissionGrant.ReadWrite.All'
 
   $webAppName = $webApp.name
   $webAppHostName = $webApp.properties.defaultHostName
@@ -585,7 +587,7 @@ if ($webApp) {
   $easyAuthDisplayName = "maester-easyauth-$webAppName"
 
   $encodedDisplayName = [System.Uri]::EscapeDataString("'$easyAuthDisplayName'")
-  $existingAppResponse = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/applications?`$filter=displayName eq $encodedDisplayName"
+  $existingAppResponse = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/applications?`$filter=displayName eq $encodedDisplayName"
   $desiredRedirectUris = @($redirectUri)
   $aadApp = if ($existingAppResponse.value -and $existingAppResponse.value.Count -gt 0) {
     $existingApp = $existingAppResponse.value[0]
@@ -607,8 +609,8 @@ if ($webApp) {
       }
     } | ConvertTo-Json -Depth 10
 
-    Invoke-MgGraphRequest -Method PATCH -Uri "https://graph.microsoft.com/v1.0/applications/$($existingApp.id)" -Body $updateAppBody -ContentType 'application/json' | Out-Null
-    Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/applications/$($existingApp.id)?`$select=id,appId,displayName,groupMembershipClaims,web"
+    Invoke-GraphRestRequest -Method PATCH -Uri "https://graph.microsoft.com/v1.0/applications/$($existingApp.id)" -Body $updateAppBody -ContentType 'application/json' | Out-Null
+    Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/applications/$($existingApp.id)?`$select=id,appId,displayName,groupMembershipClaims,web"
   }
   else {
     $createAppBody = @{
@@ -623,7 +625,7 @@ if ($webApp) {
         }
       }
     } | ConvertTo-Json -Depth 10
-    Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/applications' -Body $createAppBody -ContentType 'application/json'
+    Invoke-GraphRestRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/applications' -Body $createAppBody -ContentType 'application/json'
   }
 
   Write-Host "Persisting Easy Auth Entra app identifiers to azd environment variables..."
@@ -631,24 +633,24 @@ if ($webApp) {
   Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'EASY_AUTH_ENTRA_APP_CLIENT_ID' -Value $aadApp.appId
   Set-MaesterAzdEnvValue -EnvironmentName $EnvironmentName -Name 'EASY_AUTH_ENTRA_APP_DISPLAY_NAME' -Value $aadApp.displayName
 
-  $servicePrincipalResponse = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '$($aadApp.appId)'"
+  $servicePrincipalResponse = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '$($aadApp.appId)'"
   $easyAuthServicePrincipal = $null
   if (-not $servicePrincipalResponse.value -or $servicePrincipalResponse.value.Count -eq 0) {
     $spBody = @{ appId = $aadApp.appId } | ConvertTo-Json
-    $easyAuthServicePrincipal = Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/servicePrincipals' -Body $spBody -ContentType 'application/json'
+    $easyAuthServicePrincipal = Invoke-GraphRestRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/servicePrincipals' -Body $spBody -ContentType 'application/json'
   }
   else {
     $easyAuthServicePrincipal = $servicePrincipalResponse.value[0]
   }
 
-  $graphSpResponse = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'&`$select=id"
+  $graphSpResponse = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'&`$select=id"
   if (-not $graphSpResponse.value -or $graphSpResponse.value.Count -eq 0) {
     throw 'Microsoft Graph service principal was not found while configuring Easy Auth admin consent.'
   }
 
   $graphSpId = $graphSpResponse.value[0].id
   $consentScope = 'openid profile email User.Read'
-  $existingGrantResponse = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?`$filter=clientId eq '$($easyAuthServicePrincipal.id)' and resourceId eq '$graphSpId' and consentType eq 'AllPrincipals'"
+  $existingGrantResponse = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?`$filter=clientId eq '$($easyAuthServicePrincipal.id)' and resourceId eq '$graphSpId' and consentType eq 'AllPrincipals'"
   if ($existingGrantResponse.value -and $existingGrantResponse.value.Count -gt 0) {
     $existingGrant = $existingGrantResponse.value[0]
     $currentScopes = @()
@@ -662,7 +664,7 @@ if ($webApp) {
 
     if ($mergedScopeString -ne $existingGrant.scope) {
       $patchGrantBody = @{ scope = $mergedScopeString } | ConvertTo-Json
-      Invoke-MgGraphRequest -Method PATCH -Uri "https://graph.microsoft.com/v1.0/oauth2PermissionGrants/$($existingGrant.id)" -Body $patchGrantBody -ContentType 'application/json' | Out-Null
+      Invoke-GraphRestRequest -Method PATCH -Uri "https://graph.microsoft.com/v1.0/oauth2PermissionGrants/$($existingGrant.id)" -Body $patchGrantBody -ContentType 'application/json' | Out-Null
     }
   }
   else {
@@ -673,7 +675,7 @@ if ($webApp) {
       scope = $consentScope
     } | ConvertTo-Json
 
-    Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/oauth2PermissionGrants' -Body $grantBody -ContentType 'application/json' | Out-Null
+    Invoke-GraphRestRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/oauth2PermissionGrants' -Body $grantBody -ContentType 'application/json' | Out-Null
   }
 
   $authPayload = @{

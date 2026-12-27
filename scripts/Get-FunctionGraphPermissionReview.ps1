@@ -9,14 +9,17 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$token = Get-GraphAccessToken -TenantId $TenantId.ToString('D') -AllowInteractiveLogin:$false
-$headers = @{ Authorization = "Bearer $token" }
+Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -ErrorAction Stop
+$tenant = $TenantId.ToString('D')
+if (-not (Test-MaesterGraphSession -TenantId $tenant)) {
+  Assert-GraphAccess -TenantId $tenant -Scopes 'Application.Read.All','Directory.Read.All'
+}
 $graph = 'https://graph.microsoft.com'
 $graphAppId = '00000003-0000-0000-c000-000000000000'
 $principal = $PrincipalId.ToString('D')
 
 function Read-ReviewGraph([uri]$Uri) {
-  Invoke-RestMethod -Method GET -Uri $Uri -Headers $headers -MaximumRedirection 0 -MaximumRetryCount 0 -ConnectionTimeoutSeconds 30 -OperationTimeoutSeconds 30 -ErrorAction Stop
+  Invoke-GraphRestRequest -Method GET -Uri $Uri.AbsoluteUri -TenantId $tenant
 }
 
 $worker = Read-ReviewGraph ($graph + '/v1.0/servicePrincipals/' + $principal + '?$select=id,appId,servicePrincipalType')
