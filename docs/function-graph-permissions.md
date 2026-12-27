@@ -26,6 +26,15 @@ Use the verified resource path, tenant, principal ID, client ID, Microsoft Graph
 
 The report establishes directory assignments for this floor. Additional locked operations depend on the tenant, service and test selection. For example, licensed entitlement-management checks MT.1106–MT.1110 use EntitlementManagement.Read.All. When both organization and license reads are needed, Organization.Read.All covers both. An existing Directory.Read.All assignment also covers both. An unreviewed profile diff should not become a consent list. Confirm the actual selected operations, tenant license and service state before consenting to any additional role.
 
+## Optional Maester 3.0 Graph checks
+
+The broad default assessment excludes two families that require new application
+roles. `CIS.M365.5.3.2` and `CIS.M365.5.3.3` use `AccessReview.Read.All`.
+`MT.1238` through `MT.1251` use `DeviceManagementApps.Read.All`.
+Set the Function app setting `MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS=true` to
+select these checks. An administrator can grant those roles separately to the
+worker identity after review. Enabling the checks grants no permissions.
+
 ## Defender for Identity health issues
 
 MT.1059 uses the Microsoft Graph beta health issues route. Microsoft documents `SecurityIdentitiesHealth.Read.All` as its least-privileged application role and limits health issues API availability to the Defender for Identity plan or supported Microsoft 365 E5/A5/G5/F5 Security service plans. A successful subscribed SKU read can establish the directory licensing signal. Workspace provisioning and API entitlement require separate provider evidence. See [Graph health issues permissions](https://learn.microsoft.com/en-us/graph/api/security-identitycontainer-list-healthissues?view=graph-rest-beta), [Graph security API availability](https://learn.microsoft.com/en-us/graph/api/resources/security-api-overview#health-issues), and [Microsoft Entra service plan identifiers](https://learn.microsoft.com/en-us/entra/identity/users/licensing-service-plan-reference).
