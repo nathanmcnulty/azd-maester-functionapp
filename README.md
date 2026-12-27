@@ -256,3 +256,36 @@ what was prepared for submission. Verify the remote result separately.
 
 This opt-in accepts the standard locked package. Approved custom and drift
 packages use their own arguments and cannot be combined with these inputs.
+
+## Local template upgrades
+
+From the initialized project's root, run the helper from a separate trusted
+Git checkout of the reviewed target release. Both version tags must be
+available in that checkout. Use versions that match the installed source and
+the approved target. An installation without a verified source tag needs manual
+review.
+
+```powershell
+../upstream/scripts/Update-Solution.ps1 -Source ../upstream -From v0.1.0 -To v0.1.1
+```
+
+Review the proposed changes and release notes before repeating with `-Apply`.
+The helper changes local source files and preserves azd environments and their
+ownership records under `.azure/`, reports, and GitHub workflows. Review [Predown recovery](docs/predown-recovery.md)
+before running any deployment or recovery operation.
+
+To prepare release metadata, use a full checkout of the exact approved tag
+and confirm that the version in `azure.yaml` matches the tag. Set `NOTES`
+to the release and migration guidance. Select `routine`, `permissions`,
+`configuration`, `both`, or `review` when uncertain. Review host-specific
+settings when selecting the impact, including settings outside the main Bicep
+files. Generate the asset for the existing release process.
+
+```powershell
+$env:NOTES = '<release and migration guidance>'
+python3 scripts/solution_release.py 0.1.1 (git rev-parse HEAD) review > azd-solution-update.json
+```
+
+Attach the asset to the approved release for that same tag. The generator
+describes only the previous stable tag, when one exists. It does not publish a
+release or grant approval for deployment.
