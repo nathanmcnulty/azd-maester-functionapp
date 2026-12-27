@@ -28,7 +28,7 @@ $global:TargetGuardOther = '33333333-3333-4333-8333-333333333333'
 $global:TargetGuardPrincipal = '44444444-4444-4444-8444-444444444444'
 foreach ($name in @('AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_ENV_NAME', 'AZURE_RESOURCE_GROUP',
     'INCLUDE_EXCHANGE', 'INCLUDE_TEAMS', 'INCLUDE_AZURE', 'MAIL_RECIPIENT', 'AZURE_RBAC_SCOPES',
-    'SECURITY_GROUP_OBJECT_ID', 'EASY_AUTH_SECURITY_GROUP_OBJECT_ID', 'SECURITY_GROUP_DISPLAY_NAME')) {
+    'SECURITY_GROUP_OBJECT_ID', 'EASY_AUTH_SECURITY_GROUP_OBJECT_ID', 'SECURITY_GROUP_DISPLAY_NAME', 'MAESTER_SETUP_ACCOUNT')) {
   [Environment]::SetEnvironmentVariable($name, $null, 'Process')
 }
 function global:Write-TargetGuardEvent {
@@ -74,6 +74,9 @@ function global:az {
     $account = @{ id = $global:TargetGuardOther; tenantId = $global:TargetGuardOther; name = 'Wrong default'; state = 'Enabled'; isDefault = $true }
     if ($args[1] -eq 'list') {
       return (ConvertTo-Json -InputObject @($account, @{ id = $global:TargetGuardSubscription; tenantId = $global:TargetGuardTenant; state = 'Enabled'; isDefault = $false }) -Compress)
+    }
+    if ($args -contains $global:TargetGuardSubscription) {
+      return (@{ id = $global:TargetGuardSubscription; tenantId = $global:TargetGuardTenant; user = @{ name = 'operator@example.test'; type = 'user' } } | ConvertTo-Json -Compress)
     }
     return ($account | ConvertTo-Json -Compress)
   }
@@ -161,16 +164,21 @@ function global:Import-Module {
   param($Name, [switch]$Force)
   $module = Microsoft.PowerShell.Core\Import-Module -Name $Name -Force:$Force -Global -PassThru
   if ($global:TargetGuardEntryPoint -eq 'Setup' -and $Name -like '*Maester-SetupHelpers.psm1') {
-    function global:Invoke-GraphRestRequest { param($Method, $Uri, $TenantId); return $null }
-    function global:Connect-MgGraphSilent {
-      param($TenantId, $Scopes)
-      Write-TargetGuardEvent 'graph-connect' @{ tenant = $TenantId }
+    function global:Get-MgEnvironment { [pscustomobject]@{ Name = 'Global' } }
+    function global:Get-MgContext {
+      [pscustomobject]@{
+        ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'; TenantId = $global:TargetGuardTenant
+        Account = 'operator@example.test'; AuthType = 'Delegated'; Environment = 'Global'; ContextScope = 'CurrentUser'
+        Scopes = @('Application.Read.All', 'AppRoleAssignment.ReadWrite.All', 'Directory.Read.All')
+      }
     }
+    function global:Connect-MgGraph { throw 'Interactive Graph authentication was blocked.' }
     function global:Invoke-MgGraphRequest {
-      param($Method, $Uri)
+      param($Method, $Uri, $OutputType, $ErrorAction)
       if ($Method -ne 'GET') { throw 'Graph mutation was blocked.' }
       if ($Uri -like '*servicePrincipals/*') { return @{ id = $global:TargetGuardPrincipal; appId = '55555555-5555-4555-8555-555555555555'; displayName = 'Offline identity' } }
-      if ($Uri -like '*organization?*') { return @{ value = @(@{ verifiedDomains = @(@{ isInitial = $true; name = 'guard-test.onmicrosoft.com' }) }) } }
+      if ($Uri -like '*organization?*') { return @{ value = @(@{ id = $global:TargetGuardTenant; verifiedDomains = @(@{ isInitial = $true; name = 'guard-test.onmicrosoft.com' }) }) } }
+      if ($Uri -like 'https://graph.microsoft.com/v1.0/me?*') { return $null }
       throw "Unexpected Graph request was blocked: $Uri"
     }
     function global:Test-ModuleAvailable { param($ModuleName, $InstallMessage); return $true }

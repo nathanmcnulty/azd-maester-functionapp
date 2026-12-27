@@ -9,9 +9,9 @@ Describe 'Vendored component and permission evidence integrity' {
   It 'pins the reviewed target guard pilot to an immutable canonical revision' {
     $hooks = @($lock.components | Where-Object id -eq 'maester-azd-hooks')
     $hooks.Count | Should -Be 1
-    $hooks[0].version | Should -BeExactly '1.0.0'
+    $hooks[0].version | Should -BeExactly '1.1.0'
     $hooks[0].sourceRepository | Should -BeExactly 'https://github.com/nathanmcnulty/azd-reference'
-    $hooks[0].sourceRevision | Should -BeExactly 'fd26f7351f36c569067ae37edcb35d6b6cc40f29'
+    $hooks[0].sourceRevision | Should -BeExactly '867ff96cf4fa2eff930ed5dedc46f9cb3b952047'
     $hooks[0].files.Count | Should -Be 8
   }
 

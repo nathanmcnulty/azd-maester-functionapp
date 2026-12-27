@@ -8,93 +8,60 @@ Describe 'Maester runner result boundary' {
     $repoRoot = Split-Path $PSScriptRoot -Parent
     $runnerPath = Join-Path $repoRoot 'src/MaesterTimerTrigger/Invoke-MaesterRun.ps1'
     $source = Get-Content -LiteralPath $runnerPath -Raw
-    $start = $source.IndexOf('Write-Step "Running Invoke-Maester')
-    $publishStart = $source.IndexOf("Write-Step 'Maester run completed", $start)
-    $legacyEnd = $source.LastIndexOf("}", $publishStart)
-    $end = $source.IndexOf('if ($approvedDriftRun) {', $source.IndexOf('# Publish to web app', $publishStart))
-    if ($start -lt 0 -or $legacyEnd -le $start -or $end -le $publishStart) {
-      throw 'Could not isolate the production Maester run and report block.'
-    }
-    $runBlock = $source.Substring($start, $legacyEnd - $start) + $source.Substring($publishStart, $end - $publishStart)
+    $start = $source.IndexOf("if ($" + "isMaester300Candidate) {" + [Environment]::NewLine + "  $" + "tempRoot")
+    if ($start -lt 0) { throw 'Could not locate the production assessment block.' }
+    $end = $source.IndexOf('if ($approvedDriftRun) {', $source.IndexOf('# Publish to web app', $start))
+    if ($end -le $start) { throw 'Could not locate the production report block.' }
+    $runBlock = $source.Substring($start, $end - $start)
     $harness = @'
-$ErrorActionPreference = 'Continue'
-$maesterInvokeParameters = @{}
-Import-Module $env:RUNNER_TEST_HEALTH_MODULE -ErrorAction Stop
-Import-Module $env:RUNNER_TEST_HEALTH_MODULE -ErrorAction Stop
+$ErrorActionPreference = 'Stop'
 $tempRoot = $env:RUNNER_TEST_TEMP_ROOT
-$testsPath = Join-Path $tempRoot 'suite'
-$junitPath = Join-Path $tempRoot 'pester-junit.xml'
-$testsPath = Join-Path $tempRoot 'suite'
-$junitPath = Join-Path $tempRoot 'pester-junit.xml'
+$reportRoot = $tempRoot
 $StorageAccountName = $env:RUNNER_TEST_STORAGE
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 $WebAppName = ''
 $WebAppResourceGroupName = ''
+$customPackage = $null
+$isCustomValidation = $false
+$isMaester300Candidate = $false
 $driftRequest = $null
 $previous = 'fixture-original-drift'
 $env:MAESTER_FOLDER_DRIFT = $previous
 if ($env:RUNNER_TEST_MODE -eq 'approved-drift') {
-  $driftRequest = $true
+  $driftRequest = @{ Parameters = @{}; InputRoot = 'fixture' }
   $ValidationId = '00000000-0000-0000-0000-000000000002'
-  $expiry = if ($env:RUNNER_TEST_EXPIRED -eq '1') { [datetimeoffset]::UtcNow.AddMinutes(-1) } else { [datetimeoffset]::UtcNow.AddMinutes(1) }
-  $approvedDriftReceipt = @{ StageRoot = (Join-Path $tempRoot 'stage'); ExpiresAt = $expiry }
-  $approvedDriftRun = @{ Root = $tempRoot; OutputParent = $tempRoot }
-  $testsPath = $tempRoot
   $WebAppName = 'fixture-never-publish'
   $WebAppResourceGroupName = 'fixture-never-publish'
 }
 function Write-Step { param([string] $Message) }
+function New-MaesterDriftRunRoot { @{ Root = $reportRoot; OutputParent = $reportRoot; StagingParent = $reportRoot } }
+function Initialize-MaesterDriftInput {
+  param($InputRoot,$StagingParent)
+  $expiry = if ($env:RUNNER_TEST_EXPIRED -eq '1') { [datetimeoffset]::UtcNow.AddMinutes(-1) } else { [datetimeoffset]::UtcNow.AddMinutes(1) }
+  @{ StageRoot = (Join-Path $reportRoot 'stage'); ExpiresAt = $expiry }
+}
 function Invoke-MaesterApprovedDrift {
-  param($Receipt,$RunRoot,$OutputParent,$TestsPath,$SuitePath,$MaesterInvokeParameters)
-  if ($env:MAESTER_FOLDER_DRIFT -cne $Receipt.StageRoot) { throw 'Unbound fixture stage.' }
-  $path = Join-Path $OutputParent 'approved-drift.html'
-  Set-Content -LiteralPath $path -Value '<html>fixture drift report</html>'
-  $result = New-FixtureAssessment -Report $path
-  @{ OutputHtmlPath = $path; Result = $result; JunitPath = $junitPath }
+  param($Receipt,$RunRoot,$OutputParent,$Assessment)
+  & $Assessment $Receipt $OutputParent
 }
 function Publish-WebAppContent { throw 'Unapproved Web App publication.' }
-function Invoke-Maester {
-  [CmdletBinding()]
-  param([string]$MailRecipient, [string]$MailUserId)
-  if ($MailRecipient -or $MailUserId) { throw 'Mail was enabled before assessment verification.' }
-  if ($null -ne [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')) { throw 'Ambient drift value leaked to ordinary invocation.' }
+function Invoke-MaesterHostedAssessment {
+  param($OutputDirectory,$JUnitPath,$CustomPackage,$ApprovedDrift)
   $mode = $env:RUNNER_TEST_MODE
-  if ($mode -eq 'throw') { throw 'simulated execution failure' }
-  if ($mode -eq 'missing') { return }
-  if ($mode -eq 'emitted') { Write-Error 'simulated emitted execution diagnostic' -ErrorAction Continue }
-  $report = Join-Path $tempRoot 'assessment.html'
+  switch ($mode) {
+    throw { throw 'simulated execution failure' }
+    missing { throw 'assessment.reportOutputInvalid' }
+    emitted { throw 'assessment.invocationErrors' }
+    authorization { throw 'assessment.unclassifiedFailure' }
+    mail-unhealthy { throw 'assessment.unclassifiedFailure' }
+    incomplete { throw 'assessment.coreNotExecuted' }
+    junit-error { throw 'assessment.pesterEngineFailure' }
+  }
+  $report = Join-Path $reportRoot 'assessment.html'
   Set-Content -LiteralPath $report -Value '<html>security finding</html>'
-  $script:sentinelAssessment = New-FixtureAssessment -Report $report -Mode $mode
-  $script:sentinelAssessment
-}
-function New-FixtureAssessment {
-  param($Report, [string]$Mode)
-  $marker = [pscustomobject]@{ FullyQualifiedErrorId = 'PesterAssertionFailed' }
-  $records = @($marker)
-  if ($mode -in 'authorization', 'mail-unhealthy') {
-    $records += [pscustomobject]@{ FullyQualifiedErrorId = 'Authorization_RequestDenied' }
-  }
-  $rows = @(
-    [pscustomobject]@{
-      Id = 'MT.1068'; Result = 'Failed'; ErrorRecord = $records
-      ScriptBlockFile = Join-Path $testsPath 'Maester/Entra/Test-MtTenantCreationRestricted.Tests.ps1'
-    }
-    if ($mode -ne 'incomplete') {
-      [pscustomobject]@{
-        Id = 'MT.1069'; Result = 'Passed'; ErrorRecord = @()
-        ScriptBlockFile = Join-Path $testsPath 'Maester/Entra/Test-MtSecurityGroupCreationRestricted.Tests.ps1'
-      }
-    }
-  )
-  $errors = if ($mode -eq 'junit-error') { 1 } else { 0 }
-  Set-Content -LiteralPath $junitPath -Value ('<testsuites tests="{0}" errors="{1}" failures="1" disabled="0"/>' -f $rows.Count, $errors)
-  [pscustomobject]@{
-    CurrentVersion = '2.2.0'; EndOfJson = 'EndOfJson'; Tests = $rows
-    PassedCount = $rows.Count - 1; FailedCount = 1; InvestigateCount = 0
-    SkippedCount = 0; NotRunCount = 0; ErrorCount = 0; TotalCount = $rows.Count
-    OutputFiles = [pscustomobject]@{ OutputHtmlFile = $report }
-  }
+  $script:sentinelAssessment = [pscustomobject]@{ Tests = @(); CurrentVersion = '3.0.0' }
+  @{ Result = $script:sentinelAssessment; ReportPath = $report; CustomEvidence = $null }
 }
 function Get-PlainToken { 'test-token' }
 if ($env:RUNNER_TEST_MODE -in 'mail', 'mail-unhealthy', 'mail-provider-failure') { $MailRecipient = 'fixture@example.invalid' }
@@ -105,8 +72,8 @@ function Send-MtMail {
       -not [object]::ReferenceEquals($MaesterResults, $script:sentinelAssessment)) {
     throw 'Unexpected mail envelope.'
   }
-  Add-Content -LiteralPath (Join-Path $tempRoot 'mail-attempted') -Value $Recipient
-  if ($env:RUNNER_TEST_MODE -ceq 'mail-provider-failure') { Write-Error 'synthetic mail provider failure' }
+  Add-Content -LiteralPath (Join-Path $reportRoot 'mail-attempted') -Value $Recipient
+  if ($env:RUNNER_TEST_MODE -ceq 'mail-provider-failure') { throw 'synthetic mail provider failure' }
 }
 function Compress-GzipFile { param($InputPath, $OutputPath) }
 function Set-BlobContent {
@@ -116,16 +83,16 @@ function Set-BlobContent {
       throw 'Unexpected approved drift publication route.'
     }
     if ($env:RUNNER_TEST_FAIL_UPLOAD -eq '1') { throw 'simulated archive failure' }
-    Set-Content -LiteralPath (Join-Path $tempRoot 'archive-succeeded') -Value 'yes'
+    Set-Content -LiteralPath (Join-Path $reportRoot 'archive-succeeded') -Value 'yes'
   }
   if ($Container -eq 'archive' -and $env:RUNNER_TEST_MODE -ne 'approved-drift') {
-    Set-Content -LiteralPath (Join-Path $tempRoot 'archive-attempted') -Value 'yes'
+    Set-Content -LiteralPath (Join-Path $reportRoot 'archive-attempted') -Value 'yes'
     if ($env:RUNNER_TEST_FAIL_UPLOAD -eq 'archive') { throw 'simulated archive failure' }
   }
   if ($BlobName -eq 'latest.html') {
-    Set-Content -LiteralPath (Join-Path $tempRoot 'latest-attempted') -Value 'yes'
+    Set-Content -LiteralPath (Join-Path $reportRoot 'latest-attempted') -Value 'yes'
     if ($env:RUNNER_TEST_FAIL_UPLOAD -eq '1') { throw 'simulated upload failure' }
-    Copy-Item -LiteralPath $SourcePath -Destination (Join-Path $tempRoot 'latest-content')
+    Copy-Item -LiteralPath $SourcePath -Destination (Join-Path $reportRoot 'latest-content')
   }
 }
 '@ + "`n" + $runBlock + "`n" + @'
@@ -288,7 +255,7 @@ function Invoke-RestMethod {
     finally { $env:RUNNER_TEST_EXPIRED = $null }
   }
 
-  It 'rejects <mode> before a Maester 3.0 runner can load an adapter or reach transport' -ForEach @(
+  It 'keeps approved drift out of the qualification-only adapter for <mode>' -ForEach @(
     @{ mode = 'an approved request'; packaged = $false }
     @{ mode = 'an approved package'; packaged = $true }
   ) {
@@ -305,13 +272,13 @@ function Invoke-RestMethod {
     if ($packaged) {
       $null = New-Item -ItemType Directory -Path (Join-Path $fixtureRoot 'ApprovedDrift')
       { & (Join-Path $timer 'run.ps1') -Timer @{ IsPastDue = $false } } |
-        Should -Throw '*drift.requiresMaester220*'
+        Should -Throw '*assessment.qualificationModeIncompatible*'
     }
     else {
       $requestId = '00000000-0000-0000-0000-000000000002'
       $metadata = @{ FunctionName = 'MaesterValidationTrigger'; InvocationId = [guid]::NewGuid().ToString('D') }
       { & (Join-Path $validation 'run.ps1') -ValidationRequest "approved-drift:$requestId" -TriggerMetadata $metadata } |
-        Should -Throw '*drift.requiresMaester220*'
+        Should -Throw '*assessment.qualificationModeIncompatible*'
     }
   }
 
@@ -333,7 +300,7 @@ function Invoke-RestMethod {
     @{ Mode = 'emitted'; Cause = 'assessment.invocationErrors' }
     @{ Mode = 'authorization'; Cause = 'assessment.unclassifiedFailure' }
     @{ Mode = 'incomplete'; Cause = 'assessment.coreNotExecuted' }
-    @{ Mode = 'junit-error'; Cause = 'assessment.junitErrors' }
+    @{ Mode = 'junit-error'; Cause = 'assessment.pesterEngineFailure' }
   ) {
     $env:RUNNER_TEST_TEMP_ROOT = Join-Path $TestDrive $Mode
     $env:RUNNER_TEST_MODE = $Mode

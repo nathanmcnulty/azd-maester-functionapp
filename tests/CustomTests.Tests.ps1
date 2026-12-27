@@ -1,54 +1,3 @@
-Describe 'Function custom assessment diagnostics' -Skip:(-not $IsLinux) {
-  BeforeAll {
-    Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/Maester.CustomTests.psm1') -Force
-  }
-
-  It 'reports the expected result for <Case>' -ForEach @(
-    @{ Case = 'currentVersion'; Change = { param($result) $result.CurrentVersion = 'private marker' } }
-    @{ Case = 'endOfJson'; Change = { param($result) $result.EndOfJson = 'private marker' } }
-    @{ Case = 'testsEmpty'; Change = { param($result) $result.Tests = @() } }
-    @{ Case = 'totalCount'; Change = { param($result) $result.TotalCount = 2 } }
-    @{ Case = 'errorCount'; Change = { param($result) $result.ErrorCount = 1 } }
-    @{ Case = 'rowStatus'; Change = { param($result) $result.Tests[0].Result = 'private marker' } }
-    @{ Case = 'junitRoot'; Change = { param($result, $xml) $xml.Replace('<testsuites', '<private') } }
-    @{ Case = 'junitErrors'; Change = { param($result, $xml) $xml.Replace('errors="0"', 'errors="1"') }
-       Diagnostic = 'custom.junitDiagnostic state=positive errors=1 discoveryCases=0 nonDiscoveryErrors=1 eidsca=0 caWhatIf=0 entraRecommendations=0 entraConnect=0 defenderMdi=0 aiAgent=0 xspm=0 custom=0 other=0' }
-    @{ Case = 'junitErrors missing'; Change = { param($result, $xml) $xml.Replace('errors="0"', '') }
-       Diagnostic = 'custom.junitDiagnostic state=missing' }
-    @{ Case = 'junitErrors invalid'; Change = { param($result, $xml) $xml.Replace('errors="0"', 'errors="private marker"') }
-       Diagnostic = 'custom.junitDiagnostic state=invalid' }
-    @{ Case = 'junitTestCount'; Change = { param($result, $xml) $xml.Replace('tests="1"', 'tests="2"') } }
-    @{ Case = 'valid assessment'; Change = {} }
-  ) {
-    $folder = (Get-Item -LiteralPath $TestDrive).FullName
-    $report = Join-Path $folder 'report.html'
-    $junit = Join-Path $folder 'pester.xml'
-    Set-Content -LiteralPath $report -Value '<html>fixture</html>'
-    $result = [pscustomobject]@{
-      CurrentVersion = '2.2.0'; EndOfJson = 'EndOfJson'; TotalCount = 1; ErrorCount = 0
-      Tests = @([pscustomobject]@{ Result = 'Passed'; ErrorRecord = @() })
-      OutputFiles = @{ OutputHtmlFile = $report }
-    }
-    $validXml = '<testsuites errors="0" tests="1" />'
-    $changedXml = & $Change $result $validXml
-    Set-Content -LiteralPath $junit -Value ($changedXml ?? $validXml)
-
-    $expected = if ($Case -ceq 'valid assessment') { $report } else { "custom.assessmentInvalid.$(($Case -split ' ')[0])" }
-    $actual = @(InModuleScope Maester.CustomTests -Parameters @{ Result = $result; Junit = $junit; Folder = $folder } {
-      try { Assert-FunctionCustomAssessment @($Result) $Junit $Folder }
-      catch { $_.Exception.Message }
-    } 6>&1)
-    $actual[-1] | Should -BeExactly $expected
-    $messages = @($actual | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
-    if ($Diagnostic) {
-      $messages.Count | Should -Be 1
-      $messages[0] | Should -BeExactly $Diagnostic
-    } else {
-      $messages.Count | Should -Be 0
-    }
-  }
-}
-
 Describe 'Reviewed local custom packages' -Skip:(-not $IsLinux) {
   BeforeAll {
     $repo = Split-Path $PSScriptRoot -Parent
@@ -90,7 +39,7 @@ Describe 'Inert fixture' {
     $second.ManifestSha256 | Should -BeExactly $built.ManifestSha256
     $verified = Read-MaesterCustomPackage $destination $built.ManifestSha256
     $verified.Manifest.Host | Should -BeExactly 'function-app'
-    $verified.Manifest.Maester | Should -BeExactly '2.2.0'
+    $verified.Manifest.Maester | Should -BeExactly '3.0.0'
     $verified.Manifest.ArchiveSha256 | Should -BeExactly $built.ArchiveSha256
   }
 
@@ -145,6 +94,7 @@ Describe 'Inert fixture' {
   }
 
   It 'rejects incompatible runtime metadata and a foreign host before discovery' -ForEach @(
+    @{ Key = 'SchemaVersion'; Value = 1 },
     @{ Key = 'Maester'; Value = '2.3.0' },
     @{ Key = 'Pester'; Value = '5.7.1' },
     @{ Key = 'PowerShellMinimum'; Value = '7.4' },
@@ -200,9 +150,9 @@ Describe 'Inert fixture' {
     $inventory = Add-MaesterCustomTests $package $composite
     $inventory['Custom/README.md'] | Should -BeExactly $hash
     Test-Path "$locked/notes.md" | Should -BeTrue
-    $packageCase = @{ ScriptBlockFile = "$composite/Custom/Arithmetic.Tests.ps1"; Id = 'CUSTOM.DEMO.1'; Result = 'Passed' }
+    $packageCase = @{ ScriptBlockFile = "$composite/Custom/Arithmetic.Tests.ps1"; Id = 'CUSTOM.DEMO.1'; Source = 'Custom'; Format = 'Pester'; Result = 'Passed' }
     $lockedCase = @{ ScriptBlockFile = "$locked/Placeholder.Tests.ps1"; Id = 'LOCKED.1'; Result = 'Passed' }
-    $output = [pscustomobject]@{ Tests = @($lockedCase, $packageCase) }
+    $output = [pscustomobject]@{ CurrentVersion = '3.0.0'; CatalogVersion = '3.0.0'; SchemaVersion = '2.1'; Tests = @($lockedCase, $packageCase) }
     (Get-MaesterCustomEvidence $package @($output) $composite).ExecutedIds | Should -BeExactly 'CUSTOM.DEMO.1'
     $lockedCase.Id = 'custom.demo.1'
     { Get-MaesterCustomEvidence $package @($output) $composite } | Should -Throw '*custom.resultInventoryMismatch*'
@@ -323,7 +273,7 @@ Describe 'Mixed Maester build refusal through Function wrappers' {
     if ($Trigger -eq 'Timer') { $arguments.Timer = @{ IsPastDue = $false } }
     else { $arguments.ValidationRequest = $request }
 
-    { & "$app/$method/run.ps1" @arguments } | Should -Throw -ExpectedMessage 'custom.qualificationBuildNotSupported'
+    { & "$app/$method/run.ps1" @arguments } | Should -Throw -ExpectedMessage 'assessment.qualificationModeIncompatible'
     "Auth=$($attempts.Auth), Token=$($attempts.Token), Publication=$($attempts.Publication), Receipt=$($attempts.Receipt)" |
       Should -BeExactly 'Auth=0, Token=0, Publication=0, Receipt=0'
   }

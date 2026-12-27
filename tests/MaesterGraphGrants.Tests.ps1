@@ -7,7 +7,16 @@ BeforeDiscovery {
 
 Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $grantTargets {
   BeforeAll {
+    Import-Module (Join-Path $hooksRoot '../Azd.GraphAuthentication/Azd.GraphAuthentication.psd1') -Force
     Import-Module (Join-Path $hooksRoot 'Maester-SetupHelpers.psm1') -Force
+    & (Get-Module Maester-SetupHelpers) {
+      function script:Get-MgContext { throw 'Unexpected unmocked Graph context read.' }
+      function script:Invoke-MgGraphRequest {
+        [CmdletBinding()]
+        param($Method, $Uri, $OutputType, $Body, $ContentType)
+        throw 'Unexpected unmocked Graph request.'
+      }
+    }
     $global:MaesterGrantTestPath = Join-Path $hooksRoot 'Grant-MaesterGraphPermissions.ps1'
   }
 
@@ -48,19 +57,23 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
         [pscustomobject]@{ id = "role-$_"; value = $_; isEnabled = $true; allowedMemberTypes = @('Application') }
       })
       # Keep the real helper and REST/token forwarding path loaded while the script imports it.
-      Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' }
+      Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Azd.GraphAuthentication.psd1' }
       Mock Start-Sleep {}
       Mock Write-Host {}
-      Mock Get-AzCliAccessToken {
-        param($Resource, $TenantId)
-        $global:MaesterGrantTestState.TokenTenants.Add([string]$TenantId)
-        if ($TenantId -eq $global:MaesterGrantTestState.Tenant) { return 'selected-tenant-token' }
-        return 'ambient-other-tenant-token'
+      Mock Get-AzCliAccessToken { throw 'Unexpected Azure CLI token request.' }
+      Mock Resolve-MaesterSetupAccount { 'operator@example.test' }
+      Mock Get-MgContext { [pscustomobject]@{ ContextScope='CurrentUser' } }
+      Mock Connect-AzdGraphSession {
+        $state = $global:MaesterGrantTestState
+        $state.TokenTenants.Add([string]$TenantId)
+        if ($TenantId -ne $state.Tenant -or $ExpectedAccount -cne 'operator@example.test' -or
+            $Scopes -notcontains 'AppRoleAssignment.ReadWrite.All' -or
+            $PesterBoundParameters.ContainsKey('ExpectedClientId')) { throw 'Unsafe Graph session binding.' }
+        [pscustomobject]@{ clientId='14d82eec-204b-4c2f-b7e8-296a70dab67e' }
       }
-      Mock Invoke-RestMethod {
-        param($Method, $Uri, $Headers, $Body)
-        $global:MaesterGrantTestState.Requests.Add([pscustomobject]@{ Method = $Method; Uri = $Uri; Body = $Body; Authorization = $Headers.Authorization })
-        if ($Headers.Authorization -ne 'Bearer selected-tenant-token') { throw 'Request used the ambient tenant.' }
+      Mock Invoke-MgGraphRequest {
+        param($Method, $Uri, $Body)
+        $global:MaesterGrantTestState.Requests.Add([pscustomobject]@{ Method = $Method; Uri = $Uri; Body = $Body })
         if ($Uri -like '*/organization?*') { return [pscustomobject]@{ value = @([pscustomobject]@{ id = $global:MaesterGrantTestState.Tenant }) } }
         if (([string]$Uri).StartsWith('https://graph.microsoft.com/v1.0/servicePrincipals?')) {
           return [pscustomobject]@{ value = @(for ($i = 0; $i -lt $global:MaesterGrantTestState.GraphCount; $i++) {
@@ -88,7 +101,7 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
     }
   }
 
-  It 'binds precheck, lookup, list, POST and readback to the selected tenant despite a different CLI default' {
+  It 'binds precheck, lookup, list, POST and readback to the selected tenant through the default SDK client' {
     InModuleScope Maester-SetupHelpers {
       & $global:MaesterGrantTestPath -TenantId $global:MaesterGrantTestState.Tenant -PrincipalObjectId $global:MaesterGrantTestState.Principal -AppRoleValues 'Directory.Read.All'
       @($global:MaesterGrantTestState.TokenTenants | Where-Object { $_ -ne $global:MaesterGrantTestState.Tenant }).Count | Should -Be 0
@@ -106,10 +119,9 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
     InModuleScope Maester-SetupHelpers {
       $global:MaesterGrantTestState.NextLink = "https://graph.microsoft.com/v1.0/servicePrincipals/$($global:MaesterGrantTestState.Principal)/appRoleAssignments?`$skiptoken=page2"
       $global:MaesterGrantTestState.LaterAssignments = @([pscustomobject]@{ principalId = $global:MaesterGrantTestState.Principal; resourceId = $global:MaesterGrantTestState.Resource; appRoleId = 'role-Directory.Read.All' })
-      Mock Invoke-RestMethod {
-        param($Method, $Uri, $Headers)
-        $global:MaesterGrantTestState.Requests.Add([pscustomobject]@{ Method = $Method; Uri = $Uri; Authorization = $Headers.Authorization })
-        if ($Headers.Authorization -ne 'Bearer selected-tenant-token') { throw 'Request used the ambient tenant.' }
+      Mock Invoke-MgGraphRequest {
+        param($Method, $Uri)
+        $global:MaesterGrantTestState.Requests.Add([pscustomobject]@{ Method = $Method; Uri = $Uri })
         if ($Uri -like '*/organization?*') { return [pscustomobject]@{ value = @() } }
         if (([string]$Uri).StartsWith('https://graph.microsoft.com/v1.0/servicePrincipals?')) { return [pscustomobject]@{ value = @([pscustomobject]@{ id = $global:MaesterGrantTestState.Resource; appId = $global:MaesterGrantTestState.GraphAppId; appRoles = $global:MaesterGrantTestState.Roles }) } }
         if ($Uri -like '*skiptoken*') { return [pscustomobject]@{ value = $global:MaesterGrantTestState.LaterAssignments } }
@@ -135,7 +147,7 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
       $global:MaesterGrantTestState.NextLink = $link
       { & $global:MaesterGrantTestPath -TenantId $global:MaesterGrantTestState.Tenant -PrincipalObjectId $global:MaesterGrantTestState.Principal -AppRoleValues 'Directory.Read.All' } | Should -Throw '*expected secure collection*'
       @($global:MaesterGrantTestState.Requests | Where-Object Method -eq 'POST').Count | Should -Be 0
-      $global:MaesterGrantTestState.Requests.Count | Should -Be 3
+      $global:MaesterGrantTestState.Requests.Count | Should -Be 2
     }
   }
 

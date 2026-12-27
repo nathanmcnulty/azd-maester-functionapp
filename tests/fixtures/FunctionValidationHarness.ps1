@@ -118,7 +118,8 @@ function Invoke-RestMethod {
     $receiptId = if ($env:VALIDATION_TEST_MODE -eq 'stale') { [guid]::NewGuid().ToString('D') } else { $global:requestId }
     $state = if ($env:VALIDATION_TEST_MODE -eq 'failed') { 'Failed' } else { 'Succeeded' }
     return [pscustomobject]@{
-      schemaVersion = 1
+      schemaVersion = 2
+      maesterVersion = '3.0.0'
       validationId = $receiptId
       invocationId = '42418907-3b78-4c2a-8b29-26659755af4c'
       status = $state

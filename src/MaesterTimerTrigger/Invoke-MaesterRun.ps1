@@ -164,7 +164,8 @@ function Write-ValidationRecord {
   $recordPath = [IO.Path]::GetTempFileName()
   try {
     $receipt = [ordered]@{
-      schemaVersion = 1
+      schemaVersion = 2
+      maesterVersion = '3.0.0'
       validationId = $ValidationId
       invocationId = $validationInvocationId
       status = $Status
@@ -274,20 +275,16 @@ $functionPackageRoot = Split-Path $PSScriptRoot -Parent
 $candidateAdapter = Join-Path $PSScriptRoot 'Maester300Assessment.ps1'
 $isMaester300Candidate = Test-Path -LiteralPath $candidateAdapter -PathType Leaf
 $hasApprovedDriftPackage = Test-Path -LiteralPath (Join-Path $functionPackageRoot 'ApprovedDrift')
-if ($isMaester300Candidate -and ($ApprovedDrift -or $hasApprovedDriftPackage)) {
-  throw 'drift.requiresMaester220'
-}
 if (($ApprovedDrift -or $hasApprovedDriftPackage) -and $approvedCustomManifestSha256) {
   throw 'validation.incompatiblePackageModes'
 }
-if ($isMaester300Candidate -and $approvedCustomManifestSha256) {
-  throw 'custom.qualificationBuildNotSupported'
+if ($isMaester300Candidate -and ($ApprovedDrift -or $hasApprovedDriftPackage -or $approvedCustomManifestSha256)) {
+  throw 'assessment.qualificationModeIncompatible'
 }
 
 $isCustomValidation = [bool]($approvedCustomManifestSha256 -and $ValidationId)
 $ownsValidationClaim = $false
 $successReceiptAttempted = $false
-$privateTestsPath = $null
 $assessmentLock = [string]::Intern('azd-maester-functionapp.worker-assessment')
 # Azure and Graph SDK context and the locked drift selector are shared by worker
 # runspaces. Keep them bound through assessment, publication, and optional mail.
@@ -338,22 +335,16 @@ Write-Step "Config: Exchange=$includeExchange, Teams=$includeTeams, Azure=$inclu
 # ──────────────────────────────────────────────
 
 Write-Step 'Importing core modules'
-Import-LockedModule -Name 'Az.Accounts' -Version '5.5.3'
-Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.41.0'
-Import-LockedModule -Name 'Pester' -Version '6.2.0'
-if ($isMaester300Candidate) {
-  Import-LockedModule -Name 'Maester' -Version '3.0.0'
-}
-else {
-  $maesterModule = Import-LockedModule -Name 'Maester' -Version '2.2.0' -PassThru
-}
-Import-LockedModule -Name 'DnsClient-PS' -Version '1.2.1'
+Import-LockedModule -Name 'Az.Accounts' -Version '5.5.5'
+Import-LockedModule -Name 'Microsoft.Graph.Authentication' -Version '2.42.0'
+Import-LockedModule -Name 'Pester' -Version '6.3.0'
+Import-LockedModule -Name 'Maester' -Version '3.0.0'
 if ($includeExchange) {
   Import-LockedModule -Name 'PackageManagement' -Version '1.4.8.1'
-  Import-LockedModule -Name 'PowerShellGet' -Version '2.2.5'
-  Import-LockedModule -Name 'ExchangeOnlineManagement' -Version '3.10.1'
+  Import-LockedModule -Name 'PowerShellGet' -Version '2.2.6'
+  Import-LockedModule -Name 'ExchangeOnlineManagement' -Version '3.11.1'
 }
-if ($includeTeams) { Import-LockedModule -Name 'MicrosoftTeams' -Version '8.0.0' }
+if ($includeTeams) { Import-LockedModule -Name 'MicrosoftTeams' -Version '8.1.0' }
 Write-Step 'Core modules imported'
 
 # Ensure context autosave is disabled (profile.ps1 should do this, but guard against
@@ -535,175 +526,41 @@ if ($includeAzure) {
 
 if ($isMaester300Candidate) {
   $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
-  Write-Step "Temp output folder: $tempRoot"
   . $candidateAdapter
   $outputHtmlPath = Invoke-Maester300Assessment -OutputDirectory $tempRoot
 }
 else {
-if (-not $maesterModule) {
-  throw 'Maester module version 2.2.0 was not found after import.'
-}
-Write-Step "Maester module version: $($maesterModule.Version) at $($maesterModule.ModuleBase)"
-
-$moduleRoot = $maesterModule.ModuleBase
-$testsCandidates = @(
-  (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
-  (Join-Path -Path $moduleRoot -ChildPath 'tests')
-)
-
-$testsPath = $null
-foreach ($candidate in $testsCandidates) {
-  if (-not (Test-Path -Path $candidate -PathType Container)) {
-    continue
+  $hostedOptions = @{
+    IncludeAzure = $includeAzure; IncludeExchange = $includeExchange; IncludeTeams = $includeTeams
+    IncludeAdditionalGraphChecks = ($env:MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS -ieq 'true')
   }
-
-  $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($testFile) {
-    $testsPath = $candidate
-    break
-  }
-}
-
-if (-not $testsPath) {
-  throw "Could not locate Maester test files under module path '$moduleRoot'."
-}
-
   if ($driftRequest) {
     $approvedDriftRun = New-MaesterDriftRunRoot
-    Import-Module (Join-Path $functionPackageRoot 'Maester.CustomTests.psm1') -Force -ErrorAction Stop
-    $privateTestsPath = Join-Path $approvedDriftRun.Root 'tests'
-    try { Copy-MaesterFunctionBuiltInTests $testsPath $privateTestsPath -UseLockedTestCompatibility }
-    catch { throw 'drift.builtInCompatibility' }
-    $testsPath = $privateTestsPath
     $driftParameters = $driftRequest.Parameters
-    $approvedDriftReceipt = Initialize-MaesterDriftInput @driftParameters `
-      -InputRoot $driftRequest.InputRoot -StagingParent $approvedDriftRun.StagingParent
+    $receipt = Initialize-MaesterDriftInput @driftParameters -InputRoot $driftRequest.InputRoot `
+      -StagingParent $approvedDriftRun.StagingParent
     $tempRoot = $approvedDriftRun.OutputParent
+    $hostedAssessment = Invoke-MaesterApprovedDrift -Receipt $receipt -RunRoot $approvedDriftRun.Root `
+      -OutputParent $tempRoot -Assessment {
+        param($inputReceipt, $output)
+        if ($inputReceipt.ExpiresAt -lt [datetimeoffset]::UtcNow) { throw 'drift.inputFreshness' }
+        Invoke-MaesterHostedAssessment @hostedOptions -OutputDirectory $output -JUnitPath (Join-Path $output 'junit.xml') `
+          -ApprovedDrift $inputReceipt
+      }
   }
   else {
     $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
+    $hostedAssessment = Invoke-MaesterHostedAssessment @hostedOptions -OutputDirectory $tempRoot `
+      -JUnitPath (Join-Path $tempRoot 'junit.xml') -CustomPackage $customPackage
   }
-  Write-Step "Temp output folder: $tempRoot"
-
-if (-not $customPackage -and -not $driftRequest) {
-  # Keep the locked module and its tests read-only for concurrent invocations.
-  . (Join-Path $PSScriptRoot 'Repair-Maester22MdiDiscovery.ps1')
-  . (Join-Path $PSScriptRoot 'Repair-Maester22RecommendationDiscovery.ps1')
-  . (Join-Path $PSScriptRoot 'Repair-Maester22WhatIfDiscovery.ps1')
-  $privateTestsPath = Join-Path $tempRoot 'maester-tests'
-  Copy-Item -LiteralPath $testsPath -Destination $privateTestsPath -Recurse -ErrorAction Stop
-  Repair-Maester22MdiDiscovery -TestsPath $privateTestsPath
-  Repair-Maester22RecommendationDiscovery -TestsPath $privateTestsPath
-  Repair-Maester22WhatIfDiscovery -TestsPath $privateTestsPath
-  $testsPath = $privateTestsPath
-}
-
-Write-Step "Using Maester test path: $testsPath"
-
-$testFileCount = (Get-ChildItem -Path $testsPath -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue).Count
-Write-Step "Found $testFileCount test file(s)"
-
-$junitPath = Join-Path $tempRoot 'pester-junit.xml'
-$pesterConfig = [PesterConfiguration]@{
-  Run = @{
-    # Only the approved drift runner can admit the locked drift suite.
-    ExcludePath = @((Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1'))
+  $outputHtmlPath = $hostedAssessment.ReportPath
+  $customAssessment = $hostedAssessment.CustomEvidence
+  if ($customAssessment) {
+    Write-Step ('Custom test execution evidence: ' + ($customAssessment | ConvertTo-Json -Depth 6 -Compress))
   }
-  TestResult = @{ Enabled = $true; OutputFormat = 'JUnitXml'; OutputPath = $junitPath; OutputEncoding = 'UTF8' }
-  TestRegistry = @{
-    Enabled = $false
+  if (-not $driftRequest -and -not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+    $null = Send-MtMail -MaesterResults $hostedAssessment.Result -Recipient $MailRecipient -UserId $MailRecipient -ErrorAction Stop
   }
-}
-
-$maesterInvokeParameters = @{
-  Path                = $testsPath
-  OutputFolder        = $tempRoot
-  NonInteractive      = $true
-  PassThru            = $true
-  OutputFolderFileName = 'assessment'
-  DisableTelemetry    = $true
-  SkipVersionCheck    = $true
-  PesterConfiguration = $pesterConfig
-}
-
-  if ($driftRequest) {
-    # The worker established and checked the exact tenant before staging.
-    $maesterInvokeParameters['SkipGraphConnect'] = $true
-    $maesterInvokeParameters['DisableTelemetry'] = $true
-    $maesterInvokeParameters['SkipVersionCheck'] = $true
-  }
-  Write-Step "Running Invoke-Maester from test path '$testsPath'"
-  $previousDriftRootCaptured = $false
-  $previousErrorActionPreference = $ErrorActionPreference
-  try {
-    $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
-    $previousDriftRootCaptured = $true
-    if ($driftRequest) {
-      if ($approvedDriftReceipt.ExpiresAt -lt [datetimeoffset]::UtcNow) { throw 'drift.inputFreshness' }
-      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $approvedDriftReceipt.StageRoot, 'Process')
-      $ErrorActionPreference = 'Stop'
-      $driftResult = Invoke-MaesterApprovedDrift -Receipt $approvedDriftReceipt -RunRoot $approvedDriftRun.Root `
-        -OutputParent $approvedDriftRun.OutputParent -TestsPath $testsPath `
-        -SuitePath (Join-Path $testsPath 'Maester/Drift/MT1060Drift.tests.ps1') -MaesterInvokeParameters $maesterInvokeParameters
-      Write-Step 'Approved drift comparison accounted for and input staging removed.'
-    }
-    else {
-      [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [Management.Automation.Language.NullString]::Value, 'Process')
-      if ($customPackage) {
-        $customAssessment = Invoke-MaesterFunctionCustomAssessment $customPackage $testsPath $maesterInvokeParameters `
-          -UseLockedTestCompatibility
-        Write-Step ('Custom test execution evidence: ' + ($customAssessment.Evidence | ConvertTo-Json -Depth 6 -Compress))
-      }
-      else {
-        $assessmentInvocationErrors = @()
-        $invocationOutput = @(Invoke-Maester @maesterInvokeParameters -ErrorVariable assessmentInvocationErrors 2>&1)
-        Assert-Maester22EntitlementReads -TestsPath $testsPath -InvocationErrors $assessmentInvocationErrors
-      }
-    }
-  }
-  catch {
-    if ($driftRequest) {
-      if ($_.Exception.Message -ceq 'drift.inputFreshness') { throw }
-      throw 'drift.runFailed'
-    }
-    throw "Invoke-Maester failed: $($_.Exception.Message)"
-  }
-  finally {
-    try {
-      if ($previousDriftRootCaptured) {
-        $restoreDriftRoot = if ($null -eq $previousDriftRoot) { [Management.Automation.Language.NullString]::Value } else { $previousDriftRoot }
-        [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $restoreDriftRoot, 'Process')
-      }
-    }
-    finally {
-      $ErrorActionPreference = $previousErrorActionPreference
-    }
-  }
-if (@($invocationOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] }).Count -gt 0) {
-  throw 'assessment.invocationErrors'
-}
-Write-Step 'Invoke-Maester execution completed'
-
-if ($driftRequest) {
-  $outputHtmlPath = $driftResult.OutputHtmlPath
-  $null = Get-MaesterAssessmentEvidence -Output @($driftResult.Result) -JunitPath $driftResult.JunitPath `
-    -TestsPath $testsPath -ReportPath $outputHtmlPath
-}
-elseif ($customAssessment) {
-  $outputHtmlPath = $customAssessment.ReportPath
-}
-else {
-  $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
-  $assessment = Get-MaesterAssessmentEvidence -Output $invocationOutput -JunitPath $junitPath -TestsPath $testsPath -ReportPath $outputHtmlPath
-  Write-Step ("Assessment counts: {0}" -f ($assessment.Counts | ConvertTo-Json -Compress))
-  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
-    # Invoke-Maester sends before returning. Preserve its sender and recipient
-    # after the Function has verified the assessment and its request evidence.
-    $maesterResult = $invocationOutput | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] }
-    $null = Send-MtMail -MaesterResults $maesterResult -Recipient $MailRecipient -UserId $MailRecipient -ErrorAction Stop
-  }
-}
-
 }
 
 Write-Step 'Maester run completed. Report generated successfully.'
@@ -801,11 +658,8 @@ finally {
       Remove-DriftOwnedDirectory -Path $approvedDriftRun.Root -Parent $approvedDriftRun.Parent `
         -LeafPattern ('^' + [regex]::Escape($approvedDriftRun.Leaf) + '\z')
     }
-    if ($approvedCustomManifestSha256 -and $tempRoot) {
+    elseif ($tempRoot) {
       Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    elseif ($privateTestsPath) {
-      Remove-Item -LiteralPath $privateTestsPath -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
   finally {

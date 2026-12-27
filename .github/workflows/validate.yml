@@ -26,7 +26,7 @@ jobs:
         run: |
           if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or newer is required.' }
           Write-Host "Validation PowerShell: $($PSVersionTable.PSVersion)"
-          Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
+          Install-Module Pester -RequiredVersion 6.3.0 -Scope CurrentUser -Force
       - name: Check generated ARM template parity
         shell: bash
         run: |
@@ -46,7 +46,7 @@ jobs:
           fi
       - name: Run repository tests
         run: |
-          Import-Module Pester -RequiredVersion 6.2.0 -Force
+          Import-Module Pester -RequiredVersion 6.3.0 -Force
           Write-Host "Validation Pester: $((Get-Module Pester).Version)"
           $result = Invoke-Pester -Path ./tests -CI -PassThru
           if ($null -eq $result -or $result.Result -ne 'Passed' -or $result.PassedCount -eq 0 -or
@@ -60,7 +60,7 @@ jobs:
           set -euo pipefail
           # Create a private network namespace, then run the offline fixtures as the runner user.
           pwsh_path="$(command -v pwsh)"
-          pester_path="$("$pwsh_path" -NoProfile -Command '(Get-Module -ListAvailable Pester | Where-Object Version -eq "6.2.0" | Select-Object -First 1).Path')"
+          pester_path="$("$pwsh_path" -NoProfile -Command '(Get-Module -ListAvailable Pester | Where-Object Version -eq "6.3.0" | Select-Object -First 1).Path')"
           test -f "$pester_path"
           sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
             "$pwsh_path" -NoProfile -CommandWithArgs '
@@ -95,7 +95,7 @@ jobs:
             # The harness verifies archive hashes before loading the locked modules and uses synthetic transport.
             ./tests/Invoke-FunctionInspectablePackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
             ./tests/Invoke-PreparedFunctionDeploymentCompatibility.ps1 -ModulePackageDirectory $packageDirectory
-            ./tests/Invoke-FunctionCustomPackageCompatibility.ps1 -ModulePackageDirectory $packageDirectory
+            ./tests/Invoke-Maester300ApprovedPaths.ps1 -ModulePackageDirectory $packageDirectory
           }
           finally { Remove-Item -LiteralPath $packageDirectory -Recurse -Force }
       - name: Parse PowerShell
@@ -134,8 +134,8 @@ jobs:
           if ($PSVersionTable.PSVersion -ne [version]'7.6.6' -or -not [Environment]::Is64BitProcess) {
             throw "Expected 64-bit PowerShell 7.6.6; observed $($PSVersionTable.PSVersion)."
           }
-          Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force -SkipPublisherCheck
-          Import-Module Pester -RequiredVersion 6.2.0 -Force
+          Install-Module Pester -RequiredVersion 6.3.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 6.3.0 -Force
           $result = Invoke-Pester -Path ./tests/PackageFailure.Tests.ps1, ./tests/FunctionPackageLinks.Tests.ps1, ./tests/PreDownEvidence.Tests.ps1 -PassThru
           if ($null -eq $result -or $result.Result -ne 'Passed' -or $result.PassedCount -le 0 -or
               $result.PassedCount -ne $result.TotalCount -or $result.FailedCount -ne 0 -or

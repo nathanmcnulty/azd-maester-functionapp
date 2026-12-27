@@ -181,6 +181,7 @@ if ($needsReplicationWait) {
     Write-Host "Polling Graph API to verify Exchange/Teams permission assignments (up to ${maxWaitSeconds}s)..."
     while ($elapsed -lt $maxWaitSeconds) {
       try {
+        if ($elapsed -eq 0) { Assert-GraphAccess -TenantId $TenantId -SubscriptionId $SubscriptionId -Scopes 'Application.Read.All','Directory.Read.All' }
         $assignments = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$miPrincipalId/appRoleAssignments" -TenantId $TenantId
         $assignedRoles = @($assignments.value | ForEach-Object { $_.appRoleId })
         # Exchange.ManageAsApp role ID: dc50a0fb-09a3-484d-be87-e023b12c6440

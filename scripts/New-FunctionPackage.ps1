@@ -17,9 +17,6 @@ $srcPath = Join-Path $projectRoot 'src'
 & (Join-Path $PSScriptRoot 'Write-FunctionPackageZip.ps1') -SourcePath $srcPath
 foreach ($file in 'host.json', 'requirements.psd1', 'profile.ps1', 'Maester.AssessmentHealth.psm1',
     'MaesterTimerTrigger/function.json', 'MaesterTimerTrigger/run.ps1', 'MaesterTimerTrigger/Invoke-MaesterRun.ps1',
-    'MaesterTimerTrigger/Repair-Maester22MdiDiscovery.ps1',
-    'MaesterTimerTrigger/Repair-Maester22RecommendationDiscovery.ps1',
-    'MaesterTimerTrigger/Repair-Maester22WhatIfDiscovery.ps1',
     'MaesterValidationTrigger/function.json', 'MaesterValidationTrigger/run.ps1') {
   if (-not (Test-Path -LiteralPath (Join-Path $srcPath $file) -PathType Leaf)) {
     throw "Required Function source file is missing: $file"
@@ -51,12 +48,6 @@ try {
 
   $lockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
   if ($Maester300Candidate) {
-    $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
-    $maester = $lock.packages | Where-Object name -CEQ 'Maester'
-    $maester.version = '3.0.0'
-    $maester.sha256 = '56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10'
-    $lockPath = "$stagingPath.lock.json"
-    $lock | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $lockPath
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Maester300Assessment.ps1') -Destination (Join-Path $stagingPath 'MaesterTimerTrigger')
   }
 
@@ -88,7 +79,5 @@ try {
 }
 finally {
   if ($ownsZip) { Remove-Item -LiteralPath $temporaryZip -Force -ErrorAction SilentlyContinue }
-  foreach ($path in $stagingPath, "$stagingPath.lock.json") {
-    Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
-  }
+  Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction SilentlyContinue
 }

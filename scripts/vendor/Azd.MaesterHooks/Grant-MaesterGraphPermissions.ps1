@@ -3,6 +3,8 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$TenantId,
 
+  [string]$SubscriptionId = $env:AZURE_SUBSCRIPTION_ID,
+
   [Parameter(Mandatory = $true)]
   [string]$PrincipalObjectId,
 
@@ -100,8 +102,8 @@ if (-not [guid]::TryParse($PrincipalObjectId, [ref]$principalGuid) -or $principa
 }
 $PrincipalObjectId = $principalGuid.ToString()
 
-Import-Module (Join-Path $PSScriptRoot 'Maester-SetupHelpers.psm1') -Force
-Assert-GraphAccess -TenantId $TenantId -Scopes 'Application.Read.All','AppRoleAssignment.ReadWrite.All','Directory.Read.All','Directory.AccessAsUser.All'
+Import-Module (Join-Path $PSScriptRoot 'Maester-SetupHelpers.psm1')
+Assert-GraphAccess -TenantId $TenantId -SubscriptionId $SubscriptionId -Scopes 'Application.Read.All','AppRoleAssignment.ReadWrite.All','Directory.Read.All'
 
 $graphServicePrincipal = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'" -TenantId $TenantId
 if (@($graphServicePrincipal.value).Count -ne 1 -or

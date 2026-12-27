@@ -19,7 +19,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -37,7 +37,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -55,7 +55,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -73,7 +73,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -91,7 +91,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -109,7 +109,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -127,7 +127,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -145,7 +145,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -163,7 +163,7 @@
       "evidence": [
         {
           "path": "scripts/Get-FunctionGraphPermissionReview.ps1",
-          "sha256": "f80f56e84c7be789aa655a26cd3343f9a2aae1ccaa5eff551c4720bf762ae826"
+          "sha256": "332c206ed2a94f6d365e52ff01752be5597702e6b3c92e4d67b2dd84a97f34a0"
         }
       ]
     },
@@ -181,11 +181,11 @@
       "evidence": [
         {
           "path": "scripts/Setup-PostDeploy.ps1",
-          "sha256": "ace1faf9b9be20fdafdc873a0801e5cafe502e2f9989c592b5038b072f3ec931"
+          "sha256": "09065e5bb2262ddc8195e0524f5f011d1ff63d82ffcfbc2e8d2e91b905d818f9"
         },
         {
           "path": "scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1",
-          "sha256": "c15f59ad9a997278332cba8a80cf4f28c12b7321cf2f95144bd80510c43b9279"
+          "sha256": "07afbf8772293765c45560bf16e2309385eb2a977de8e4670618643f179e4555"
         }
       ]
     }
@@ -193,7 +193,7 @@
   "gaps": [
     "Always-created workload Azure RBAC Storage Blob Data Contributor on the solution storage account is not inventoried.",
     "The deployment operator Storage Blob Data Reader assignment on the solution storage account is not inventoried, and the ARM authority needed to inspect/create role assignments is not classified.",
-    "Optional Exchange setup is not inventoried: Exchange.ManageAsApp, Exchange RBAC View-Only Configuration, RoleManagement.ReadWrite.Directory used by the shared advanced-setup connection, and its cleanup authority.",
+    "Optional Exchange setup is not inventoried: Exchange.ManageAsApp, Exchange RBAC View-Only Configuration and its cleanup authority.",
     "Optional Teams setup is not inventoried: Teams Reader Entra directory role, RoleManagement.ReadWrite.Directory used by the shared advanced-setup connection, and its cleanup authority.",
     "Optional Azure setup is not inventoried: workload Reader at operator-selected subscription/resource-group/management-group scopes and the operator authority used to create those assignments.",
     "Optional report web app setup is not inventoried: Website Contributor for the workload, Group.Read.All/Directory.Read.All when resolving a group name, Application.ReadWrite.All/Directory.Read.All/DelegatedPermissionGrant.ReadWrite.All for Easy Auth, and the tenant-wide openid/profile/email/User.Read delegated grant.",

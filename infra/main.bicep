@@ -17,6 +17,8 @@ param userAssignedIdentityResourceId string = ''
 
 @description('Optional mail recipient address for Maester report notifications')
 param mailRecipient string = ''
+@description('Run additional Graph checks after you have reviewed and granted their application permissions.')
+param enableAdditionalGraphChecks bool = false
 
 @description('Deploy optional Web App hosting component')
 @allowed([
@@ -279,6 +281,10 @@ var functionAppBaseAppSettings = union(functionAppFlexOnlySettings, [
   {
     name: 'INCLUDE_AZURE'
     value: includeAzureOption
+  }
+  {
+    name: 'MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS'
+    value: string(enableAdditionalGraphChecks)
   }
   {
     name: 'MAIL_RECIPIENT'

@@ -96,7 +96,7 @@ function Invoke-Maester300Assessment {
     Config               = @{}
     OutputFolder         = $OutputDirectory
     OutputFolderFileName = 'assessment'
-    ExcludeTestId        = @('MT.1060')
+    ExcludeTestId        = @('MT.1060', 'MT.1060.*')
     SkipPack             = $true
     SkipGraphConnect     = $true
     SkipVersionCheck     = $true

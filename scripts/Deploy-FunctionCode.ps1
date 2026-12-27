@@ -141,14 +141,9 @@ if ($buildApprovedDrift) {
       throw 'The Function source tree must not contain an approved drift package.'
     }
     if (Test-Path -LiteralPath (Join-Path $stagingPath 'MaesterTimerTrigger/Maester300Assessment.ps1')) {
-      throw 'Approved drift packages require Maester 2.2.0.'
+      throw 'The Function source tree must not contain a qualification adapter.'
     }
-    $lockPath = Join-Path $projectRoot 'runtime-packages.lock.json'
-    $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
-    $maester = @($lock.packages | Where-Object name -CEQ 'Maester')
-    if ($maester.Count -ne 1 -or $maester[0].version -cne '2.2.0') {
-      throw 'Approved drift packages require Maester 2.2.0.'
-    }
+    $lockPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'runtime-packages.lock.json'
     Import-Module (Join-Path $stagingPath 'MaesterDrift/Maester.FunctionDrift.psm1') -Force
     Add-FunctionDriftPackage -PackageRoot $stagingPath -FunctionAppName $FunctionAppName `
       -ApprovalPath $ApprovedDriftApprovalPath -ExpectedApprovalSha256 $ApprovedDriftApprovalSha256 -InputRoot $ApprovedDriftInputRoot
