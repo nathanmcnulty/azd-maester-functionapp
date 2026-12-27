@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "7081421306005135085"
+      "templateHash": "303013817141210932"
     }
   },
   "parameters": {
@@ -39,6 +39,13 @@
       "defaultValue": "",
       "metadata": {
         "description": "Optional mail recipient address for Maester report notifications"
+      }
+    },
+    "enableAdditionalGraphChecks": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Run additional Graph checks after you have reviewed and granted their application permissions."
       }
     },
     "includeWebAppOption": {
@@ -296,7 +303,7 @@
       "properties": {
         "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', variables('hostingPlanName'))]",
         "httpsOnly": true,
-        "siteConfig": "[if(variables('isFlexConsumption'), createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'AzureWebJobs.MaesterTimerTrigger.Disabled', 'value', 'true'), createObject('name', 'MAESTER_ENVIRONMENT_NAME', 'value', parameters('environmentName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, ''))))), union(createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'AzureWebJobs.MaesterTimerTrigger.Disabled', 'value', 'true'), createObject('name', 'MAESTER_ENVIRONMENT_NAME', 'value', parameters('environmentName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, ''))))), createObject('linuxFxVersion', 'PowerShell|7.6')))]",
+        "siteConfig": "[if(variables('isFlexConsumption'), createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'AzureWebJobs.MaesterTimerTrigger.Disabled', 'value', 'true'), createObject('name', 'MAESTER_ENVIRONMENT_NAME', 'value', parameters('environmentName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS', 'value', string(parameters('enableAdditionalGraphChecks'))), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, ''))))), union(createObject('ftpsState', 'Disabled', 'alwaysOn', variables('isDedicatedPlan'), 'appSettings', union(variables('functionAppFlexOnlySettings'), createArray(createObject('name', 'AzureWebJobsStorage', 'value', format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', variables('storageAccountName'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').keys[0].value)), createObject('name', 'STORAGE_ACCOUNT_NAME', 'value', variables('storageAccountName')), createObject('name', 'AzureWebJobs.MaesterTimerTrigger.Disabled', 'value', 'true'), createObject('name', 'MAESTER_ENVIRONMENT_NAME', 'value', parameters('environmentName')), createObject('name', 'INCLUDE_EXCHANGE', 'value', parameters('includeExchangeOption')), createObject('name', 'INCLUDE_TEAMS', 'value', parameters('includeTeamsOption')), createObject('name', 'INCLUDE_AZURE', 'value', parameters('includeAzureOption')), createObject('name', 'MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS', 'value', string(parameters('enableAdditionalGraphChecks'))), createObject('name', 'MAIL_RECIPIENT', 'value', parameters('mailRecipient')), createObject('name', 'WEB_APP_NAME', 'value', if(variables('includeWebApp'), variables('webAppName'), '')), createObject('name', 'WEB_APP_RESOURCE_GROUP_NAME', 'value', if(variables('includeWebApp'), resourceGroup().name, ''))))), createObject('linuxFxVersion', 'PowerShell|7.6')))]",
         "functionAppConfig": "[if(variables('isFlexConsumption'), createObject('deployment', createObject('storage', createObject('type', 'blobContainer', 'value', format('{0}deploymentpackage', reference(resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName')), '2023-05-01').primaryEndpoints.blob), 'authentication', createObject('type', 'SystemAssignedIdentity'))), 'scaleAndConcurrency', createObject('maximumInstanceCount', 40, 'instanceMemoryMB', 2048), 'runtime', createObject('name', 'powershell', 'version', '7.6')), null())]"
       },
       "dependsOn": [
@@ -424,7 +431,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "11083593288160222535"
+              "templateHash": "18048980511016302479"
             }
           },
           "parameters": {
@@ -545,8 +552,8 @@
                 "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', parameters('appServicePlanName'))]",
                 "httpsOnly": true,
                 "siteConfig": {
-                  "linuxFxVersion": "NODE|22-lts",
-                  "appCommandLine": "pm2 serve /home/site/wwwroot --no-daemon --spa",
+                  "linuxFxVersion": "NODE|26",
+                  "appCommandLine": "pm2 serve /home/site/wwwroot \"$PORT\" --no-daemon --spa",
                   "ftpsState": "Disabled",
                   "appSettings": [
                     {
