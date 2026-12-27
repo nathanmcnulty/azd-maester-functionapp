@@ -9,6 +9,14 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
   BeforeAll {
     Import-Module (Join-Path $hooksRoot '../Azd.GraphAuthentication/Azd.GraphAuthentication.psd1') -Force
     Import-Module (Join-Path $hooksRoot 'Maester-SetupHelpers.psm1') -Force
+    & (Get-Module Maester-SetupHelpers) {
+      function script:Get-MgContext { throw 'Unexpected unmocked Graph context read.' }
+      function script:Invoke-MgGraphRequest {
+        [CmdletBinding()]
+        param($Method, $Uri, $OutputType, $Body, $ContentType)
+        throw 'Unexpected unmocked Graph request.'
+      }
+    }
     $global:MaesterGrantTestPath = Join-Path $hooksRoot 'Grant-MaesterGraphPermissions.ps1'
   }
 
